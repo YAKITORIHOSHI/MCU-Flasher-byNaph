@@ -22,6 +22,14 @@ Each part has one class for how it behaves and one for how it looks. They meet o
 | WiFi router, Bluetooth phone | `sim/parts/wireless.py` |
 | DC supply, AC supply, digital ICs, L293D | `sim/parts/integrated.py` |
 | Timers 555 and 556, op-amp, comparators, optocoupler, PCF8574, voltage regulators | `sim/parts/analog.py` |
+| Slide switch, header, bare photoresistor, flex and force sensor | `sim/parts/basic.py` |
+| PING))), PIR, gas sensor | `sim/parts/sensors.py` |
+| Transistors, MOSFETs | `sim/parts/transistors.py` |
+| Batteries | `sim/parts/batteries.py` |
+| Motors, relays | `sim/parts/motors.py` |
+| Seven-segment digit and clock | `sim/parts/segments.py` |
+| IR receiver and remote | `sim/parts/infrared.py` |
+| Function generator, oscilloscope | `sim/parts/instruments.py` |
 
 What a part can use:
 
@@ -40,7 +48,7 @@ Three rules for a part:
 
 ## Looks
 
-- `gui/canvas_items.py::PartItem` is the base item. `gui/canvas_items.py::PART_ITEM_CLASSES` and `gui/canvas_items.py::make_part_item` choose the class.
+- `gui/canvas_items.py::PartItem` is the base item. The parts with a control on the map, the motors, relays, instruments and seven-segment displays are in `gui/part_items.py`, which adds itself to `gui/canvas_items.py::PART_ITEM_CLASSES`. That and `gui/canvas_items.py::make_part_item` choose the class.
 - Pictures come from `gui/wokwi_art.json` or from `../src/assets/simulator_models/COMPONENTS`. Reuse the bundled pictures before you draw a new one.
 - The library card is painted from the same item, so card and canvas always match. The categories are in `gui/component_library.py::CATEGORIES`.
 - All parts have one scale: two breadboard holes are `gui/wire_routes.py::PITCH` apart, and so are the pins of every part that fits a breadboard. `gui/canvas_items.py::PartItem.PLUGS` says whether a part does.
@@ -53,7 +61,8 @@ Three rules for a part:
 
 - `gui/panels.py::PartsPanel._make_card` builds the Inspector card. When the circuit is off it shows `gui/panels.py::IDLE`, and changing text goes in a `gui/panels.py::SteadyLabel`. The card shows in the Inspector of each board that the part is wired to.
 - `gui/panels.py::PropertyDialog` builds itself from the property list.
-- Live controls such as a slider, a button or the supply's knobs work while the simulation runs. The wiring does not change then.
+- Live controls such as a slider, a button or the supply's knobs work while the simulation runs. The wiring does not change then. `sim/parts/base.py::Part.LIVE` names the properties that may change in a run.
+- On the map, `gui/canvas_items.py::DialItem` has the knobs, and any other place to press or drag comes from `gui/canvas_items.py::PartItem.handle_at`. `gui/circuit_canvas.py::CircuitScene.handle_under` asks for both.
 - Changes from the window reach a part through `sim/engine.py::SimulatorEngine.set_slider` and `sim/engine.py::SimulatorEngine.press`, which hand them to the engine's own thread.
 
 ## Facts about single parts
@@ -64,6 +73,11 @@ Three rules for a part:
 - **Diodes:** `sim/parts/diodes.py::DiodePart` loses a fixed voltage forward and a little more with the current. The Zener and TVS diodes also conduct backward from the voltage in their properties. `sim/stress.py` knows what each one stands.
 - **Resistor:** any value inside the limits of the class, with colour bands to three digits. Older names such as 2k2 still open. Its `watts` is one of the ratings that shops sell, and `sim/stress.py` burns it above that. A project without a rating gets 0.25 W.
 - **Drawings that follow a value:** `gui/component_art.py` draws resistors and diodes, and prints the value on a capacitor. A resistor grows with its watts, is beige, blue with three digits, or grey from 1 W, and a white block from 5 W. `gui/canvas_items.py::PrintedItem` shows them.
+- **Motors:** `sim/parts/motors.py::MotorPart` is a resistance that follows its speed, so the current is highest at the start. The picture turns slower than the motor, or the eye would see it stand still.
+- **Transistors:** `sim/parts/transistors.py::Transistor` has two paths, and the first one tells how far the second opens. `sim/circuit.py::solve` works both out together with everything around them. The LM317 is one too.
+- **Function generator:** `sim/parts/instruments.py::FunctionGeneratorPart` plans each step of a slow wave at its exact time. A faster one goes through its shape at a slower pace, with the right mean and peaks, and tells the oscilloscope its real frequency.
+- **Oscilloscope:** `sim/parts/instruments.py::OscilloscopePart` notes what its inputs did, and `sim/parts/instruments.py::OscilloscopePart.picture` turns that into the two lines when the window asks.
+- **IR remote:** it has no pins. `sim/parts/infrared.py::nec_frame` makes the signal of a key, which reaches every receiver of the circuit.
 - **DC and AC supply:** `gui/canvas_items.py::DCSupplyItem` draws the knobs, and `gui/canvas_items.py::ACSupplyItem` changes only what differs. Dragging, scrolling and Properties all set the same property.
 - **Logic ICs:** each one is a row in `sim/parts/integrated.py::MODELS`. A new gate chip often needs a row and a picture only. Take its pins from the datasheet: chips with the same number of gates can still have different pins, as the 74HC11 and 74HC4075 do. Flip-flops and counters keep their state in `_bits` and act on an edge in `sim/parts/integrated.py::LogicIC.on_net`. `gui/component_library.py::_chips` sorts every chip into its group of the library.
 - **Chips that work with voltages:** they are `sim/parts/analog.py::AnalogIC`. An output that only pulls down is a conductor to GND that `sim/pinhub.py::PinHub.turn` switches. `sim/parts/base.py::Part.thresholds` names the voltages at which such a chip acts, and `sim/pinhub.py::PinHub._reach` wakes it at that very moment of a capacitor's curve, so a 555 has the frequency of its formula. Above about 2 kHz one oscillator needs more than a processor core, and the circuit falls behind real time.
@@ -77,6 +91,6 @@ Three rules for a part:
 
 ## Checks
 
-`selftest/test_parts.py` and `selftest/test_components.py` for behavior, `selftest/test_uno_sketch.py::check_wokwi_components` for pictures, `selftest/test_uno_sketch.py::check_property_menus` for Properties, `selftest/test_wiring.py::check_component_library` for the library.
+`selftest/test_parts.py`, `selftest/test_components.py`, `selftest/test_chips.py` and `selftest/test_new_parts.py` for behavior, `selftest/test_uno_sketch.py::check_wokwi_components` for pictures, `selftest/test_uno_sketch.py::check_property_menus` for Properties, `selftest/test_wiring.py::check_component_library` for the library.
 
 To add a part, follow `simulator-add-component`.

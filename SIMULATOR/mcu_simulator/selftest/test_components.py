@@ -543,8 +543,8 @@ def test_repeated_wave():
 
 def test_supply_behind_parts():
     """Boards and modules run from a rectifier, a Zener diode or a plain diode, and load it."""
-    def rectified(ohms):
-        parts = {"s": ("ac-supply", {"voltage": 6, "frequency": 60}), **{f"d{at}": ("diode-schottky", None) for at in range(4)},
+    def rectified(ohms, volts=6, key="esp32s3"):
+        parts = {"s": ("ac-supply", {"voltage": volts, "frequency": 60}), **{f"d{at}": ("diode-schottky", None) for at in range(4)},
                  "c": ("capacitor-electrolytic", {"capacitance": 3300}), "r": ("resistor", {"ohms": ohms, "watts": 2.0}),
                  "z": ("diode-zener", {"voltage": 4.8}), "o": ("capacitor-electrolytic", {"capacitance": 470}), "t": ("tft-gmt130", None),
                  "m": ("multimeter", None)}
@@ -553,7 +553,7 @@ def test_supply_behind_parts():
         engine = bench(parts, [(line, ("d0", "K")), (line, ("d1", "A")), (neutral, ("d2", "K")), (neutral, ("d3", "A")),
                                (("d0", "A"), G), (("d2", "A"), G), (("d1", "K"), plus), (("d3", "K"), plus), (("c", "-"), G),
                                *through("r", plus, vin), (("z", "K"), vin), (("z", "A"), G), (("o", "+"), vin), (("o", "-"), G),
-                               (("m", "V"), vin), (("m", "COM"), G), (three, ("t", "VCC")), (G, ("t", "GND"))], {MCU: "esp32s3"})
+                               (("m", "V"), vin), (("m", "COM"), G), (three, ("t", "VCC")), (G, ("t", "GND"))], {MCU: key})
         engine.set_usb_power(())
         return engine
 
@@ -620,6 +620,15 @@ def test_supply_behind_parts():
     assert not good.powered(MCU) and not good.parts["t"].powered, good.board_power[MCU]
     pump(good, 8, .01)
     assert not good.hub.fed.get((good.hub.term_net[MCU, "5V"], good.hub.term_net[G])), f"a supply that is off leaves {good.hub.fed}"
+
+    # A little less voltage is enough too: a real board's regulator still makes 3 V or more from it.
+    for key in ("uno", *ESP_BOARDS):
+        low = rectified(33, 5, key)
+        settle(low, .5)
+        for _ in range(100):
+            pump(low, .02, .004)
+            assert low.powered(MCU) and low.parts["t"].powered, (key, low.board_power[MCU])
+        assert 3.6 < low.board_power[MCU].volts < 4.5, (key, low.board_power[MCU])
 
     weak = rectified(330)
     settle(weak, 1)

@@ -6,7 +6,7 @@ import codecs
 
 from PySide6.QtCore import QSize, Qt, Signal
 from PySide6.QtGui import QTextCursor
-from PySide6.QtWidgets import (QComboBox, QDialog, QDoubleSpinBox, QFormLayout,
+from PySide6.QtWidgets import (QCheckBox, QComboBox, QDialog, QDoubleSpinBox, QFormLayout,
                                QFrame, QGridLayout, QGroupBox, QHBoxLayout,
                                QLabel, QLineEdit, QListView, QPlainTextEdit,
                                QPushButton, QScrollArea, QSlider, QSpinBox,
@@ -22,8 +22,13 @@ from sim.parts.basic import BreadboardPart
 from sim.parts.capacitors import CAPACITORS
 from sim.parts.diodes import DiodePart
 from sim.parts.analog import Regulator
+from sim.parts.batteries import BATTERIES
+from sim.parts.instruments import OscilloscopePart
 from sim.parts.integrated import SUPPLIES
-from sim.parts.meter import MultimeterPart
+from sim.parts.meter import MultimeterPart, amount
+from sim.parts.motors import MOTORS, RELAYS
+from sim.parts.segments import SEGMENTS
+from sim.parts.transistors import TRANSISTORS, Lm317Part
 from sim.parts.wireless import WIRELESS, WifiRouterPart
 from sim.uart import rate_name
 
@@ -193,6 +198,8 @@ class SteadyLabel(QLabel):
             self.setMinimumHeight(height)
 
 
+SLIDERS = {"pot": ("percent", "{:.0f}%"), "ldr": ("lux", "Light {:.0f}%"), "photoresistor": ("lux", "Light {:.0f}%"),
+           "flex": ("bend", "Bent {:.0f}°"), "force": ("force", "{:.1f} N"), "gas": ("ppm", "{:.0f} ppm")}
 IDLE = "Off. Press Play to see live values."
 METER_LEADS = {"V": "V and COM go to both sides of what you measure.",
                "A": "The current runs from 10A to COM, so put the meter in line with the part.",
@@ -278,7 +285,9 @@ class PartsPanel(QWidget):
                 self._lay.addWidget(label)
             for part in parts:
                 self.cards[part.id] = card = self._make_card(part)
-                if not isinstance(part, (BreadboardPart, MultimeterPart, *WIRELESS)):
+                if "show_control" in part.props:
+                    self._add_show_control(card, part)
+                if part.terminals() and not part.ONLY_JOINS and not isinstance(part, (MultimeterPart, OscilloscopePart, *WIRELESS)):
                     self._add_reading(card, part)
                 self._lay.addWidget(card)
         marked, self._marked = self._marked, ()
@@ -311,11 +320,25 @@ class PartsPanel(QWidget):
         layout.activate()
         return QSize(width, max(layout.totalHeightForWidth(width), layout.totalMinimumSize().height()))
 
+    def _add_show_control(self, card, part) -> None:
+        """Keeps the control of a sensor on the map while something else is chosen."""
+        box = QCheckBox("Show control")
+        box.setToolTip("Keep its control on the map while something else is chosen")
+        box.toggled.connect(lambda on, pid=part.id: self.prop_changed.emit(pid, "show_control", on))
+        card.layout().addWidget(box)
+
+        def update():
+            box.blockSignals(True)
+            box.setChecked(bool(part.props["show_control"]))
+            box.blockSignals(False)
+        self._updaters.append(update)
+        update()
+
     def _add_reading(self, card, part) -> None:
         """The volts, amperes and watts of a part, in the same columns on every card."""
         row = QHBoxLayout()
         row.setContentsMargins(0, 4, 0, 0)
-        role = QLabel("Delivers" if isinstance(part, SUPPLIES) else "Receives")
+        role = QLabel("Delivers" if part.GIVES else "Receives")
         role.setProperty("simRole", "muted")
         row.addWidget(role, 5)
         values = [QLabel("–") for _ in range(3)]
@@ -356,30 +379,35 @@ class PartsPanel(QWidget):
                     "pressed" if p.state()["pressed"] else "released"))
             return box
 
-        if kind in ("pot", "ldr"):
-            prop = "percent" if kind == "pot" else "lux"
+        if kind in SLIDERS:
+            prop, text = SLIDERS[kind]
+            field = getattr(type(part), prop)
             slider = QSlider(Qt.Orientation.Horizontal)
-            slider.setRange(0, 100)
-            slider.setValue(int(round(float(part.props.get(prop, 50.0)))))
-            slider.valueChanged.connect(
-                lambda v, pid=part.id, pr=prop: self.prop_changed.emit(pid, pr, float(v)))
+            scale = 1 if field.step >= 1 else 10  # a slider counts in whole steps
+            slider.setRange(0, round(field.maximum * scale))
+            slider.setAccessibleName(field.label)
+            slider.setValue(round(part.props[prop] * scale))
+            slider.valueChanged.connect(lambda v, pid=part.id: self.prop_changed.emit(pid, prop, v / scale))
             lay.addWidget(slider)
             status = SteadyLabel()
             status.setProperty("simRole", "muted")
             lay.addWidget(status)
 
-            def update(p=part, sl=slider, st=status, pr=prop):
-                state = p.state()
-                val = float(state.get(pr if pr == "percent" else "lux", 0.0))
+            def update(p=part, sl=slider, st=status):
+                value = float(p.props[prop])
                 if not sl.isSliderDown():
                     sl.blockSignals(True)
-                    sl.setValue(int(round(val)))
+                    sl.setValue(round(value * scale))
                     sl.blockSignals(False)
-                if pr == "percent":
-                    text = f"{val:.0f}%"
-                else:
-                    text = f"Light {val:.0f}%"
-                st.setText(f"{text}  →  {state.get('volts', 0.0):.2f} V" if p.live else text)
+                shown = text.format(value)
+                if "ohms" in (state := p.state()):
+                    size, unit = next(step for step in ((1e6, "MΩ"), (1e3, "kΩ"), (0, "Ω")) if state["ohms"] >= step[0])
+                    shown += f"  →  {state['ohms'] / (size or 1):.4g} {unit}"
+                elif p.live:
+                    shown += f"  →  {state['volts']:.2f} V"
+                    if "alarm" in state:
+                        shown = f"{shown} · DO {'LOW' if state['alarm'] else 'HIGH'}" if state["powered"] else "Connect 5 V and GND"
+                st.setText(shown)
             self._updaters.append(update)
             return box
 
@@ -430,15 +458,15 @@ class PartsPanel(QWidget):
             lay.addWidget(specs)
             return box
 
-        if kind == "hcsr04":
+        if hasattr(part, "FIELD"):
             form = QFormLayout()
             form.setContentsMargins(0, 0, 0, 0)
             dist = number_field(QDoubleSpinBox)
-            dist.setRange(2.0, 400.0)
-            dist.setDecimals(0)
+            dist.setRange(part.distance.minimum, part.distance.maximum)
+            dist.setDecimals(1)
             dist.setSingleStep(1.0)
             dist.setSuffix(" cm")
-            dist.setValue(float(part.props.get("distance", 100.0)))
+            dist.setValue(float(part.props["distance"]))
             dist.valueChanged.connect(
                 lambda v, pid=part.id: self.prop_changed.emit(pid, "distance", float(v)))
             form.addRow("Distance", dist)
@@ -451,12 +479,16 @@ class PartsPanel(QWidget):
                 state = p.state()
                 if not d.hasFocus():
                     d.blockSignals(True)
-                    d.setValue(float(state.get("distance", 0.0)))
+                    d.setValue(state["distance"])
                     d.blockSignals(False)
                 if not p.live:
                     s.setText(IDLE)
                 elif not state["powered"]:
                     s.setText("Connect 5 V and GND")
+                elif "motion" in state:
+                    s.setText("Motion: OUT is HIGH" if state["motion"] else "No motion. Drag its target on the map.")
+                elif not state["seen"]:
+                    s.setText("The target is outside its field")
                 else:
                     s.setText("echo pulse active" if state["echoing"] else "waiting for TRIG")
             self._updaters.append(update)
@@ -578,9 +610,60 @@ class PartsPanel(QWidget):
                           "Connect IN to a higher voltage, and GND" if not p.is_on else
                           f"{supply_reading(state['volts'], 'V')} · {supply_reading(state['amps'], 'A')} · {state['celsius']:.0f} °C"
                           + ("" if p.output_voltage >= p.VOLTS else f"\nThe input is too low for {p.VOLTS:g} V"))
-        elif kind == "ldr":
+        elif kind == Lm317Part.KIND:
             def update(p=part, s=status):
-                s.setText(f"light {float(p.state().get('lux', 0.0)):.0f}%")
+                state = p.state()
+                s.setText("Burned out" if p.broken else IDLE if not p.live else
+                          "Too hot. It rests until it has cooled down." if p.resting else
+                          f"{supply_reading(state['volts'], 'V')} · {supply_reading(state['amps'], 'A')} · {state['celsius']:.0f} °C" if p.is_on else
+                          "Connect IN to a higher voltage, and put 240 Ω from OUT to ADJ and a resistor from ADJ to GND")
+        elif isinstance(part, TRANSISTORS):
+            def update(p=part, s=status):
+                s.setText("Burned out" if p.broken else IDLE if not p.live else
+                          f"Lets {amount(p.amps, 'A')} through" if p.amps > 1e-6 else "Blocks")
+        elif isinstance(part, BATTERIES):
+            def update(p=part, s=status):
+                s.setText("Damaged. Correct the circuit, then press Reset." if p.broken else p.spec() if not p.live else
+                          f"{supply_reading(p.state()['volts'], 'V')} at {amount(p.amps, 'A')}")
+        elif isinstance(part, MOTORS):
+            def update(p=part, s=status):
+                rpm = p.state()["rpm"]
+                s.setText("Burned out" if p.broken else IDLE if not p.live else
+                          f"{abs(rpm):.0f} rpm {'forward' if rpm > 0 else 'backward'}" if abs(rpm) >= .5 else "Stands still")
+        elif isinstance(part, RELAYS):
+            def update(p=part, s=status):
+                on = p.state()["on"]
+                s.setText(IDLE if not p.live else "Connect 5 V and GND" if not p.powered else
+                          "On: COM connects to NO" if on == ("",) else f"On: {', '.join(on)}" if on else "Off: COM connects to NC")
+        elif kind == "slide-switch":
+            def update(p=part, s=status):
+                s.setText(f"C connects to {'1' if p.props['position'] == 'left' else '2'}. A click on it moves the slider.")
+        elif kind == "seven-segment":
+            def update(p=part, s=status):
+                lit = [name for name, light in zip(SEGMENTS, p.state()["segments"]) if light > .02]
+                s.setText("Burned out. Give each segment its own resistor, then press Reset." if p.broken else
+                          IDLE if not p.live else f"Lit: {' '.join(lit)}" if lit else "Off")
+        elif kind == "seven-segment-clock":
+            def update(p=part, s=status):
+                s.setText(IDLE if not p.live else "HT16K33 · I²C 0x70" if p.powered else "Connect 5 V and GND")
+        elif kind == "ir-receiver":
+            def update(p=part, s=status):
+                command = p.state()["command"]
+                s.setText(IDLE if not p.live else "Connect 5 V and GND" if not p.powered else
+                          "Waits for the IR remote" if command is None else f"Last command 0x{command:02X}")
+        elif kind == "ir-remote":
+            def update(p=part, s=status):
+                s.setText(f"Sends {p.key}" if p.key else "Hold a key on the map while the simulation runs.")
+        elif kind == "function-generator":
+            def update(p=part, s=status):
+                state = p.state()
+                s.setText(p.spec() if state["enabled"] else f"{p.spec()}\nOutput off")
+        elif kind == "oscilloscope":
+            def update(p=part, s=status):
+                state = p.state()
+                s.setText("Damaged. It stands 300 V. Correct the circuit, then press Reset." if p.broken else IDLE if not p.live else
+                          "\n".join(f"{pin}  {text}" for pin, (_, text) in state["picture"].items())
+                          or "Connect its GND to the circuit's GND, and CH1 or CH2 to what you want to see")
         elif kind == "oled":
             def update(p=part, s=status):
                 s.setText(IDLE if not p.live else "SSD1306 · I²C" if p.powered else "Connect 3.3 V or 5 V and GND")

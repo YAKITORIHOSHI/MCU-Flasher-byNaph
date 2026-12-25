@@ -809,7 +809,7 @@ def test_board_power():
         eng = SimulatorEngine(usb_power=False)
         eng.replace_circuit([create_part("dc-supply", "supply")], [], board_key=key)
         supply = eng.part("supply")
-        for pin, cases in (("5V", ((4.74, False), (4.75, True), (5.25, True), (5.26, True))),
+        for pin, cases in (("5V", ((3.99, False), (4, True), (5.25, True), (5.26, True))),
                            ("3V3", ((2.99, False), (3, True), (3.6, True), (3.61, True)))):
             eng.set_wires([(("supply", "V+"), (MCU, pin)), gnd])
             for volts, ready in cases:
@@ -883,7 +883,7 @@ def test_board_load_meter():
     check("the Uno takes 5 V from the supply and generates 3.3 V",
           eng.hub.mcu["5V"]["mode"] == "in" and eng.hub.pin_voltage("5V") == 5
           and eng.hub.pin_voltage("3V3") == 3.3)
-    for volts, ready in ((4.74, False), (4.75, True), (5.25, True), (5.26, True), (5, True)):
+    for volts, ready in ((3.99, False), (4, True), (5.25, True), (5.26, True), (5, True)):
         supply.set_prop("voltage", volts)
         eng.refresh_power()
         check(f"Uno direct 5 V input at {volts:g} V", eng.powered(MCU) == ready)

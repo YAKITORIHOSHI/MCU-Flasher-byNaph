@@ -136,7 +136,7 @@ class Upload:
         if found != self.signature:
             self._problem = f"The signature is {found.hex()}, but {self.chip} has {self.signature.hex()}. " + (
                 "Nothing answers on the wires: check RESET, PB0, PB1, PB2, VCC and GND."
-                if found in (b"\0\0\0", b"\xff\xff\xff") else "Check the wires and which chip it is.")
+                if found[0] != 0x1E else "Check the wires and which chip it is.")  # the maker's byte, the same on every AVR
             yield b"Q", 0
             return
         self.tell(f"Found the {self.chip}, signature {found.hex()}")

@@ -94,6 +94,10 @@ def on_paper():
         _paper = False
 
 
+def is_paper() -> bool:
+    return _paper
+
+
 def map_color() -> QColor:
     """The solid ground under the circuit and the schematic."""
     return QColor("#ffffff" if _paper else palette.MAP[look.mode()])

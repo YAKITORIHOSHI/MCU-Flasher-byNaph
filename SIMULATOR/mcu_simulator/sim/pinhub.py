@@ -107,11 +107,13 @@ class Net:
 class Branch:
     """One conducting path of a part between two nets."""
 
-    __slots__ = ("a", "b", "siemens", "drop", "part", "pins", "index", "flows", "store", "seen", "on")
+    __slots__ = ("a", "b", "siemens", "drop", "part", "pins", "index", "flows", "store", "seen", "on", "control", "mates")
 
     def __init__(self, a, b, conductor, part, index):
         self.a, self.b, self.part, self.index = a, b, part, index
-        first, second, ohms, self.drop = conductor
+        first, second, ohms, self.drop, *control = conductor
+        self.control = control[0] if control else None  # a transistor: (the path that controls it, siemens, volts)
+        self.mates = self,  # the paths that only make sense together, so all those of a transistor
         self.pins = first, second
         self.store = part if part and part.STORES else None  # a capacitor lets nothing through once it is charged
         self.siemens = 0.0 if self.store else 1 / ohms
@@ -172,6 +174,12 @@ class Branch:
         return max((reading(volts, amps) for flow in self.flows for share, volts, amps in flow if share > 0), default=0.0)
 
 
+def controls_of(branches) -> dict:
+    """The transistors among these paths, as `sim/circuit.py::solve` takes them."""
+    return {index: (branches.index(branch.control[0]), *branch.control[1:])
+            for index, branch in enumerate(branches) if branch.control is not None}
+
+
 _NET_STATE = tuple(name for name in Net.__slots__ if name not in ("nid", "members", "subs", "ends", "grounded"))
 
 
@@ -212,6 +220,8 @@ class PinHub:
         self._output_nets, self._turned = set(), {}  # what the parts answered: outputs, and transistors that switched
         self._settling_outputs = False
         self._waves = {}  # AC supply: the cycle that it goes through
+        self.swinging = False  # while one of them moves
+        self._scopes = ()  # the parts that see every step of theirs, also one that changes nothing
         self._watching = ()  # the parts that act once a charging net reaches a voltage
         self._later = None  # the groups whose next threshold is worked out once the present one is dealt with
         self.on_threshold = None  # callback(cycles): when that is
@@ -276,8 +286,13 @@ class PinHub:
                 joined += (end for end in net.members if before.get(end) not in (carried, None))
         joins = {pid for pid, part in self._parts.items() if part.ONLY_JOINS}
         self._watching = tuple(part for part in self._parts.values() if part.WATCHES)
+        self._scopes = tuple(part for part in self._parts.values() if hasattr(part, "on_swing"))
         for net in self.nets.values():
             net.ends = tuple(end for end in net.members if end[0] not in joins)
+            for pid in [kind for kind, key in net.ends if key == "GND" and kind != MCU and self._parts[kind].STACKS]:
+                # A battery on the plus of another supply adds to it, so its minus is no ground there.
+                self._parts[pid].grounded = self._part_terminals[pid]["GND"]["ground"] = not any(
+                    native_pin(key) in (*RAIL_VOLTS, "VIN") if kind == MCU else key in ("V+", "V~") and kind != pid for kind, key in net.ends)
             net.grounded = any(native_pin(key) == "GND" if kind == MCU else
                                self._part_terminals.get(kind, {}).get(key, {}).get("ground", False) for kind, key in net.ends)
         # register subscriptions
@@ -312,13 +327,26 @@ class PinHub:
         self._solved.clear()
         self._states.clear()
         for pid, part in self._parts.items():
+            paths = {}
             for index, conductor in enumerate(() if part.broken else part.conductors()):
                 a, b = (self.nets[self.term_net[(pid, pin)]] for pin in conductor[:2])
                 if a is not b:
-                    branch = Branch(a, b, conductor, part, index)
-                    self.part_branches[pid].append(branch)
-                    self._branches[a.nid].append(branch)
-                    self._branches[b.nid].append(branch)
+                    paths[index] = Branch(a, b, conductor, part, index)
+            for index, branch in tuple(paths.items()):
+                if branch.control is None:
+                    continue
+                other, *rest = branch.control
+                if other in paths:
+                    branch.control = paths[other], *rest
+                else:  # its control is short-circuited, so it stays closed
+                    del paths[index]
+            if any(branch.control is not None for branch in paths.values()):
+                for branch in paths.values():
+                    branch.mates = tuple(paths.values())
+            for branch in paths.values():
+                self.part_branches[pid].append(branch)
+                self._branches[branch.a.nid].append(branch)
+                self._branches[branch.b.nid].append(branch)
         # A board or module also runs from a net behind diodes, resistors and capacitors, and loads it.
         boards = {key[0] if isinstance(key, tuple) else MCU for key in self.mcu}
         inputs = [((MCU, board_pin(uid, pin)), (MCU, board_pin(uid, "GND"))) for uid in boards for pin in self.board_inputs.get(uid, ())]
@@ -367,13 +395,17 @@ class PinHub:
         conductors = self._parts[part_id].conductors()
         for branch in self.part_branches.get(part_id, ()):
             branch.siemens = 1 / conductors[branch.index][2]
-        self._solved.clear()
-        self._states.clear()
+        self.forget_solved()
         done = set()
         for branch in self.part_branches.get(part_id, ()):
             for net in (branch.a, branch.b):
                 self._settle(net, done)
         self.load_changed()
+
+    def forget_solved(self) -> None:
+        """What was worked out so far no longer holds, because a path conducts better or worse now."""
+        self._solved.clear()
+        self._states.clear()
 
     def conductors_changed(self) -> None:
         """Follow a part that conducts another way now, such as an RGB LED with its common lead turned around."""
@@ -444,7 +476,13 @@ class PinHub:
         """Follow an AC supply to its next step."""
         if (wave := self._waves.get(supply.id)) is None:
             wave = self._waves[supply.id] = Wave(self, supply, AC_PHASES)
-        wave.step()
+        self.swinging = True
+        try:
+            wave.step()
+        finally:
+            self.swinging = False
+        for part in self._scopes:
+            part.on_swing(supply)
 
     def turn(self, part_id, switches) -> None:
         """Turn some of a part's conductors on (1) or off (0), or let them follow a PWM signal: {index: (duty, frequency)}.
@@ -639,17 +677,17 @@ class PinHub:
             starts.append(net)
         else:
             for branch in self._branches.get(net.nid, ()):
-                other = branch.b if branch.a is net else branch.a
-                if other.source is None:
-                    starts.append(other)
+                undriven = [end for path in branch.mates for end in (path.a, path.b) if end.source is None]
+                if undriven:
+                    starts += undriven
                 elif branch.part is None:
                     branch.flows = ()  # a supply feeds this module or board directly, which `sim/power.py` counts
                 elif branch not in done:
-                    if self._between_grounds((branch,)):
+                    if self._between_grounds(branch.mates):
                         across = True
                     else:
-                        done.add(branch)
-                        self._work_out([], [branch])
+                        done.update(branch.mates)
+                        self._work_out([], list(branch.mates))
         for start in starts:
             if start in done:
                 continue
@@ -668,11 +706,12 @@ class PinHub:
         done.add(start)
         for reached in nets:
             for branch in self._branches.get(reached.nid, ()):
-                branches[branch] = None
-                other = branch.b if branch.a is reached else branch.a
-                if other.source is None and other not in done:
-                    done.add(other)
-                    nets.append(other)
+                for path in branch.mates:
+                    branches[path] = None
+                    for other in (path.a, path.b):
+                        if other.source is None and other not in done:
+                            done.add(other)
+                            nets.append(other)
         return nets, list(branches)
 
     @staticmethod
@@ -688,11 +727,11 @@ class PinHub:
         """
         nets, branches, seen = [], {}, set()
         for branch in chain.from_iterable(self.part_branches.values()):
-            if branch.a.source is not None and branch.b.source is not None:
-                if self._between_grounds((branch,)):
-                    branches[branch] = None
+            start = next((end for path in branch.mates for end in (path.a, path.b) if end.source is None), None)
+            if start is None:
+                if self._between_grounds(branch.mates):
+                    branches.update(dict.fromkeys(branch.mates))
                 continue
-            start = branch.a if branch.a.source is None else branch.b
             if start not in seen:
                 more, paths = self._joined(start, seen)
                 if self._between_grounds(paths):
@@ -733,7 +772,7 @@ class PinHub:
         cycles = self._now()
         for branch, flow in zip(branches, flows):
             branch.record(flow, phase, cycles, solved)
-            if branch.drop:
+            if branch.drop or branch.control is not None:
                 branch.part.on_current(branch.pins, flow, strength, nominal, cycles)
         for net in changed:
             self._propagate(net)
@@ -812,7 +851,7 @@ class PinHub:
     def _show_charge(self, group, now) -> None:
         strength, nominal = self.light_supply(group.branches)
         for branch in group.branches:
-            if branch.drop and (flows := branch.flows):
+            if (branch.drop or branch.control is not None) and (flows := branch.flows):
                 # An AC supply that was switched on a moment ago has a phase before every step of its wave has a reading.
                 whole = group.phase is not None and len(flows) == AC_PHASES
                 branch.part.on_current(branch.pins, flows[group.phase if whole else -1], strength, nominal, now)
@@ -880,7 +919,7 @@ class PinHub:
         closed = {branch: branch.on[0] if isinstance(branch.on, tuple) else branch.on for branch in branches}
         volts = {net: net.source for net in held}
         wiring = (*branches, *((net.nid, net.ref) for net in held), *((net.pull_up, net.pull_down) for net in nets))
-        readings, flows = [[] for _ in nets], [[] for _ in branches]
+        readings, flows, controls = [[] for _ in nets], [[] for _ in branches], controls_of(branches)
         for states in product((True, False), repeat=len(pulses)):
             share = 1.0
             for (duty, _), on in zip(pulses, states):
@@ -902,7 +941,7 @@ class PinHub:
                 wires = [(*end(branch.a), *end(branch.b), branch.siemens * closed[branch], branch.drop) for branch in branches]
                 size = len(nets) + len(apart)
                 air = [(row, AIR_SIEMENS, AIR_VOLTS) for row in rows.values()]
-                solved = self._states[state] = *solve(size, wires, loads), solve(size, wires, loads + air)[0]
+                solved = self._states[state] = *solve(size, wires, loads, controls), solve(size, wires, loads + air, controls)[0]
             still, across, amps, charged = solved
             for seen, low, high in zip(readings, still, charged):
                 seen.append((share, low, high))
@@ -940,7 +979,7 @@ class PinHub:
                               1 / store.OHMS if store else
                               branch.siemens * (branch.on[0] if isinstance(branch.on, tuple) else branch.on), branch.drop)
                              for branch in branches]
-                    found.append(solve(len(rows) + len(apart), wires, loads)[0][rows[net]])
+                    found.append(solve(len(rows) + len(apart), wires, loads, controls_of(branches))[0][rows[net]])
                 else:
                     found.append(self.volts(next(iter(net.members))) if net.source is None else net.source)
         finally:
@@ -1139,8 +1178,7 @@ class PinHub:
             return False
         branch.siemens = siemens
         if branch.a.source is None:
-            self._solved.clear()
-            self._states.clear()
+            self.forget_solved()
             self._settle(branch.a, set())
         return True
 
@@ -1151,7 +1189,8 @@ class PinHub:
         start, end = (self.nets[self.term_net[MCU, key]] for key in (pin, ground))
         found, seen = [start], {start, end}
         for net in found:
-            if any(self._part_terminals.get(kind, {}).get(key, {}).get("rail") for kind, key in net.members):
+            if any(self._part_terminals.get(kind, {}).get(key, {}).get("rail") or kind in self._parts and self._parts[kind].STACKS
+                   for kind, key in net.members):
                 return True
             for branch in self._branches.get(net.nid, ()):
                 other = branch.b if branch.a is net else branch.a

@@ -18,7 +18,8 @@ from sim.parts.sensors import _ServoMotor
 from sim.pinhub import JUNCTION, MCU, board_pin, native_pin
 
 RAILS = ("GND", "5V", "3V3", "VIN")
-SINGLE_SIGNAL = ("led", "button", "servo", "servo-360", "buzzer", "pot", "ldr", "dht11", "dht22")
+SINGLE_SIGNAL = ("led", "button", "servo", "servo-360", "buzzer", "pot", "ldr", "dht11", "dht22", "photoresistor", "flex",
+                 "force", "ping", "pir", "ir-receiver")
 PWM_HOLD = .6  # keeps a fade steady while it passes fully off or fully on, which are plain LOW and HIGH
 
 

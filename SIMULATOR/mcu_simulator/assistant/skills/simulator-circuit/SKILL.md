@@ -52,7 +52,7 @@ ground and what a board writes move out to the parts, and what it reads moves in
 - Motors and servos need more current than USB gives. Feed them from a DC supply with a common GND.
 - A board or module also runs from a supply behind other parts, such as a rectifier with a filter capacitor and a Zener diode, or
   a diode. It draws its current from there. `{sim} status` tells the voltage that arrives while it is too low or too high. An
-  ESP32 needs 4.75 to 5.25 V at VIN or 5V, the Uno 7 to 12 V at VIN, and an ATtiny 2.7 to 5.5 V at VCC.
+  ESP32 needs 4.0 to 5.25 V at VIN or 5V, the Uno the same at 5V or 7 to 12 V at VIN, and an ATtiny 2.7 to 5.5 V at VCC.
 - A resistor burns above its power rating: `{sim} set ID watts=2`. Volts times amperes gives what it takes, and `inspect` shows it.
 - A chip needs its VCC and GND pins connected before it does anything.
 - A capacitor holds its charge through time, so a rectifier, a filter, a voltage doubler and a charge pump work. Mind its polarity

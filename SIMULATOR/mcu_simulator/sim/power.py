@@ -7,6 +7,8 @@ from .pinhub import MCU, RAIL_VOLTS, board_pin
 
 USB_VOLTS = 5.0
 ESP_USB_AMPS = 2.0
+# The 5V pin. From 4.0 V a real board's regulator still makes 3 V or more for its ESP32, and an Uno's chip runs from it.
+BOARD_5V = (4.0, 5.25)
 REGULATED_5V = (4.75, 5.25)
 ESP_MODULE_VDD = (3.0, 3.6)
 UNO_VIN = (7.0, 12.0)
@@ -27,7 +29,7 @@ def usb_amps(key):
 def input_limits(key):
     if key in ATTINYS:
         return {"5V": ATTINY_VCC}
-    return {"VIN": UNO_VIN, "5V": REGULATED_5V} if key == "uno" else {"5V": REGULATED_5V, "3V3": ESP_MODULE_VDD}
+    return {"VIN": UNO_VIN, "5V": BOARD_5V} if key == "uno" else {"5V": BOARD_5V, "3V3": ESP_MODULE_VDD}
 
 
 def input_label(key, pin):

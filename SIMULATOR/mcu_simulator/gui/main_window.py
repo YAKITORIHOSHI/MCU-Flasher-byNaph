@@ -5,6 +5,7 @@ from __future__ import annotations
 import os
 import threading
 import time
+from functools import partial
 from collections import Counter, defaultdict, deque
 from dataclasses import dataclass, field, replace
 from pathlib import Path
@@ -725,7 +726,7 @@ class MainWindow(QMainWindow):
         parts = [item.part for item in chosen if isinstance(item, PartItem)]
         self._inspector_page.mark([part.id for part in parts])
         part = parts[0] if len(chosen) == len(parts) == 1 else None
-        self._part_card.show_part(part, part is not None and self._can_edit_properties(part))
+        self._part_card.show_part(part, part is not None and self._can_edit_properties(part), self._controls_live())
 
     def _inspect(self, uid) -> None:
         """Follow a click on the canvas: a board opens its own tab, and an open Inspector scrolls to a part."""
@@ -1310,18 +1311,18 @@ class MainWindow(QMainWindow):
             editor.message.emit("Those two pins are already joined by this wire.")
 
     def _print(self) -> None:
-        """Choose what goes into a PDF of this circuit. It is saved in the Exports folder."""
+        """Choose what goes into a PDF of this circuit, and its folder."""
         if not self._print_btn.isEnabled():
             return
         project = "MyCircuit" if self._project_label == GHOST else self._project_label
 
-        def write(chosen) -> Path:
-            path = free_name(exports_folder(), project)
+        def write(chosen, folder) -> Path:
+            path = free_name(folder, project)
             with self.engine_thread.lock:
-                save_pdf(path, project, self.scene, self.view.circuit_rect(), chosen)
+                save_pdf(path, project, self.scene, self.view.drawn_rect(), chosen)
             return path
 
-        dialog = PrintDialog(self, write)
+        dialog = PrintDialog(self, write, exports_folder())
         dialog.exec()
         dialog.deleteLater()
 
@@ -1914,20 +1915,24 @@ class MainWindow(QMainWindow):
 
     def _set_properties(self, part_id: str, values: dict, focus_property=None) -> None:
         part = self.engine.part(part_id)
-        if part is None or not self._can_edit_properties(part):
+        if part is None or not self._can_edit_properties(part, values):
             return
         with self.engine_thread.lock:
             for name, value in values.items():
                 part.set_prop(name, value)
             if isinstance(part, SUPPLIES):
                 self.engine.refresh_power()
-                self.scene.part_items[part_id].show_setting(focus_property, linger=focus_property is not None)
+            if hasattr(item := self.scene.part_items[part_id], "show_setting"):
+                item.show_setting(focus_property, linger=focus_property is not None)
         self._history_timer.start(0)
         self.view.redraw()
         self._refresh_live()
 
-    def _can_edit_properties(self, part) -> bool:
-        return self.scene.editable or (isinstance(part, (ResistorPart, MultimeterPart, *SUPPLIES, *WIRELESS)) and self._controls_live())
+    def _can_edit_properties(self, part, names=()) -> bool:
+        """Whether these properties of the part can change now, or all of them."""
+        return self.scene.editable or (self._controls_live() and (
+            isinstance(part, (ResistorPart, MultimeterPart, *SUPPLIES, *WIRELESS))
+            or bool(part.LIVE) and set(names or part.prop_defs()) <= set(part.LIVE)))
 
     def _controls_live(self) -> bool:
         """Knobs and values stay usable while a running circuit waits for an upload."""
@@ -1968,10 +1973,11 @@ class MainWindow(QMainWindow):
     def _set_supply_control(self, part_id, prop, value):
         with self.engine_thread.lock:
             part = self.engine.part(part_id)
-            if not isinstance(part, (*SUPPLIES, MultimeterPart)) or not self._can_edit_properties(part):
+            if part is None or not self._controls_live() or prop not in part.LIVE and not isinstance(part, (*SUPPLIES, MultimeterPart)):
                 return
-            part.set_prop(prop, value)
-            self.engine.refresh_power()
+            getattr(part, "set_" + prop, partial(part.set_prop, prop))(value)
+            if isinstance(part, SUPPLIES):
+                self.engine.refresh_power()
             self.engine.measure()
             self.scene.part_items[part_id].refresh()
         self._history_timer.start(160)
@@ -2196,7 +2202,7 @@ class MainWindow(QMainWindow):
                 self._refresh_board_panel()
                 self._inspector_page.refresh()
             if self._part_card.isVisible():
-                self._part_card.refresh(self._can_edit_properties(self._part_card.part))
+                self._part_card.refresh(self._can_edit_properties(self._part_card.part), self._controls_live())
         finally:
             lock.release()
 

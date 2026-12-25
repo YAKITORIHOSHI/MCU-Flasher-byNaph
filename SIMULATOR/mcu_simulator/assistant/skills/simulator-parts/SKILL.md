@@ -35,7 +35,10 @@ built, tell them first.
   `common=anode`, where LOW lights a color. Use PWM pins.
 - `resistor`: 10 kΩ for pull-ups and pull-downs, 220 to 330 Ω for an LED, 4.7 kΩ for a bus. Volts times amperes is its heat.
 - `pot`: `VCC` and `GND` on the supply of the board's own logic, 3V3 on an ESP32, and `W` to an analog pin. It needs no pull resistor.
-- `ldr`: `VCC` to 5V on an Uno or 3V3 on an ESP32, and `S` to an analog pin. This one is a module. A bare LDR needs 10 kΩ to GND.
+- `ldr`: `VCC` to 5V on an Uno or 3V3 on an ESP32, and `S` to an analog pin. This one is a module.
+- `photoresistor`: 1 to the board's supply, and 2 to an analog pin with 10 kΩ from there to GND. More light gives a higher reading.
+- `slide-switch`: `C` to the pin, 1 to GND and 2 to the supply, so the pin always has a level. Only up to 0.5 A.
+- `header-8`: eight sockets in a row for a breadboard. Its pins connect to nothing else.
 - `buzzer`: 100 Ω between the pin and `S`. A passive one needs `tone()`, an active one only HIGH.
 - `breadboard*`: feed each rail with one wire, and take VCC and GND for the parts from the rails.
 
@@ -52,16 +55,41 @@ built, tell them first.
   tantalum. Behind a rectifier use 1000 µF or more, and count with 1.4 times the RMS voltage.
 - `capacitor-super`: charge it through a resistor, because an empty one is almost a short.
 
-## Sensors, displays and motors
+## Transistors, motors and relays
+
+- `npn`: 1 kΩ from the pin to `B`, `E` to GND, and the load from its supply to `C`. A 2N2222 carries 0.6 A and has a gain of about 200.
+- `pnp`: `E` to the plus side, the load from `C` to GND, and 1 kΩ to `B`. LOW switches it on. Its supply may not be higher than the pin's own
+  HIGH, or it never switches off: then drive it with an `npn`.
+- `nmos`: 220 Ω from the pin to `G`, 10 kΩ from `G` to GND, `S` to GND and the load from its supply to `D`. An IRLZ44N opens at 5 V and also at 3.3 V.
+- `pmos`: `S` to the plus side, 10 kΩ from `G` to `S`, and the load at `D`. `G` toward GND switches it on. It needs a supply of 9 to 20 V to open fully.
+- `dc-motor`, `gearmotor`: never on a pin. Use a transistor with a `diode-schottky` across the motor, its `K` to the plus side, or an `ic-l293d` to turn
+  both ways. The DC motor takes 1.5 to 6 V and 0.8 A when it starts, the gearmotor 3 to 6 V and 1.2 A. PWM sets the speed. Give them a supply of their own.
+- `relay`: `VCC` to 5 V, `IN` to a pin. HIGH switches it on, or LOW with `trigger=LOW`. The load goes through `COM` and `NO`. It takes 72 mA, which the
+  5V pin gives and an I/O pin does not.
+- `relay-board`: `channels` is 4 to 16, with `IN1`, `COM1`, `NO1`, `NC1` and so on. LOW switches one on, so set the pins HIGH before `pinMode(PIN, OUTPUT)`.
+  More than four coils need a 5 V supply of their own.
+
+## Sensors, displays and servos
 
 - `dht22`: 10 kΩ from `DATA` to `VCC`. Read it every 2 seconds at most. It works with an Uno.
 - `dht11`: wired like the DHT22, and read once a second. It knows only whole degrees from 0 to 50 °C and 20 to 90 %. Choose `DHT11`
   in the sketch's library, because the two speak differently.
-- `hcsr04`: `VCC` to 5 V. Its `ECHO` gives 5 V, too much for an ESP32 pin without a divider. It works with an Uno.
+- `hcsr04`: `VCC` to 5 V. Its `ECHO` gives 5 V, too much for an ESP32 pin without a divider. It works with an Uno. `distance` and `angle` put its target
+  somewhere, and it sees 2 to 400 cm and 25° to each side. Out of that `pulseIn` takes 38 ms or runs out, so let the sketch check for it.
+- `ping`: the same with one pin. `SIG` is an output for the 5 µs pulse and then an input. It sees 2 to 300 cm.
+- `pir`: `VCC` to 5 V and `OUT` to a pin. `OUT` is HIGH for `hold` seconds after the target moved inside 6 m and 50° to each side. Change `distance` or
+  `angle` to move it.
+- `gas`: `VCC` to 5 V, 160 mA for its heater. `AO` to an analog pin, through a divider on an ESP32. `DO` goes LOW above `threshold`. `ppm` is the gas around it.
+- `flex`, `force`: 1 to the supply, and 2 to an analog pin with a resistor from there to GND: 47 kΩ for `flex` and 10 kΩ for `force`.
+- `ir-receiver`: `VCC` to 3.3 or 5 V, `OUT` to a pin. It works with an Uno and the library IRremote.
+- `ir-remote`: no wires. It reaches every `ir-receiver`, with address 0 and the usual 21 keys. A person holds its keys on the map.
 - `oled`: the module has its own pull-ups. `SDA` and `SCL` go to the board's I2C pins. Two on one bus need two addresses.
 - `lcd-i2c`: 5 V on `VCC`. Its pull-ups lead to 5 V, so a real one needs a level shifter to an ESP32. Say so.
 - `lcd`: `RW` to GND, `VO` to the wiper of a 10 kΩ potentiometer that you set to `percent=10`, because at 50 the text is invisible. `A`
   through 220 Ω to 5 V and `K` to GND. Four data wires, `D4` to `D7`, are enough. It works with an Uno.
+- `seven-segment`: 220 Ω for each of `A` to `G` and `DP`, never one for all. `COM` to GND, or to the supply with `common=anode`, where LOW lights a segment.
+  `COM` and `COM2` are joined. It shows hexadecimal digits with the right table in the sketch.
+- `seven-segment-clock`: four digits and a colon behind an HT16K33, at 0x70. Only `SDA`, `SCL`, 5 V and GND. Works with Adafruit's LED Backpack library.
 - `tft-gmt130`: 3.3 V on `VCC`. An Uno's pins give 5 V, so a real one needs a 74HC4050 at 3.3 V in its signals. Say so.
 - `servo`, `servo-360`: `VCC` from a `dc-supply` of 5 V with 1 A or more for each servo, its GND joined with the board's, and a 470 µF
   electrolytic capacitor across that supply. Only one servo alone may run from the 5V pin. `SIG` goes straight to a PWM pin.
@@ -99,7 +127,17 @@ built, tell them first.
   becomes heat: 9 V to 5 V at 0.5 A is 2 W, which needs a heat sink, and without one it rests when it gets too hot.
 - `ic-txs0108e`: 3.3 V on `VCC` (VCCA), 5 V on `VCCB`, and OE (10) to VCCA. It works in both directions.
 
+- `l7806`, `l7812`, `l7815`, `l7824`: like the LM7805, for 6, 12, 15 and 24 V. The input is at least 2 V higher, and at most 35 V, or 40 V for the L7824.
+- `lm317`: 240 Ω from `OUT` to `ADJ`, and R from `ADJ` to GND, for 1.25 × (1 + R / 240) V: 720 Ω gives 5 V. The input is 3 V higher, up to 40 V.
+
 ## Supplies and meters
+
+- `battery-9v`: 0.5 A at most, so no motors or servos. It feeds an Uno at VIN.
+- `battery-aa`, `battery-cr2032`: 1.5 and 3 V. In a row, plus to minus, they add up. A coin cell gives only some mA: one LED, but no board and no motor.
+- `function-generator`: `V~` and `GND`, up to 100 mA. `offset` is the middle and `amplitude` the whole height, so 5 and 2.5 give 0 to 5 V for a pin. Never
+  let it go below 0 V at a pin.
+- `oscilloscope`: `GND` to the circuit's GND, `CH1` and `CH2` to what you want to see. `time`, `volts1` and `volts2` are for one square, and `trigger` belongs to
+  channel 1.
 
 - `dc-supply`: set `voltage` and a sensible `current_limit`, such as 1 or 2 A, before you wire it. Never feed a board's 5V pin while its USB
   is plugged in: `{sim} usb BOARD off`.

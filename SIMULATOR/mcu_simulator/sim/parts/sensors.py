@@ -1,5 +1,5 @@
-"""Timing-protocol parts: servo (pulse measurement), DHT22 and HC-SR04
-(one-wire waveforms driven through the CPU's clock-event scheduler)."""
+"""Timing-protocol parts: servo (pulse measurement), DHT22, HC-SR04 and PING)))
+(one-wire waveforms driven through the CPU's clock-event scheduler). Also the PIR and the gas sensor."""
 
 from __future__ import annotations
 
@@ -434,7 +434,25 @@ class Dht11Part(Dht22Part):
         return [humidity, 0, temperature, 0]
 
 
-class Hcsr04Part(PoweredPart):
+class _FieldSensor(PoweredPart):
+    """Looks for a target in front of it, which a person puts at a distance and an angle on the map."""
+    FIELD = 2, 400, 25  # it sees from here to there, in cm, and this many degrees to each side
+    LIVE = "distance", "angle", "show_control"
+    distance = PropDef("float", 100.0, "Distance cm", minimum=0.0, maximum=460.0, step=1.0)
+    angle = PropDef("float", 0.0, "Angle °", minimum=-40.0, maximum=40.0, step=1.0)
+    show_control = PropDef("bool", False, "Show control")
+
+    @property
+    def seen(self) -> bool:
+        """Whether the target is inside the field."""
+        near, far, side = self.FIELD
+        return near <= self.props["distance"] <= far and abs(self.props["angle"]) <= side
+
+    def place(self) -> dict:
+        return {"distance": float(self.props["distance"]), "angle": float(self.props["angle"]), "seen": self.seen}
+
+
+class Hcsr04Part(_FieldSensor):
     """HC-SR04 ultrasonic ranger: TRIG pulse in, ECHO pulse out."""
 
     KIND = "hcsr04"
@@ -443,8 +461,8 @@ class Hcsr04Part(PoweredPart):
     READINGS = "ECHO",
     FAST_SIGNALS = True
     SUPPLY_MIN = 4.5
-    distance = PropDef("float", 100.0, "Distance cm", minimum=2.0, maximum=400.0, step=1.0)
     SIZE = (255, 142)
+    HOLD_OFF, SILENCE = 500, 38_000  # µs from the trigger to the echo, and how long the echo is when nothing answers
 
     def __init__(self, pid: str, props=None):
         super().__init__(pid, props)
@@ -477,25 +495,32 @@ class Hcsr04Part(PoweredPart):
             if self.drives.get("ECHO") is None:
                 self._echo_end()  # it holds its output low between two echoes
             return
-        level = 1 if net.level else 0
+        self._follow(1 if net.level else 0, cycles)
+
+    def _follow(self, level, cycles) -> None:
+        """Fire after a pulse of 10 µs at the trigger."""
         if level and not self._level:
             self._trig_rise = cycles
         elif not level and self._level and self._trig_rise is not None:
             width_us = (cycles - self._trig_rise) / FREQ * 1e6
             self._trig_rise = None
-            if width_us >= 8 and not self._echoing:
+            if width_us >= self.TRIGGER_US and not self._echoing:
                 self._echoing = True
                 self.pings += 1
                 self._fire(cycles)
         self._level = level
 
+    TRIGGER_US = 8
+
+    @property
+    def echo_us(self) -> float:
+        """How long the echo lasts: 58 µs for each centimetre."""
+        return self.props["distance"] * 58.0 if self.seen else self.SILENCE
+
     def _fire(self, trig_cycle: int) -> None:
-        distance = max(2.0, min(400.0, float(self.props.get("distance", 100.0))))
-        # burst delay ~500 us, then echo high for 58 us per cm
-        echo_start = trig_cycle + _us(500)
-        echo_width = _us(distance * 58.0)
+        echo_start = trig_cycle + _us(self.HOLD_OFF)
         self.schedule(echo_start, lambda: self.powered and self.hub.set_part_drive(self.id, "ECHO", 1))
-        self.schedule(echo_start + echo_width, self._echo_end)
+        self.schedule(echo_start + _us(self.echo_us), self._echo_end)
 
     def _echo_end(self):
         if self.hub is not None:
@@ -503,8 +528,153 @@ class Hcsr04Part(PoweredPart):
         self._echoing = False
 
     def state(self):
-        return {"distance": float(self.props.get("distance", 100.0)),
-                "echoing": self._echoing and self.powered, "powered": self.powered}
+        return {**self.place(), "echoing": self._echoing and self.powered, "powered": self.powered}
+
+
+class PingPart(Hcsr04Part):
+    """The Parallax PING))): one signal pin takes the trigger and gives the echo."""
+    KIND = "ping"
+    LABEL = "Ultrasonic PING))) 3 pins"
+    LOAD_AMPS = .030
+    READINGS = "SIG",
+    FIELD = 2, 300, 25
+    SIZE = (270, 150)
+    HOLD_OFF, SILENCE, TRIGGER_US = 750, 18_500, 2
+
+    def terminals(self):
+        return {"SIG": {"kind": "digital", "label": "Signal"}, **PoweredPart.terminals(self)}
+
+    def on_clock_reset(self):
+        self._level, self.pings = 0, 0
+        self._trig_rise = None
+        self._let_go()
+
+    def on_net(self, pin_name, net, cycles):
+        if not self.powered:
+            self._level, self._trig_rise = 0, None
+            if pin_name in ("VCC", "GND") and self._echoing:
+                self._let_go()
+        elif pin_name == "SIG" and not self._echoing:
+            self._follow(1 if net.level else 0, cycles)
+
+    def _fire(self, trig_cycle):
+        """It holds the wire low until the echo starts, so the board has time to turn its pin into an input."""
+        start = trig_cycle + _us(self.HOLD_OFF)
+        end = start + _us(self.echo_us)
+        for at, level in (trig_cycle + _us(5), 0), (start, 1), (end, 0):
+            self.schedule(at, lambda level=level: self.powered and self.hub.set_part_drive(self.id, "SIG", level))
+        self.schedule(end + _us(200), self._let_go)
+
+    def _let_go(self):
+        self._echoing = False
+        if self.hub is not None:
+            self.hub.set_part_drive(self.id, "SIG", None)
+
+
+class PirPart(_FieldSensor):
+    """HC-SR501: OUT is HIGH for a while after something warm moved in front of it."""
+    KIND = "pir"
+    LABEL = "PIR motion sensor"
+    LOAD_AMPS = .0005
+    READINGS = "OUT",
+    SUPPLY_MIN, SUPPLY_MAX = 4.5, 20.0
+    FIELD = 10, 600, 50
+    LIVE = "distance", "angle", "hold", "show_control"
+    distance = PropDef("float", 300.0, "Distance cm", minimum=0.0, maximum=700.0, step=1.0)
+    angle = PropDef("float", 0.0, "Angle °", minimum=-70.0, maximum=70.0, step=1.0)
+    hold = PropDef("float", 3.0, "Stays on (s)", minimum=.5, maximum=300.0, step=.5)
+    SIZE = (190, 150)
+
+    def __init__(self, pid, props=None):
+        super().__init__(pid, props)
+        self._left = 0.0  # seconds until OUT goes LOW
+
+    def terminals(self):
+        found = PoweredPart.terminals(self)
+        return {"VCC": {**found["VCC"], "label": "VCC (5 V)"}, "OUT": {"kind": "digital", "label": "Output"}, "GND": found["GND"]}
+
+    def pin_drive(self, pin):
+        return (int(self._left > 0), 3.3) if pin == "OUT" and self.powered else (None, None)
+
+    def _changed(self):
+        if self.hub is not None:
+            self.hub.outputs_changed(self.id, ("OUT",))
+
+    def on_prop(self, name, value):
+        if name in ("distance", "angle") and self.seen and self.powered and self.live:
+            before, self._left = self._left, self.props["hold"]
+            if before <= 0:
+                self._changed()
+
+    def on_net(self, pin_name, net, cycles):
+        if pin_name != "OUT":
+            self.on_rewire()
+
+    def on_rewire(self):
+        if not self.powered:
+            self._left = 0.0
+        self._changed()
+
+    def on_clock_reset(self):
+        self._left = 0.0
+        self._changed()
+
+    def tick(self, dt, cycles):
+        if self._left > 0:
+            self._left -= dt
+            if self._left <= 0:
+                self._left = 0.0
+                self._changed()
+
+    def state(self):
+        return {**self.place(), "motion": self._left > 0, "powered": self.powered}
+
+
+class GasSensorPart(PoweredPart):
+    """An MQ-2 on its module. AO rises with smoke, LPG or propane, and DO goes LOW above the threshold of its trimmer."""
+    KIND = "gas"
+    LABEL = "Gas sensor MQ-2"
+    LOAD_AMPS = .160  # nearly all of it for the heater
+    READINGS = "AO", "DO"
+    SUPPLY_MIN = 4.5
+    SIZE = (195, 135)
+    LIVE = "ppm", "threshold", "show_control"
+    ppm = PropDef("float", 0.0, "Gas (ppm)", minimum=0.0, maximum=10_000.0, step=10.0)
+    threshold = PropDef("float", 2.0, "DO goes LOW above (V)", minimum=0.0, maximum=5.0, step=.1)
+    show_control = PropDef("bool", False, "Show control")
+    LOAD_OHMS, CLEAN_OHMS = 5000.0, 98_000.0
+
+    def terminals(self):
+        return {"AO": {"kind": "analog", "label": "AO (analog)"}, "DO": {"kind": "digital", "label": "DO (LOW with gas)"}, **super().terminals()}
+
+    @property
+    def volts(self) -> float:
+        """Its datasheet's curve for LPG, on a load resistor of 5 kΩ."""
+        ppm = self.props["ppm"]
+        ohms = min(self.CLEAN_OHMS, 10_000 * (ppm / 574.25) ** -.45) if ppm else self.CLEAN_OHMS
+        return self.supply_voltage * self.LOAD_OHMS / (self.LOAD_OHMS + ohms)
+
+    def pin_drive(self, pin):
+        return (int(self.volts <= self.props["threshold"]), self.supply_voltage) if pin == "DO" and self.powered else (None, None)
+
+    def _apply(self):
+        if self.hub is not None:
+            self.hub.set_part_analog(self.id, "AO", self.volts if self.powered else None)
+            self.hub.outputs_changed(self.id, ("DO",))
+
+    def on_prop(self, name, value):
+        self._apply()
+
+    def on_net(self, pin_name, net, cycles):
+        if pin_name in ("VCC", "GND"):
+            self._apply()
+
+    def on_rewire(self):
+        self._apply()
+
+    def state(self):
+        return {"ppm": float(self.props["ppm"]), "volts": self.volts if self.powered else 0.0, "powered": self.powered,
+                "alarm": self.powered and self.volts > self.props["threshold"]}
 
 
 CATALOG.update({
@@ -513,4 +683,7 @@ CATALOG.update({
     Dht11Part.KIND: Dht11Part,
     Dht22Part.KIND: Dht22Part,
     Hcsr04Part.KIND: Hcsr04Part,
+    PingPart.KIND: PingPart,
+    PirPart.KIND: PirPart,
+    GasSensorPart.KIND: GasSensorPart,
 })

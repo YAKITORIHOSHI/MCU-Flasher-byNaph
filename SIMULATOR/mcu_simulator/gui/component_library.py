@@ -13,10 +13,15 @@ from sim.esp32 import ESP_BOARDS
 from sim.parts import create_part
 from sim.parts.analog import ANALOG_MODELS, REGULATORS
 from sim.parts.basic import BREADBOARD_VARIANTS, BreadboardPart
+from sim.parts.batteries import BATTERIES
 from sim.parts.capacitors import CAPACITORS
 from sim.parts.diodes import DIODES
 from sim.parts.meter import MultimeterPart
-from sim.parts.integrated import MODELS, SUPPLIES
+from sim.parts.instruments import INSTRUMENTS
+from sim.parts.integrated import MODELS
+from sim.parts.motors import MOTORS, RELAYS
+from sim.parts.segments import SEGMENT_DISPLAYS
+from sim.parts.transistors import TRANSISTORS, Lm317Part
 from sim.parts.wireless import WIRELESS
 from sim.power import ATTINYS
 
@@ -34,23 +39,24 @@ def _chips() -> dict:
 
 CATEGORIES = {
     "Boards": ("board:uno", *(f"board:{key}" for key in ESP_BOARDS), *(f"board:{key}" for key in reversed(ATTINYS))),
-    "Basic": ("led", "rgbled", "resistor", "button", "pot", "buzzer"),
+    "Basic": ("led", "rgbled", "resistor", "button", "slide-switch", "pot", "buzzer", "header-8"),
     "Capacitors": tuple(capacitor.KIND for capacitor in CAPACITORS),
     "Diodes": tuple(diode.KIND for diode in DIODES),
+    "Transistors": tuple(part.KIND for part in TRANSISTORS),
     **_chips(),
-    "Sensors": ("ldr", "dht11", "dht22", "hcsr04"),
-    "Displays": ("oled", "lcd", "lcd-i2c", "tft-gmt130"),
-    "Motors": ("servo", "servo-360"),
+    "Sensors": ("photoresistor", "ldr", "dht11", "dht22", "hcsr04", "ping", "pir", "gas", "flex", "force", "ir-receiver", "ir-remote"),
+    "Displays": ("oled", "lcd", "lcd-i2c", "tft-gmt130", *(part.KIND for part in SEGMENT_DISPLAYS)),
+    "Motors and relays": ("servo", "servo-360", *(part.KIND for part in (*MOTORS, *RELAYS))),
     "Wireless": tuple(part.KIND for part in WIRELESS),
-    "Power": (*(supply.KIND for supply in SUPPLIES), *(regulator.KIND for regulator in REGULATORS)),
-    "Instruments": (MultimeterPart.KIND,),
+    "Power": ("dc-supply", "ac-supply", *(part.KIND for part in (*BATTERIES, *REGULATORS, Lm317Part))),
+    "Instruments": (MultimeterPart.KIND, *(part.KIND for part in INSTRUMENTS)),
     "Breadboards": (*(cls.KIND for cls in BREADBOARD_VARIANTS), BreadboardPart.KIND),
 }
 
 
 # The filter lists the categories under these headings.
 FILTERS = {
-    "Components": ("Basic", "Capacitors", "Diodes", *_chips(), "Sensors", "Displays", "Motors", "Wireless"),
+    "Components": ("Basic", "Capacitors", "Diodes", "Transistors", *_chips(), "Sensors", "Displays", "Motors and relays", "Wireless"),
     "Boards and power": ("Boards", "Breadboards", "Power", "Instruments"),
 }
 ALL = "All components"

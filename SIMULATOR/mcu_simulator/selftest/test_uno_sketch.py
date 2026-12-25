@@ -359,8 +359,8 @@ def check_wokwi_components() -> None:
             assert _component_svg("MULTIMETER/multimeter.svg").isValid()
         elif isinstance(item, TftItem):
             assert _component_svg("TFT/gmt130-v1.0.svg").isValid()
-        elif isinstance(item, ModuleItem):
-            assert _component_svg(item.ART[kind][0]).isValid(), kind
+        elif isinstance(item, ModuleItem):  # a relay board is drawn from one picture for each channel
+            assert _component_svg(item.ART[kind][0] if kind != "relay-board" else "RELAYS/channel.svg").isValid(), kind
         elif isinstance(item, LcdItem):
             for size in ((16, 2), (20, 4)):
                 assert _lcd_art(item.LOOK[kind][0], *size).isValid(), kind
@@ -370,10 +370,11 @@ def check_wokwi_components() -> None:
             assert _wokwi_svg(item.art_key()).isValid(), kind
     assert _wokwi_svg("socket").isValid()
     assert _wokwi_svg("servo-connector").isValid()
+    assert _component_svg("BASIC/potentiometer-knob.svg").isValid() and _component_svg("MOTORS/gear.svg").isValid()
 
 
 def check_servo_horns(window) -> None:
-    window.palette.show_category("Motors")
+    window.palette.show_category("Motors and relays")
     assert "servo-360" in window.palette.kinds()
     scene = CircuitScene()
     for kind, choices in (("servo", ["1 arm", "2 arms", "4 arms"]),

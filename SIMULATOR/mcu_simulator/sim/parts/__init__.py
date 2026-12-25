@@ -16,6 +16,12 @@ from .capacitors import CAPACITORS
 from .meter import MultimeterPart
 from .integrated import DCSupply, LogicIC
 from .analog import REGULATORS
+from .transistors import TRANSISTORS
+from .batteries import BATTERIES
+from .instruments import INSTRUMENTS
+from .motors import MOTORS, RELAYS
+from .segments import SEGMENT_DISPLAYS
+from .infrared import INFRARED
 from .wireless import WIRELESS
 
 __all__ = [

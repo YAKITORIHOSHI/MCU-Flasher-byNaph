@@ -62,6 +62,19 @@ This is a part of `simulator-user-rules`. The same goes here: only the owner can
 - **Guard:** `selftest/test_wiring.py::check_bare_map`.
 - **Ours:** what a real part shows stays: a display, the scale of a supply or a meter, the ring of a held button, the heat of an overload. Hovering a part gives its name.
 
+### What a sensor meets is set on the map, while the sensor is chosen
+
+- **Asked:** 2026-12-26, with pictures of a cone before an ultrasonic sensor, a ball to drag and a line of text such as 96.0in / 243.8cm: "the behavior for this will not show that cone or detection indicator if it was not selected - can modify the detection even if during simulation." For the PIR: "Same as ultrasonic but this just detects motion. Don't copy the design have it much improved." For the photoresistor: "the sliding should be present when only selected too." And: "Add show control checkbox, this will show the sliding for photoresistor or even the map detection for both sonic and PIR."
+- **Where:** `gui/part_items.py::Controlled` decides when it shows, `gui/part_items.py::FieldItem` draws a field with its target, `gui/part_items.py::SliderControl` a slider, and `gui/panels.py::PartsPanel._add_show_control` the checkbox.
+- **Guard:** `selftest/test_wiring.py::check_sensor_controls`.
+- **Ours:** the field is green and gives the distance in inches and centimeters while the sensor sees its target, and red without a distance while it does not. This text is the one reading on the map. The controls lie above everything else, and none of them is printed.
+
+### Knobs, switches and keys work with the pointer
+
+- **Asked:** 2026-12-26, "Rework the design of potentiometer and improve it, and please make it interactable."
+- **Where:** `gui/canvas_items.py::DialItem` for everything with knobs, `gui/part_items.py::PotItem`, `gui/part_items.py::SlideSwitchItem` and `gui/part_items.py::RemoteItem`.
+- **Guard:** `selftest/test_wiring.py::check_new_instruments`.
+
 ### A circuit can hold several boards of the same kind
 
 - **Asked:** 2026-12-23, "Multiple MCU with the same board should be doable, like for example two UNO R3's."
@@ -107,6 +120,12 @@ This is a part of `simulator-user-rules`. The same goes here: only the owner can
 - **Where:** `gui/canvas_items.py::ModuleItem.ART` has the drawing and the pins of the DHT11, the HC-SR04 and the OLED. One unit of the drawing is one unit of the map.
 - **Guard:** `selftest/test_wiring.py::check_breadboard_pitch` for the pins, and `selftest/test_wiring.py::check_older_sizes` for old projects.
 - **Ours:** the OLED is the common module of 0.96 inch with GND, VCC, SCL and SDA in a row. Its pins were elsewhere before, so `gui/schematic.py::_replace_old_oleds` gives an older project wires to the holes that its OLED stood in.
+
+### A wire has no outline
+
+- **Asked:** 2026-12-26, "We already agreed there will be no outline on wires unless if it was a connection end-point or joint".
+- **Where:** `gui/canvas_items.py::WireItem._paint_trace`. Only its ends and joints have a rim, `gui/canvas_items.py::WireItem._contact_rim`.
+- **Guard:** `selftest/test_wiring.py::check_wire_colors`.
 
 ### Wires do not lie on each other, and a crossing has a hop
 

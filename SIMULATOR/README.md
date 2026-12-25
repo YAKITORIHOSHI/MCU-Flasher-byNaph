@@ -71,6 +71,8 @@ Parts, ESP32 boards and the ATtiny also stand in a breadboard: drop one on the h
 | Zoom | Scroll, or `+`, `-` and `0` |
 | Rotate a part by 45°, or mirror it | `R`, `Shift+R`, `M` |
 | Change a part's settings | Double-click it |
+| Set a sensor's light, distance, motion, bend, force or gas | Choose the sensor, then drag the control beside it. **Show control** on its card keeps that on the map |
+| Turn a knob | Drag it, or scroll for one small step |
 | Keep a pushbutton down while it runs | Right-click it. Right-click again to let it go |
 | Plug USB in or out | Click the board's USB plug |
 | Restart one board | Press its `RESET`, `RST` or `EN` button |
@@ -93,7 +95,7 @@ Parts, ESP32 boards and the ATtiny also stand in a breadboard: drop one on the h
 - **Inspector** shows the chosen board and every part wired to it, with the volts, amperes and watts that each one receives or delivers.
 - **Serial** shows and sends text at the baud rate you choose. It follows `Serial.begin()` until then. At another rate the text is unreadable, as on a real board.
 - **Schematic** draws the same circuit as a diagram, which you can rearrange and rewire. **Components** beside it lists what the circuit is made of.
-- **Print** saves the circuit, the schematic and the table as one PDF, in the folder `Exports` beside your Arduino libraries (`_MCUFlasherByNaph_src`).
+- **Print** saves the circuit, the schematic and the table as one PDF. Each time you choose the default folder, `Exports` beside your Arduino libraries (`_MCUFlasherByNaph_src`), or another one.
 - **Resources** shows the installed Arduino libraries and the library index, and installs more.
 
 ## AI
@@ -115,15 +117,15 @@ You see each step on the circuit, and **Undo** takes back what it changed there.
 | **RGB LED** | `R`, `G`, `B`, `COM` | `R`/`G`/`B` → a resistor each → three PWM pins (e.g. D9/D10/D11). `COM` → `GND`, or 5 V for common anode. | `analogWrite` mixes any color, and Inspector shows the mix as three numbers from 0 to 255. Choose common cathode or anode in **Properties**. |
 | **Pushbutton** | `1.l`, `1.r`, `2.l`, `2.r`. Both legs of a side always connect. | One side → D2, the other → `GND` with `INPUT_PULLUP`, or → 5 V with a pull-down resistor from D2 to `GND` | Hold the body on the canvas or the **Hold to press** button in Inspector. A right click keeps it down. |
 | **Diodes**: 1N4007, 1N4148, 1N5819 Schottky, Zener, TVS | `A` (anode), `K` (cathode, the end with the band) | In series, `A` toward the plus side. A Zener or TVS diode goes backward across the voltage it limits, behind a resistor. | Inspector shows the current. Set the voltage of a Zener or TVS diode in **Properties**. Too much current or reverse voltage burns it out. |
-| **Potentiometer** | `W`, `VCC`, `GND` | `W` → A0–A5, `VCC` → 3.3 V or 5 V, `GND` → GND | The 0–100% slider scales the wiper voltage to the selected supply. |
-| **Photoresistor (LDR)** | `S`, `VCC`, `GND` | `S` → an analog pin, `VCC` → 3.3 V or 5 V, `GND` → GND | The light slider changes the analog output within the selected supply. |
+| **Potentiometer** | `W`, `VCC`, `GND` | `W` → A0–A5, `VCC` → 3.3 V or 5 V, `GND` → GND | Turn its knob on the map, or use the slider in Inspector. |
+| **Photoresistor module** | `S`, `VCC`, `GND` | `S` → an analog pin, `VCC` → 3.3 V or 5 V, `GND` → GND | The light slider changes the analog output within the selected supply. |
 | **Resistor** | `1`, `2` | Any net. Works as a series, pull-up, pull-down or divider resistor. | Set resistance and power rating (0.125 to 50 W) in **Properties**. The resistor opens if it has to turn more watts into heat than its rating. |
 | **Breadboards** | Rows `A`–`J` with 17, 30, or 63 columns. Small and full-size boards include `T+`, `T-`, `B+`, and `B-` rails. | Feed each rail with the required supply or ground. Attach signal and component leads to the strip holes. | Groups `A`–`E` and `F`–`J` each connect five holes per column. The full-size split model disconnects rail holes 25 and 26. |
 | **Piezo buzzer** | `S`, `GND` | `S` → a digital/PWM pin, `GND` → GND | Passive or Active type in Properties. Shows tone frequency on the canvas and in Inspector. |
 | **Servo motor** | `SIG`, `VCC`, `GND` | `SIG` → D9 (or another GPIO), `VCC` → 5V, `GND` → GND | Measures the command pulse (544–2400 µs) and turns the horn toward the resulting angle at up to 360°/s. Slows down below 5 V and shows **no power** below 3.5 V, or when `VCC` or `GND` is missing. |
 | **Servo 360°** | `SIG`, `VCC`, `GND` | `SIG` → D9 (or another GPIO), `VCC` → 5V, `GND` → GND | Uses pulse width to set continuous speed and direction. Slows down below 5 V. Stops near 1,500 µs or when the signal or power drops. |
 | **DHT11**, **DHT22** | `DATA`, `VCC`, `GND` | `DATA` → a digital pin with pull-up, `VCC` → 3.3 V or 5 V, `GND` → GND | Set the temperature and the humidity. The DHT22 measures −40 to 80 °C and 0 to 100 % in steps of 0.1, every 2 seconds. The DHT11 measures 0 to 50 °C and 20 to 90 % in whole numbers, every second. |
-| **HC-SR04** | `TRIG`, `ECHO`, `VCC`, `GND` | `TRIG` and `ECHO` → two digital pins, `VCC` → 5 V, `GND` → GND | Set distance from 2–400 cm. ECHO pulse width follows the distance. |
+| **HC-SR04** | `TRIG`, `ECHO`, `VCC`, `GND` | `TRIG` and `ECHO` → two digital pins, `VCC` → 5 V, `GND` → GND | Drag the target in the field in front of it. It sees 2 to 400 cm, and the ECHO pulse follows the distance. |
 | **Capacitors**: ceramic, film, electrolytic, tantalum, super | `1`, `2`, or `+`, `-` where the polarity matters | Across a supply to smooth it, in series to couple, or with diodes to step a voltage up. | They charge and discharge through time. Set the capacitance and the voltage rating in **Properties**. Too much voltage or the wrong polarity breaks one. |
 | **OLED SSD1306** | `SDA`, `SCL`, `VCC`, `GND` | `SDA` → A4, `SCL` → A5, `VCC` → 3.3 V or 5 V, `GND` → GND | I²C breakout with default address `0x3C` and optional `0x3D`. The canvas shows its framebuffer. |
 | **LCD** 16×2 to 20×4 | `GND`, `VCC`, `VO`, `RS`, `RW`, `E`, `D0`–`D7`, `A`, `K` | `VCC` → 5 V, `GND` and `RW` → GND. `VO` is the contrast, `A` and `K` the backlight. In 4-bit mode use `RS`, `E` and `D4`–`D7`. | Works with the LiquidCrystal library. Set the rows and columns in **Properties**. |
@@ -132,8 +134,23 @@ You see each step on the circuit, and **Undo** takes back what it changed there.
 | **Multimeter** | `V`, `COM`, `10A` | V: `V` and `COM` across a part. A: `10A` and `COM` in line with it. W: `10A` and `COM` in line, and `V` on the other side of the load. | Turn the rotary switch with a click or a scroll, also while the circuit runs. |
 | **WiFi router** | None | ESP32 boards join it by its name and password | Set name, password, channel, signal and internet under **Network settings…** in Inspector. |
 | **Bluetooth phone** | None | Lists every ESP32 board that advertises, by name and signal | Works like a scanner app. Choose a device on its card, connect, then read, write and listen to its values. |
-
-| **Voltage regulators** LM7805 (5 V), LD1117V33 (3.3 V) | `VCC` (IN), `GND`, `V+` (OUT) | A supply of 7 V or more → `VCC` of the LM7805, 4.4 V or more for the LD1117V33. `V+` → what needs the steady voltage | Inspector shows the output and how warm the regulator is. Above 150 °C it rests until it has cooled down. |
+| **Voltage regulators** L7805 (5 V), L7806 (6 V), L7812 (12 V), L7815 (15 V), L7824 (24 V), LD1117V33 (3.3 V) | `VCC` (IN), `GND`, `V+` (OUT) | A supply at least 2 V higher → `VCC`, up to 35 V, or 40 V for the L7824. `V+` → what needs the steady voltage, up to 1.5 A | Inspector shows the output and how warm the regulator is. Above 150 °C it rests until it has cooled down. |
+| **Adjustable regulator** LM317 | `ADJ`, `OUT`, `IN` | 240 Ω from `OUT` to `ADJ` and a resistor R from `ADJ` to GND give 1.25 V × (1 + R / 240 Ω) | With a potentiometer as R you turn the voltage. |
+| **Transistors** 2N2222 (NPN), 2N2907 (PNP), IRLZ44N (N-channel MOSFET), IRF9540N (P-channel) | `E`, `B`, `C` or `G`, `D`, `S` | A pin → 1 kΩ → `B`, or straight to `G`, with the load at `C` or `D` | They open as far as their base current or gate voltage tells, and burn out from too much current, voltage or heat. |
+| **DC motor**, **Hobby gearmotor** | `M+`, `M-` | Through a transistor or the L293D, from a supply of its own | They speed up and slow down with the voltage and PWM, and turn the other way with the wires swapped. |
+| **Relay**, **Relay board** with 4 to 16 channels | `VCC`, `GND`, `IN`, `COM`, `NO`, `NC` | `IN` → a pin, `VCC` → 5 V, the load through `COM` and `NO` | Set the number of channels, and whether HIGH or LOW switches them on, in **Properties**. |
+| **Slide switch** | `1`, `C`, `2` | `C` → a pin, `1` → GND, `2` → 5 V | Click it to move its slider. |
+| **8-pin header** | `1`–`8` | In a breadboard, for wires | |
+| **Photoresistor**, **Flex sensor**, **Force sensor** | `1`, `2` | With a resistor as a divider: 5 V → sensor → an analog pin → 10 kΩ → GND | Drag the slider that shows beside the chosen sensor. |
+| **PING)))** | `SIG`, `VCC`, `GND` | `SIG` → a digital pin, `VCC` → 5 V | The ultrasonic sensor with one signal pin. Drag its target, from 2 to 300 cm. |
+| **PIR motion sensor** | `VCC`, `OUT`, `GND` | `OUT` → a digital pin, `VCC` → 5 V | Drag the person in its field, and `OUT` is HIGH for a few seconds. |
+| **Gas sensor MQ-2** | `AO`, `DO`, `VCC`, `GND` | `AO` → an analog pin, `VCC` → 5 V | Its slider sets the gas around it. `DO` goes LOW above the threshold in **Properties**. |
+| **IR receiver**, **IR remote** | `OUT`, `GND`, `VCC`. The remote has none | `OUT` → a digital pin | Hold a key of the remote on the map while the circuit runs. Works with the IRremote library. |
+| **7-segment hex display** | `A`–`G`, `DP`, `COM` | Each segment → 220 Ω → a pin or a decoder. `COM` → GND, or 5 V for common anode | Choose its color and common cathode or anode in **Properties**. |
+| **7-segment clock display** | `SDA`, `SCL`, `VCC`, `GND` | `SDA` → A4, `SCL` → A5 | Four digits and a colon at `0x70`, for Adafruit's LED Backpack library. |
+| **Batteries** 9 V, 1.5 V AA, 3 V coin cell | `V+`, `GND` | In a row, plus to minus, they add up | A load pulls their voltage down, and a short circuit damages them. |
+| **Function generator** | `V~` (red), `GND` (black) | `V~` → what you test | 1 Hz to 1 MHz, 0 to 10 V, moved by −5 to +5 V, as a square, sine or triangle wave. Turn its knobs, also while it runs. |
+| **Oscilloscope** | `CH1`, `CH2`, `GND` | `GND` → the circuit's GND | Two channels with their own scale, from 1 µs to 500 ms for a square. It starts where channel 1 rises through the trigger level. |
 
 The library also has these ICs, with the pins of their datasheets:
 
@@ -150,9 +167,9 @@ On an ESP32 board use any two pins for `Wire` and `SPI`, as on a real one.
 
 | Board | USB gives | Other power inputs |
 | --- | --- | --- |
-| Arduino Uno | 5 V at 0.5 A | **VIN** at 7–12 V, or **5V** at 4.75–5.25 V |
-| ESP32 DevKit V1, ESP32-S3 | 5 V at 2 A | **VIN** at 4.75–5.25 V, or **3V3** at 3.0–3.6 V |
-| ESP32 DevKitC V4, ESP32-C3 | 5 V at 2 A | **5V** at 4.75–5.25 V, or **3V3** at 3.0–3.6 V |
+| Arduino Uno | 5 V at 0.5 A | **VIN** at 7–12 V, or **5V** at 4.0–5.25 V |
+| ESP32 DevKit V1, ESP32-S3 | 5 V at 2 A | **VIN** at 4.0–5.25 V, or **3V3** at 3.0–3.6 V |
+| ESP32 DevKitC V4, ESP32-C3 | 5 V at 2 A | **5V** at 4.0–5.25 V, or **3V3** at 3.0–3.6 V |
 | ATtiny85, 45, 25 | It has no USB | **VCC** at 2.7–5.5 V, from a supply or from another board's 5V or 3V3 pin |
 
 - When the parts ask for more than USB can give, the voltage falls: LEDs dim, servos slow down and boards restart. Give the servos a **DC supply** and join its GND with the board's GND.
@@ -162,7 +179,7 @@ On an ESP32 board use any two pins for `Wire` and `SPI`, as on a real one.
 - An input pin that nothing drives reads HIGH and LOW at random, as on a real board. A pull-up or pull-down resistor, or `INPUT_PULLUP`, holds it.
 - The **AC supply** gives 0 to 250 V RMS at 1 to 400 Hz. The + and − on its wires change sides with it.
 - A board also runs from a supply that you build, such as a bridge of diodes with a capacitor, a resistor and a Zener diode. It loads that supply as a real one does.
-- Scroll over a knob of the DC or AC supply to change it by 0.1.
+- While the circuit is stopped, the paler displays of the supplies show what they are set to. Scroll over a knob to change it by 0.1.
 - A board with power lights its red LED. **TX** and **RX** flicker while it sends and receives serial data: red on the Uno, green and blue on the ESP32-S3, one blue LED for both on the DevKit boards. The ESP32-C3 uses its RGB LED for that until your sketch lights it.
 
 ## WiFi, Firebase and Bluetooth
