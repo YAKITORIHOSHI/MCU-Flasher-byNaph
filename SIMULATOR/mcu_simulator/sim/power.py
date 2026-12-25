@@ -40,6 +40,7 @@ class BoardPower:
     excess: float = 0.0  # the rated maximum, while the input is above it
     brownout: bool = False  # the board is held in reset, while its supply still reaches the rails
     shorted: str = ""  # the supply pin that is wired straight to GND, which leaves the board without power
+    held: bool = False  # a supply is right on the 3.3 V pin of a board that runs from USB, so its regulator rests
 
     @property
     def ready(self):
@@ -69,7 +70,7 @@ class BoardPower:
         if not (self.ready or self.brownout):
             return {}
         if self.source in ("VIN", "USB"):
-            return {"5V": USB_VOLTS, "3V3": 3.3}
+            return {"5V": USB_VOLTS} if self.held else {"5V": USB_VOLTS, "3V3": 3.3}
         return {"3V3": 3.3} if self.source == "5V" else {}
 
 
@@ -108,9 +109,9 @@ def resolve_power(boards, usb_boards, hub, dc_supplies, *, use_setpoints=False, 
             for pin in ("5V",) if key == "uno" else ("5V", "3V3"):
                 if net(uid, pin) == ground:
                     return BoardPower("USB", issue=f"{input_label(key, pin)} is wired straight to GND.", shorted=pin)
-        inputs = {}
+        inputs, benches = {}, 0
         excess = None
-        disabled_supply = None
+        disabled_supply = weak = None
         for pin, (low, high) in input_limits(key).items():
             positive = net(uid, pin)
             values = supplies.get((positive, ground), {})
@@ -132,28 +133,35 @@ def resolve_power(boards, usb_boards, hub, dc_supplies, *, use_setpoints=False, 
                     excess = BoardPower(pin, volts, supply_id=supply_id, excess=high)
                 continue
             fed = (positive, ground) in behind
-            if volts < (KEEPS_RUNNING * low if fed and uid in running else low):
-                if usb and (pin == "VIN" or fed):
-                    continue  # too weak to run it, so the plug does
+            if volts < (KEEPS_RUNNING * low if fed and uid in running and not usb else low):
                 issue = f"{label} {'gets only' if fed else 'reads'} {volts:g} V and needs {low:g}–{high:g} V."
+                supply_id = next(iter(sources)) if len(sources) == 1 else None
+                low_power = None
                 if len(wired) == 1 and wired[0].output_voltage == volts:
                     supply = wired[0]
                     if volts < low and low <= supply.props["voltage"] <= high and supply.mode in ("CC", "CP"):
                         field = "current" if supply.mode == "CC" else "power"
-                        return BoardPower(issue=f"{issue} The DC supply is at its {field} limit.")
-                if pin == "VIN" and REGULATED_5V[0] <= volts <= REGULATED_5V[1]:
-                    issue += " For a regulated 5 V supply, move the lead to 5V."
-                supply_id = next(iter(sources)) if len(sources) == 1 else None
-                return BoardPower(pin, volts, issue, supply_id)
+                        low_power = BoardPower(issue=f"{issue} The DC supply is at its {field} limit.")
+                if low_power is None:
+                    if pin == "VIN" and REGULATED_5V[0] <= volts <= REGULATED_5V[1]:
+                        issue += " For a regulated 5 V supply, move the lead to 5V."
+                    low_power = BoardPower(pin, volts, issue, supply_id)
+                if pin != "VIN" and not fed:
+                    return low_power
+                weak = weak or low_power  # it harms nothing, so whatever else is there runs the board
+                continue
             inputs[pin] = volts, next(iter(sources)) if len(sources) == 1 else None
+            benches += any(part.props["enabled"] for part in wired)
         if excess is not None:
             return excess
-        if len(inputs) > 1:
+        if benches > 1:
             return BoardPower(issue="Use one power source at a time.")
-        if inputs:  # also beside USB, whose diode or switch lets the supply carry the board
+        if usb and "3V3" in inputs and len(inputs) == 1:  # only USB gives the 5 V, and the pin drives itself unless a supply is right on it
+            return BoardPower("USB", USB_VOLTS, held=(net(uid, "3V3"), ground) not in behind)
+        if inputs:  # also beside USB, whose diode or switch lets the supply carry the board, and beside another board's rail
             source, (volts, supply_id) = next(iter(inputs.items()))
             return BoardPower(source, volts, supply_id=supply_id)
-        return BoardPower("USB", USB_VOLTS) if usb else disabled_supply or BoardPower()
+        return BoardPower("USB", USB_VOLTS) if usb else weak or disabled_supply or BoardPower()
 
     def publish(uid, state):
         ground = net(uid, "GND")
@@ -161,6 +169,8 @@ def resolve_power(boards, usb_boards, hub, dc_supplies, *, use_setpoints=False, 
             return
         for pin, volts in state.outputs().items():
             if (positive := net(uid, pin)) is not None:
+                if behind.pop((positive, ground), None) is not None:
+                    del supplies[positive, ground]  # the rail holds this net now, and not what was measured there
                 supplies[positive, ground][volts].add(state.supply_id)
 
     power = {uid: inspect(uid, key, usb=True) for uid, key in boards.items() if uid in usb_boards}

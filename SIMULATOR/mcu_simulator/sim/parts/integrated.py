@@ -56,10 +56,11 @@ class DCSupply(Part):
                 self.props["voltage"], self.props["current_limit"], self.props["power_limit"], self._load_conductance)
         else:
             self.output_voltage, self.amps, self.mode = None, 0.0, ""
+        if self.hub and name == "enabled":
+            # What feeds the net now comes first, so a board with USB takes over before a display there sees a gap.
+            self.hub.load_changed()
         if self.hub and self.output_voltage != previous:
             self.hub.outputs_changed(self.id, ("V+",))
-        if self.hub and name == "enabled":
-            self.hub.load_changed()  # it now feeds what is on its net, or something else does
 
     def state(self):
         volts = self.output_voltage or 0.0
@@ -127,10 +128,10 @@ class ACSupply(Part):
                     self.mode = mode
                 waves.append((round(copysign(volts, unit), 6), amps))
             self.waves = tuple(waves)
-        if self.hub and self.waves != previous:
-            self.hub.outputs_changed(self.id, ("V~",))
         if self.hub and name == "enabled":
             self.hub.load_changed()
+        if self.hub and self.waves != previous:
+            self.hub.outputs_changed(self.id, ("V~",))
 
     @property
     def peak(self) -> float:

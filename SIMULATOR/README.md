@@ -144,7 +144,7 @@ On an ESP32 board use any two pins for `Wire` and `SPI`, as on a real one.
 | ESP32 DevKitC V4, ESP32-C3 | 5 V at 2 A | **5V** at 4.75–5.25 V, or **3V3** at 3.0–3.6 V |
 
 - When the parts ask for more than USB can give, the voltage falls: LEDs dim, servos slow down and boards restart. Give the servos a **DC supply** and join its GND with the board's GND.
-- A board with a good supply on one of these pins stays on when you plug USB in or out. Use only one of the pins at a time.
+- A board with a good supply on one of these pins stays on when you plug USB in or out. Use only one of the pins at a time. A supply on **3V3** gives no 5 V, so 5 V parts there need USB too.
 - A part over its limits shows a warning, heats up and then breaks. It stays broken until **Reset** or **Stop**.
 - A supply wired straight to ground takes the board down until that wire is gone.
 - An input pin that nothing drives reads HIGH and LOW at random, as on a real board. A pull-up or pull-down resistor, or `INPUT_PULLUP`, holds it.

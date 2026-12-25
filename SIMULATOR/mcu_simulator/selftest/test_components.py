@@ -17,8 +17,10 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent))
 
 from sim.engine import SimulatorEngine
+from sim.esp32 import ESP_BOARDS
 from sim.parts import create_part
 from sim.pinhub import MCU, board_pin
+from sim.power import input_limits
 
 G, V = (MCU, "GND"), (MCU, "5V")
 SDA, SCL = 18, 19
@@ -557,6 +559,128 @@ def test_supply_behind_parts():
     assert max(branch.peak(lambda volts, amps: amps) for branch in loop.hub.part_branches["l"]) > .01
 
 
+class Powered:
+    """A board on a supply of each kind, with its own display on each rail and a running clock."""
+    SUPPLY = {"VIN": 9, "5V": 5, "3V3": 3.3}  # volts right on the pin, then behind a diode, then through a bridge and a Zener diode
+    BEHIND = {"VIN": 9, "5V": 5.4, "3V3": 3.6}
+    ZENER = {"VIN": (10, 9), "5V": (5.1, 6.5), "3V3": (3.3, 5)}
+
+    def __init__(self, key, pin, kind, *, displays=False):
+        pin = (MCU, pin)
+        name = pin[1]
+        parts, wires = {"m": ("multimeter", None)}, [(("m", "V"), pin), (("m", "COM"), G)]
+        if kind == "bridge":
+            zener, volts = self.ZENER[name]
+            line, neutral, plus = ("s", "V~"), ("s", "GND"), ("c", "+")
+            parts.update({"s": ("ac-supply", {"voltage": volts, "frequency": 60}), "r": ("resistor", {"ohms": 22, "watts": 5}),
+                          **{f"d{at}": ("diode-schottky", None) for at in range(4)}, "z": ("diode-zener", {"voltage": zener}),
+                          "c": ("capacitor-electrolytic", {"capacitance": 3300, "rating": 25})})
+            wires += [(line, ("d0", "K")), (line, ("d1", "A")), (neutral, ("d2", "K")), (neutral, ("d3", "A")), (("d0", "A"), G),
+                      (("d2", "A"), G), (("d1", "K"), plus), (("d3", "K"), plus), (("c", "-"), G), *through("r", plus, pin),
+                      (("z", "K"), pin), (("z", "A"), G)]
+        else:
+            parts["s"] = ("dc-supply", {"voltage": (self.SUPPLY if kind == "direct" else self.BEHIND)[name], "current_limit": 3})
+            wires += [(("s", "GND"), G)]
+            if kind == "direct":
+                wires += [(("s", "V+"), pin)]
+            else:
+                parts["d"] = ("diode-schottky", None)
+                wires += [(("s", "V+"), ("d", "A")), (("d", "K"), pin)]
+        if kind in ("bridge", "diode and capacitor"):
+            parts["o"] = ("capacitor-electrolytic", {"capacitance": 470, "rating": 25})
+            wires += [(("o", "+"), pin), (("o", "-"), G)]
+        if displays:
+            parts.update({"t": ("tft-gmt130", None), "l": ("lcd-i2c", None)})
+            wires += [((MCU, "3V3"), ("t", "VCC")), (G, ("t", "GND")), *power("l")]
+        self.engine = bench(parts, wires, {MCU: key})
+        self.engine.set_usb_power(())
+        self.esp, self.clock = key != "uno", 0
+
+    def run(self, seconds, step=.004):
+        """True while the board has power all the time."""
+        steady = self.engine.powered(MCU)
+        for _ in range(round(seconds / step)):
+            self.clock += round(step * 1e9)
+            if self.esp and self.engine.powered(MCU):  # an ESP32 that runs moves the time on with its samples
+                self.engine.apply_esp_gpio(self.clock, 0, 0, 0, 0, {})
+            self.engine.run_idle(step)
+            steady = steady and self.engine.powered(MCU)
+        return steady
+
+    def usb(self, plugged):
+        self.engine.set_usb_power((MCU,) if plugged else ())
+
+    def switch(self, on):
+        self.engine.parts["s"].set_prop("enabled", on)
+        self.engine.refresh_power()
+
+
+def test_supply_beside_usb():
+    """Every board on every supply pin: it runs on while USB comes and goes beside a good supply, and so do its displays."""
+    for key, kind in product(("uno", *ESP_BOARDS), ("direct", "diode", "diode and capacitor", "bridge")):
+        for pin in input_limits(key):
+            one, name = Powered(key, pin, kind), (key, pin, kind)
+            state = lambda: (*name, one.engine.board_power[MCU])
+            one.run(1.2)
+            assert one.engine.board_power[MCU].source == pin and one.engine.powered(MCU), state()
+            for at in range(3):
+                one.usb(True)
+                assert one.run(.2), ("USB comes", at, *state())
+                one.engine.measure()
+                one.usb(False)
+                assert one.run(.2), ("USB goes", at, *state())
+            # Off and on again while USB runs the board: the supply has to be there again when the plug goes.
+            one.usb(True)
+            one.switch(False)
+            assert one.run(.4) and one.engine.board_power[MCU].source == "USB", state()
+            one.switch(True)
+            assert one.run(1), state()
+            one.engine.parts["m"].set_prop("mode", "V")
+            one.usb(False)
+            assert one.run(.4) and one.engine.board_power[MCU].source == pin, ("back beside USB", *state())
+            one.switch(False)
+            one.run(1)
+            assert not one.engine.powered(MCU), state()
+            one.usb(True)
+            assert one.run(.2), state()
+
+    # A display notices none of it. Only USB makes the 5 V of a board that runs from 3.3 V, so its LCD goes with the plug.
+    for key, pin, kind in (("uno", "5V", "direct"), ("uno", "VIN", "bridge"), ("esp32", "5V", "diode and capacitor"),
+                           ("esp32-devkit-v4", "3V3", "diode and capacitor"), ("esp32c3", "3V3", "direct"), ("esp32s3", "3V3", "bridge")):
+        one = Powered(key, pin, kind, displays=True)
+        engine, rails = one.engine, ("t",) if pin == "3V3" else ("t", "l")
+        one.run(1.2)
+        assert all(engine.parts[pid].powered for pid in rails), (key, pin, kind)
+        for pid in rails:
+            engine.parts[pid].display_on = True  # a restart would turn it off
+        for at, step in enumerate((lambda: one.usb(True), lambda: one.usb(False), lambda: one.usb(True), lambda: one.switch(False),
+                                   lambda: one.switch(True), lambda: one.run(1), lambda: one.usb(False))):
+            step()
+            for _ in range(2):
+                assert all(engine.parts[pid].powered and engine.parts[pid].display_on for pid in rails), (key, pin, kind, at)
+                assert one.run(.1), (key, pin, kind, at, engine.board_power[MCU])
+        if pin == "3V3":
+            assert not engine.parts["l"].powered
+            one.usb(True)
+            assert engine.parts["l"].powered and engine.powered(MCU), f"USB beside 3.3 V gives a {key} no 5 V"
+
+    # Boards that share a rail, each with a source of its own.
+    far = lambda pin: (MCU, board_pin("far", pin))
+    ground, store = (G, far("GND")), {"c": ("capacitor-electrolytic", {"capacitance": 470, "rating": 25})}
+    for near, other, pin, volts, joined, parts in (
+            ("uno", "esp32", "VIN", 9, "5V", {}), ("uno", "uno", "VIN", 9, "5V", store), ("esp32c3", "esp32", "5V", 5, "3V3", {}),
+            ("esp32-devkit-v4", "esp32c3", "5V", 5, "5V", store), ("esp32s3", "uno", "5V", 5, "5V", {})):
+        wires = [(("s", "V+"), (MCU, pin)), (("s", "GND"), G), ground, ((MCU, joined), far(joined))]
+        if parts:
+            wires += [(("c", "+"), (MCU, joined)), (("c", "-"), G)]
+        engine = bench({"s": ("dc-supply", {"voltage": volts}), **parts}, wires, {MCU: near, "far": other})
+        for boards in ((), ("far",), (MCU, "far"), (MCU,), ("far",), ()):
+            engine.set_usb_power(boards)
+            for _ in range(10):
+                assert engine.powered(MCU) and engine.powered("far"), (near, other, joined, boards, engine.board_power)
+                engine.run_idle(.01)
+
+
 def test_multimeter():
     """The meter shows volts beside a part, and amperes and watts in line with it, on DC, AC and PWM."""
     def meters(source, props, ohms, volts):
@@ -766,7 +890,8 @@ def main() -> int:
     failed = 0
     tests = {**{name: lambda name=name: test_sketch(name) for name in CASES}, "resistors": test_resistors,
              "inputs": test_inputs, "shorts": test_shorts, "RGB mix": test_rgb_mix, "gates": test_gates, "AC": test_ac,
-             "capacitors": test_capacitors, "supply behind parts": test_supply_behind_parts, "multimeter": test_multimeter, "fast signals": test_fast_signals,
+             "capacitors": test_capacitors, "supply behind parts": test_supply_behind_parts,
+             "supply beside USB": test_supply_beside_usb, "multimeter": test_multimeter, "fast signals": test_fast_signals,
              "display pins": test_display_pins, "ESP32 limit": test_esp_limit, "ESP32 buses": test_esp_buses, "display speed": test_display_speed, "two Unos": test_two_unos}
     for name in sys.argv[1:] or tests:
         try:

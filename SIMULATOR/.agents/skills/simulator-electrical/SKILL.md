@@ -32,7 +32,8 @@ The hub keeps what it solved, because a sketch repeats the same states all the t
 - What runs is a load on that net, as large as `sim/engine.py::SimulatorEngine._takes` says, so the voltage sags as on a bench. What is off or burned takes next to nothing.
 - Something that already runs keeps going down to `sim/power.py::KEEPS_RUNNING` of its lowest voltage, or a board would switch on and off with its own load.
 - A pressed button or a turned meter builds the nets anew. `sim/pinhub.py::PinHub._paths` carries the last reading of every path over, because a path without a reading counts as 0 V and would restart the board.
-- When USB is unplugged, `sim/pinhub.py::PinHub.take_over` reads the pin at once, so a board whose supply is up runs on without a restart. A voltage below `sim/pinhub.py::FEED_STEP` counts as none, or the rest in a capacitor would keep USB away.
+- When USB is unplugged, `sim/pinhub.py::PinHub.release` stops driving each supply pin and reads it at once, so a board whose supply is up runs on without a restart, and so does every display on that net. A voltage below `sim/pinhub.py::FEED_STEP` counts as none, or the rest in a capacitor would keep USB away.
+- While a rail drives a net, its paths keep no old readings. A capacitor's group that something else drove for a while goes on from now by `sim/transient.py::Charging.wake`, and a group that was replaced no longer answers for its nets. Otherwise a mere reading empties a capacitor, and the board goes off when USB leaves.
 - An AC supply that was just switched on has no reading for every step of its wave yet. Look before you index `sim/pinhub.py::Branch.flows` by the phase. An error there once left a board waiting for power until the app was restarted.
 - Before Play there is no voltage yet, and `sim/pinhub.py::PinHub.behind_supply` only tells that a supply is there.
 
@@ -58,7 +59,10 @@ The hub keeps what it solved, because a sketch repeats the same states all the t
 ## Where power comes from
 
 - `sim/power.py::resolve_power` finds each board's source from USB, enabled DC supplies and the outputs of boards that already have power. A board can feed another board, but a loop cannot start itself.
-- A supply on an input pin goes before USB, so plugging USB in or out beside it changes nothing. USB runs the board when that supply is too weak.
+- A supply on VIN or 5V goes before USB, so plugging USB in or out beside it changes nothing. USB runs the board when that supply is too weak.
+- A supply on 3V3 cannot make 5 V, so beside it USB runs the board and its 5V pin. `sim/power.py::BoardPower.held` then keeps the board's own regulator off the 3V3 pin.
+- Only two supplies that a person wired to two pins are a conflict. A rail that comes from another board, or a voltage left in a capacitor, is not.
+- A part that is switched on or off calls `sim/pinhub.py::PinHub.load_changed` before `sim/pinhub.py::PinHub.outputs_changed`, so a board takes over before a display sees a gap.
 - `sim/power.py::input_limits` holds the accepted voltage for each input pin, and `sim/power.py::BoardPower` the result, including the sentence that the person reads.
 - Too little voltage leaves a board off with a reason. Too much keeps it running while it burns. See `simulator-circuit-rules`.
 - `sim/engine.py::SimulatorEngine.planned_power` says what a board would run from after Play, so the window can explain a stopped circuit.

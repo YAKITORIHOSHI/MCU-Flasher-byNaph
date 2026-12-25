@@ -120,6 +120,11 @@ class EngineBridge(QObject):
             data, self._rx = self._rx, defaultdict(bytearray)
         return data
 
+    def drop_serial(self, board_id) -> None:
+        """Forget what this Uno sent, because another program starts on it. The other boards keep theirs."""
+        with self._lock:
+            self._rx.pop(board_id, None)
+
 
 class MainWindow(QMainWindow):
     _folder_looked = Signal(object, bool)
@@ -1597,7 +1602,7 @@ class MainWindow(QMainWindow):
                 return False
             self._firmware_name = image.name
             self._firmware_format = info["format"]
-            self.bridge.take_serial()
+            self.bridge.drop_serial(uid)
             self._perf.update(cycles=self.engine.cpu_cycles(), t=time.monotonic(), mhz=0.0)
         program.image = image
         program.running_source = build.source if build else program.sketch.current_code()

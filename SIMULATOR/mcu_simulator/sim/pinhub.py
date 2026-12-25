@@ -684,13 +684,20 @@ class PinHub:
     def _charge(self, nets, branches, held, stores) -> None:
         """The same for a group with a capacitor. Its charge moved until now, by what drove the group so far."""
         now = self._now()
-        for before in {self._charging[branch] for branch in stores if branch in self._charging}:
+        active = {self._charging[branch] for branch in stores if branch in self._charging}
+        for before in active:
             before.advance(now, exact=True)
         key = frozenset(branches), frozenset(nets)
         if (group := self._groups.get(key)) is None:
             if len(self._groups) > 64:
                 self._groups.clear()
             group = self._groups[key] = Charging(nets, branches)
+        elif group not in active:
+            group.wake()
+        for before in active - {group}:  # it no longer answers for its nets, or a reading would move the charge once more
+            for net in before.nets:
+                if self._charging_nets.get(net) is before:
+                    del self._charging_nets[net]
         self._charging.update(dict.fromkeys(stores, group))
         self._charging_nets.update(dict.fromkeys(nets, group))
         group.follow(self, held, now)
@@ -913,6 +920,8 @@ class PinHub:
         """Follow the voltage at every supply pin behind other parts. True when a board or module may notice the change."""
         changed = []
         for ends, branch in self.draws.items():
+            if branch.a.source is not None:
+                branch.flows, self._steady[ends] = (), 0.0  # a reading from before must not count as a present one later
             volts = self._present_volts(branch)
             before = self._steady.get(ends, 0.0)
             steady = self._steady[ends] = before + (volts - before) * min(1.0, seconds / FEED_SECONDS)
@@ -938,11 +947,25 @@ class PinHub:
         # shortcut: a supply that drops out in every wave counts with its lowest voltage, so its peaks damage nothing.
         return volts if min(seen) > .8 * volts else max(0.0, min(seen))
 
-    def take_over(self, ends) -> None:
-        """Read a supply pin at once, because its board's USB plug just went and what is behind the pin has to carry on."""
-        if (branch := self.draws.get(ends)) is not None and (volts := self._present_volts(branch)) >= FEED_STEP:
-            self._steady[ends] = volts
+    def release(self, pin) -> float:
+        """A board stops driving this supply pin, because its USB plug just went. Returns what the pin still has.
+
+        A capacitor or a supply behind the pin holds its net from here on, so whatever takes its power there reads it at once.
+        Otherwise a display on that net would restart and stay blank, although its board runs on.
+        """
+        net = self.nets.get(self.term_net.get((MCU, pin)))
+        behind = {ends: branch for ends, branch in self.draws.items() if branch.a is net and net.source is not None}
+        self.fed.update(dict.fromkeys(behind, 0.0 if net is None else net.source))
+        self.mcu_update(pin, mode="in", level=0, rail_voltage=None)
+        for ends, branch in behind.items():
+            volts = self._present_volts(branch)
+            self._steady[ends] = volts = volts if volts >= FEED_STEP else 0.0
             self.fed[ends] = round(volts, 2)
+            if ends[0][0] != MCU:
+                self._tell(ends[0], net, self._now())
+        if net is not None and net.source is not None:
+            return net.source  # another board or a supply is right on it
+        return max((self.fed[ends] for ends in behind if ends[0] == (MCU, pin)), default=0.0)
 
     def set_draw(self, ends, siemens) -> bool:
         """Let a module or board take in what it needs now. True when that is another current than before."""
