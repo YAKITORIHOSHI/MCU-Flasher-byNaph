@@ -20,7 +20,8 @@ Each part has one class for how it behaves and one for how it looks. They meet o
 | OLED, LCD with and without I2C, TFT GMT130 | `sim/parts/displays.py` |
 | Multimeter | `sim/parts/meter.py` |
 | WiFi router, Bluetooth phone | `sim/parts/wireless.py` |
-| DC supply, AC supply, logic ICs | `sim/parts/integrated.py` |
+| DC supply, AC supply, digital ICs, L293D | `sim/parts/integrated.py` |
+| Timers 555 and 556, op-amp, comparators, optocoupler, PCF8574, voltage regulators | `sim/parts/analog.py` |
 
 What a part can use:
 
@@ -64,7 +65,9 @@ Three rules for a part:
 - **Resistor:** any value inside the limits of the class, with colour bands to three digits. Older names such as 2k2 still open. Its `watts` is one of the ratings that shops sell, and `sim/stress.py` burns it above that. A project without a rating gets 0.25 W.
 - **Drawings that follow a value:** `gui/component_art.py` draws resistors and diodes, and prints the value on a capacitor. A resistor grows with its watts, is beige, blue with three digits, or grey from 1 W, and a white block from 5 W. `gui/canvas_items.py::PrintedItem` shows them.
 - **DC and AC supply:** `gui/canvas_items.py::DCSupplyItem` draws the knobs, and `gui/canvas_items.py::ACSupplyItem` changes only what differs. Dragging, scrolling and Properties all set the same property.
-- **Logic ICs:** each one is a row in `sim/parts/integrated.py::MODELS`. A new gate chip often needs a row and a picture only. Take its pins from the datasheet: chips with the same number of gates can still have different pins, as the 74HC11 and 74HC4075 do.
+- **Logic ICs:** each one is a row in `sim/parts/integrated.py::MODELS`. A new gate chip often needs a row and a picture only. Take its pins from the datasheet: chips with the same number of gates can still have different pins, as the 74HC11 and 74HC4075 do. Flip-flops and counters keep their state in `_bits` and act on an edge in `sim/parts/integrated.py::LogicIC.on_net`. `gui/component_library.py::_chips` sorts every chip into its group of the library.
+- **Chips that work with voltages:** they are `sim/parts/analog.py::AnalogIC`. An output that only pulls down is a conductor to GND that `sim/pinhub.py::PinHub.turn` switches. `sim/parts/base.py::Part.thresholds` names the voltages at which such a chip acts, and `sim/pinhub.py::PinHub._reach` wakes it at that very moment of a capacitor's curve, so a 555 has the frequency of its formula. Above about 2 kHz one oscillator needs more than a processor core, and the circuit falls behind real time.
+- **Voltage regulators:** `sim/parts/analog.py::Regulator` hands on the current that it takes in, turns the rest into heat, and rests above 150 °C. Its terminals are VCC, GND and V+, because boards and modules look for these names.
 - **Displays:** they speak the real protocols: SSD1306 over I2C, HD44780 in 4 or 8 bit mode, the PCF8574 of an I2C LCD in front of it, and ST7789 over SPI for the TFT. On an Uno, I2C needs its SDA and SCL. The TFT reads its bits from the wires, and `sim/engine.py::SimulatorEngine._spi_display` hands it whole bytes from the hardware SPI, also through level shifters that only repeat a level, because pixels are many. The bytes wait in `sim/parts/displays.py::TftPart.waiting` until DC, RES or the supply changes. `sim/parts/displays.py::TftPart.spi_bytes` copies pixels a line at a time, so keep Python out of the single pixel.
 - **ESP32 boards:** single pins arrive too seldom for a fast signal. `sim/parts/base.py::Part.ESP_BUS` names the bus that reaches a part anyway, see `simulator-sketches`. A part that has none says in its card that it needs an Uno, through `sim/parts/base.py::Part.beyond_esp`.
 - **Capacitors:** `sim/transient.py::Charging` moves their charge. A type is a subclass with its own unit, resistance and rating.

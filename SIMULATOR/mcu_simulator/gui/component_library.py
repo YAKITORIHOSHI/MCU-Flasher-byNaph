@@ -11,6 +11,7 @@ from gui import look, theme
 from gui.canvas_items import BoardItem, make_part_item
 from sim.esp32 import ESP_BOARDS
 from sim.parts import create_part
+from sim.parts.analog import ANALOG_MODELS, REGULATORS
 from sim.parts.basic import BREADBOARD_VARIANTS, BreadboardPart
 from sim.parts.capacitors import CAPACITORS
 from sim.parts.diodes import DIODES
@@ -20,17 +21,28 @@ from sim.parts.wireless import WIRELESS
 from sim.power import ATTINYS
 
 
+def _chips() -> dict:
+    """The integrated circuits, by what someone looks for."""
+    groups = {"Logic gates": [], "Digital ICs": [], "Timer ICs": [], "Analog and driver ICs": []}
+    for model in (*MODELS, *ANALOG_MODELS):
+        gate = model.operation in ("and", "nand", "or", "nor", "xor", "xnor") and not model.asset.startswith("LEVEL")
+        groups["Logic gates" if gate else "Timer ICs" if model.operation == "timer" else
+               "Analog and driver ICs" if model.operation in ("amplifier", "comparator", "optocoupler", "bridge") else
+               "Digital ICs"].append(model.kind)
+    return {name: tuple(kinds) for name, kinds in groups.items()}
+
+
 CATEGORIES = {
     "Boards": ("board:uno", *(f"board:{key}" for key in ESP_BOARDS), *(f"board:{key}" for key in reversed(ATTINYS))),
     "Basic": ("led", "rgbled", "resistor", "button", "pot", "buzzer"),
     "Capacitors": tuple(capacitor.KIND for capacitor in CAPACITORS),
     "Diodes": tuple(diode.KIND for diode in DIODES),
-    "IC": tuple(model.kind for model in MODELS),
+    **_chips(),
     "Sensors": ("ldr", "dht11", "dht22", "hcsr04"),
     "Displays": ("oled", "lcd", "lcd-i2c", "tft-gmt130"),
     "Motors": ("servo", "servo-360"),
     "Wireless": tuple(part.KIND for part in WIRELESS),
-    "Power": tuple(supply.KIND for supply in SUPPLIES),
+    "Power": (*(supply.KIND for supply in SUPPLIES), *(regulator.KIND for regulator in REGULATORS)),
     "Instruments": (MultimeterPart.KIND,),
     "Breadboards": (*(cls.KIND for cls in BREADBOARD_VARIANTS), BreadboardPart.KIND),
 }
@@ -38,8 +50,7 @@ CATEGORIES = {
 
 # The filter lists the categories under these headings.
 FILTERS = {
-    "Components": ("Basic", "Capacitors", "Diodes", "IC", "Sensors", "Displays", "Motors",
-                   "Wireless"),
+    "Components": ("Basic", "Capacitors", "Diodes", *_chips(), "Sensors", "Displays", "Motors", "Wireless"),
     "Boards and power": ("Boards", "Breadboards", "Power", "Instruments"),
 }
 ALL = "All components"

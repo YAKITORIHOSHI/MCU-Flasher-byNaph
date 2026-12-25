@@ -35,6 +35,14 @@ description: How MCU Simulator builds and runs Arduino code. Covers Play, Pause,
 - An ATtiny is built with ATTinyCore, `sim/host.py::attiny_core`, on the Uno compiler's avr-gcc. Its own Wire, SPI, Servo and EEPROM are named one by one with `--library`, because Arduino CLI would take an installed library of the same name, which does not know the chip.
 - `windows_compile.py` starts the compiler on Windows.
 
+## Programming an ATtiny
+
+- `sim/isp.py::Upload` is what avrdude is in real life: it speaks STK500 version 1 at 19200 baud to the Uno's serial port. On the Uno runs Arduino's unchanged example, `assets/ArduinoISP`, and `sim/isp.py::ChipLoader` answers in the chip while its RESET is low. `sim/engine.py::SimulatorEngine._to_usb` keeps those bytes out of the Serial Monitor.
+- `gui/chip_programming.py::ChipUploads` holds the finished builds and sends one after the other. A stopped circuit starts first, because the Uno has to run. `gui/main_window.py::MainWindow._compiling` counts an upload too. An upload that ends in the middle restarts the Uno (`sim/engine.py::SimulatorEngine.drop_upload`), or the sketch there would wait for the rest of a command and hold the chip in reset.
+- An ATtiny's `image` in `gui/main_window.py::_BoardProgram` is what its memory holds. Play never changes that. `inherited` marks a chip from a project before uploads went through an Uno: Play still builds and loads its sketch.
+- `gui/main_window.py::MainWindow._targets` says whose sketch an Uno's Sketch and Build pages show. Use `gui/main_window.py::MainWindow._show_sketch` to open a board's sketch, because an ATtiny has no such page.
+- The EEPROM and the fuses of the chip cannot be written this way.
+
 ## Secret Keys
 
 - The small key beside the file tabs opens MCU Flasher's Secret Keys window, with its password. `gui/main_window.py::MainWindow._open_secret_keys` loads it only then.

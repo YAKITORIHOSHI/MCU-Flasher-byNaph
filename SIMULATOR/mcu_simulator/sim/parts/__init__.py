@@ -15,6 +15,7 @@ from .diodes import DIODES
 from .capacitors import CAPACITORS
 from .meter import MultimeterPart
 from .integrated import DCSupply, LogicIC
+from .analog import REGULATORS
 from .wireless import WIRELESS
 
 __all__ = [

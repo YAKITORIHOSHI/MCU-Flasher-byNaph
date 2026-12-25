@@ -6,6 +6,7 @@ from .avr.attiny import AVR_BOARDS
 from .parts.base import PoweredPart
 from .parts.capacitors import CAPACITORS
 from .parts.diodes import DiodePart
+from .parts.analog import OptocouplerIC, Regulator
 from .parts.integrated import ACSupply, LogicIC
 from .pinhub import MCU, board_pin, native_pin
 from .power import ATTINYS, input_label, input_limits, usb_amps
@@ -72,7 +73,7 @@ def stress_readings(engine):
         supplies = (engine.parts.get(uid) for uid in sources)
         usb = max((usb_amps(key) for uid, key in engine.board_keys.items() if positive in (
             hub.term_net.get((MCU, board_pin(uid, "5V"))), hub.term_net.get((MCU, board_pin(uid, "3V3"))))), default=0.0)
-        return max((supply.props["current_limit"] if supply is not None else usb for supply in supplies), default=0.0)
+        return max((supply.most_amps if supply is not None else usb for supply in supplies), default=0.0)
 
     for part in engine.parts.values():
         if part.broken:
@@ -107,7 +108,24 @@ def stress_readings(engine):
             record(uid, "Overvoltage", "Capacitor", part.volts if part.POLARIZED else abs(part.volts), rating, 1.15 * rating, "V")
             if part.POLARIZED:
                 record(uid, "Reverse polarity", "Capacitor", -part.volts, .5, 1.5, "V reverse")
+        elif isinstance(part, OptocouplerIC):
+            for branch in hub.part_branches.get(uid, ()):
+                name = ("LED", "Transistor")[branch.index]
+                record(uid, "Overcurrent", name, branch.mean(lambda volts, amps: amps) * 1000, 40, 60, "mA")
+                worst = (3.0, 6.0) if branch.index == 0 else (25.0, 30.0)
+                record(uid, *(("Reverse voltage", name, branch.peak(lambda volts, amps: -volts)) if branch.index == 0 else
+                              ("Overvoltage", name, branch.peak(lambda volts, amps: volts))), *worst, "V")
         elif isinstance(part, (PoweredPart, LogicIC)):
+            if isinstance(part, Regulator):
+                record(uid, "Overheating", "Regulator", part.celsius, 100.0, 400.0, "°C")
+            elif part.KIND.startswith("ic-") and (most := part.MODEL.most_amps):
+                for pin, role in part.terminals().items():
+                    if part.pin_drive(pin)[0] is not None:
+                        record(uid, "Overcurrent", role["label"], abs(hub.net_amps(hub.nets[nets[uid, pin]])), most, 2 * most, "A")
+                for branch in hub.part_branches.get(uid, ()):
+                    if branch.index in part.switches:
+                        record(uid, "Overcurrent", part.terminals()[branch.pins[0]]["label"],
+                               branch.mean(lambda volts, amps: amps), most, 3 * most, "A")
             ground = nets.get((uid, "GND"))
             max_vcc = part.SUPPLY_MAX if isinstance(part, PoweredPart) else part.MODEL.supply_range[1]
             label = part.MODEL.supply if isinstance(part, LogicIC) else "VCC"

@@ -14,11 +14,11 @@ class DCLoad:
         branches = []
         neighbors = defaultdict(set)
         for part in parts:
-            for first, second, ohms, drop in () if part.broken or part.STORES else part.conductors():
-                a, b = nets.get((part.id, first)), nets.get((part.id, second))
-                if a is None or b is None or a == b:
+            for index, (first, second, ohms, drop) in enumerate(() if part.broken or part.STORES else part.conductors()):
+                a, b, on = nets.get((part.id, first)), nets.get((part.id, second)), part.switches.get(index, 1)
+                if a is None or b is None or a == b or not on:
                     continue
-                branches.append((a, b, 1 / ohms, drop))
+                branches.append((a, b, (on[0] if isinstance(on, tuple) else 1) / ohms, drop))
                 neighbors[a].add(b)
                 neighbors[b].add(a)
 

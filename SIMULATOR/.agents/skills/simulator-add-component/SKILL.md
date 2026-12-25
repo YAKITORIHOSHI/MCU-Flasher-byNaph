@@ -45,7 +45,7 @@ In `selftest/test_parts.py`, without a window:
 
 With a window:
 
-- The card, the picture, all four rotations and the mirror image.
+- The card, the picture, every turn by 45° and the mirror image.
 - Properties, copy and paste, undo, saving and opening.
 - The schematic symbol, and its row on the Pins page.
 - Nothing shows before Play. Extend `selftest/test_wiring.py::check_power_and_pins`.

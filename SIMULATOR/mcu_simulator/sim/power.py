@@ -93,8 +93,8 @@ def resolve_power(boards, usb_boards, hub, dc_supplies, *, use_setpoints=False, 
         if pos is not None and ground is not None:
             pair = pos, ground
             wired_supplies[pair].append(part)
-            if part.props["enabled"]:
-                volts = part.props["voltage"] if use_setpoints else part.output_voltage
+            if part.is_on:
+                volts = part.setpoint if use_setpoints else part.output_voltage
                 supplies[pair][volts].add(part.id)
 
     def net(uid, pin):
@@ -123,7 +123,7 @@ def resolve_power(boards, usb_boards, hub, dc_supplies, *, use_setpoints=False, 
             wired = wired_supplies.get((positive, ground), ())
             label = input_label(key, pin)
             if not values:
-                if len(wired) == 1 and positive != ground and not wired[0].props["enabled"]:
+                if len(wired) == 1 and positive != ground and not wired[0].is_on:
                     disabled_supply = BoardPower(issue=f"The DC supply wired to {label} is off.")
                 elif not hub.live and hub.behind_supply(board_pin(uid, pin), board_pin(uid, "GND")):
                     disabled_supply = BoardPower(issue=f"{label} gets its power through other parts. Press Play to see the voltage.")
@@ -144,7 +144,7 @@ def resolve_power(boards, usb_boards, hub, dc_supplies, *, use_setpoints=False, 
                 low_power = None
                 if len(wired) == 1 and wired[0].output_voltage == volts:
                     supply = wired[0]
-                    if volts < low and low <= supply.props["voltage"] <= high and supply.mode in ("CC", "CP"):
+                    if volts < low and low <= supply.setpoint <= high and supply.mode in ("CC", "CP"):
                         field = "current" if supply.mode == "CC" else "power"
                         low_power = BoardPower(issue=f"{issue} The DC supply is at its {field} limit.")
                 if low_power is None:
@@ -156,7 +156,7 @@ def resolve_power(boards, usb_boards, hub, dc_supplies, *, use_setpoints=False, 
                 weak = weak or low_power  # it harms nothing, so whatever else is there runs the board
                 continue
             inputs[pin] = volts, next(iter(sources)) if len(sources) == 1 else None
-            benches += any(part.props["enabled"] for part in wired)
+            benches += any(part.is_on for part in wired)
         if excess is not None:
             return excess
         if benches > 1:

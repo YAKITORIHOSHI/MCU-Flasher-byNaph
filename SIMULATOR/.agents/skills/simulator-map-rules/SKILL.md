@@ -129,6 +129,13 @@ This is a part of `simulator-user-rules`. The same goes here: only the owner can
 - **Guard:** `selftest/test_wiring.py::check_joints`.
 - **Ours:** the wire keeps its line, the branch follows, and the joint stops before the next pin or joint. A ring under the pointer shows that it can be taken.
 
+### A part turns by 45°
+
+- **Asked:** 2026-12-25, "The components can ratate diagonally now; Example: 45-Degrees tilt."
+- **Where:** `gui/canvas_items.py::PartItem._bend_legs`, `gui/canvas_items.py::PartItem.fits_holes` and `gui/circuit_canvas.py::CircuitScene._rotate_part`.
+- **Guard:** `selftest/test_wiring.py::check_slanted_parts` and `selftest/test_wiring.py::check_terminal_alignment`.
+- **Ours:** wires stay square, so the pins of a slanted part bend to the grid. A part with two leads can stand slanted in a breadboard, and a stiff row of pins cannot, as in real life. A breadboard turns by 90°, boards do not turn, and the symbols of the schematic keep to 90°.
+
 ### The schematic can be rearranged and rewired, and nothing in it can be deleted
 
 - **Asked:** 2026-12-22, drag wires and components and rotate them, "Without them deleting the component or wire, only movable and rewiring".
@@ -148,4 +155,11 @@ This is a part of `simulator-user-rules`. The same goes here: only the owner can
 - **Asked:** 2026-12-25, "Rework the ATtiny too, they might have the wrong size to make it work aligned for wirings and such." Then: "it's time to include this on Components, please work on it and make it work as intended. Add it to required download on bootstrap because for sure this one also requires toolchains or resources to work."
 - **Where:** `sim/avr/attiny.py::ATtiny`, `gui/canvas_items.py::BoardItem._load_chip_pads`, `gui/uno_sketch.py::ArduinoSketchPanel.compile_sketch` and `bootstrap.py::prepare_avr`.
 - **Guard:** `selftest/test_attiny.py`, `selftest/test_wiring.py::check_chip_artwork`, `selftest/test_uno_sketch.py::check_attiny` and `selftest/test_bootstrap.py::test_compilers_without_arduinos_clock`.
-- **Ours:** it is placed from Boards, has a sketch of its own and needs a supply at VCC. It runs at 16 MHz from its PLL, the setting to choose on a real chip too.
+- **Ours:** it is placed from Boards and needs a supply at VCC. It runs at 16 MHz from its PLL, the setting to choose on a real chip too.
+
+### An ATtiny gets its program from an Uno, and has no Sketch or Serial page
+
+- **Asked:** 2026-12-25, "remove Serial TAB for ATtiny MCU's. More on to that, can we remove the Sketch too for ATtiny? I am sure that that MCU should receive its code uploaded from anothe MCU which is UNO R3 board - to be direct I want the simulator works like how to configure or how ATtiny MCU really works in real life application."
+- **Where:** `sim/isp.py::ChipLoader` and `sim/isp.py::Upload`, `sim/engine.py::SimulatorEngine.program_chip`, `gui/chip_programming.py::ChipPage` and `gui/chip_programming.py::ChipUploads`.
+- **Guard:** `selftest/test_attiny.py::check_programming` and `selftest/test_uno_sketch.py::check_attiny`.
+- **Ours:** the Uno runs Arduino's own ArduinoISP sketch, and the bytes really go over the wires, so wrong wiring fails as on a bench. The chip has a Program page with the steps, and its sketch is written at the Uno, under "Upload to". It keeps its program in the project. An ATtiny in an older project gets its sketch on Play once more, as it did then. Fuses are set to 16 MHz already.

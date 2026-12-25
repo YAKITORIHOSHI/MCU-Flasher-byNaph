@@ -38,6 +38,7 @@ class Part:
     READINGS = ()  # the pins that a board reads this part from
     LOAD_AMPS, SUPPLY_MIN = 0.0, 0.0  # a typical supply current, from the datasheet
     STORES = False  # a capacitor: what lies between its terminals holds a charge
+    WATCHES = False  # acts at the moment when a charging net gets to one of its thresholds()
 
     def __init__(self, pid: str, props: dict | None = None):
         self.id = pid
@@ -52,6 +53,7 @@ class Part:
         self.drives: dict = {}  # pin: the level it drives, or None while it lets go
         self._analog_volts: float | None = None
         self.pulses: dict = {}  # output pin: (duty, frequency) while it passes a PWM signal on
+        self.switches: dict = {}  # number of a conductor: 0 while its transistor is off. PinHub.turn() changes it
         self.hub = None
         self.emit = None  # set by the engine: fn(event, **data)
 
@@ -112,6 +114,10 @@ class Part:
     def conductors(self):
         """What conducts between two of its terminals: (from, to, ohms, volts lost on the way, as in a diode)."""
         return ()
+
+    def thresholds(self) -> dict[str, float]:
+        """{pin: the voltage at which it acts next}, a little beyond that so that rounding cannot hide it."""
+        return {}
 
     def load_amps(self, volts: float) -> float:
         """What it draws from ``volts`` at its supply pins, on top of what conducts through it."""

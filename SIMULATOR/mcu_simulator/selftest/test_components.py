@@ -12,10 +12,12 @@ import time
 from itertools import product
 from math import exp
 from pathlib import Path
+from unittest.mock import patch
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent))
 
+from sim import waves
 from sim.engine import SimulatorEngine
 from sim.esp32 import ESP_BOARDS
 from sim.parts import create_part
@@ -505,6 +507,40 @@ def test_capacitors():
     assert "Reverse polarity" in wrong.alerts["c"][1] and "Overvoltage" in wrong.alerts["t"][1]
 
 
+def test_repeated_wave():
+    """A rectifier that came to rest repeats its cycle instead of working it out, and nobody can tell from its values."""
+    line, neutral, plus, minus = ("s", "V~"), ("s", "GND"), ("c", "+"), ("c", "-")
+
+    def run(alike):
+        with patch.object(waves, "ALIKE_CYCLES", alike):
+            engine = bench({"s": ("ac-supply", {"voltage": 6, "frequency": 60}), **{f"d{at}": ("diode", None) for at in range(4)},
+                            "c": ("capacitor-electrolytic", {"capacitance": 100}), "r": ("resistor", {"ohms": 1000}),
+                            "l": ("led", None), "k": ("resistor", {"ohms": 1000}), "b": ("button", None)},
+                           [(line, ("d0", "K")), (line, ("d1", "A")), (neutral, ("d2", "K")), (neutral, ("d3", "A")), (("d0", "A"), minus),
+                            (("d2", "A"), minus), (("d1", "K"), plus), (("d3", "K"), plus), *through("r", plus, minus),
+                            (plus, ("b", "P")), *through("k", ("b", "C"), ("l", "A")), (("l", "K"), minus)])
+            values, repeated = [], []
+            for change in (lambda: None, lambda: engine.parts["b"].set_pressed(True), lambda: engine.parts["s"].set_prop("voltage", 9)):
+                change()
+                engine.refresh_power()
+                for _ in range(500):
+                    engine.run_idle(.001)
+                    engine.advance_stress(.001)
+                    values.append([engine.parts["c"].volts, engine.hub.volts(plus), engine.hub.volts(minus)])
+                measured = engine.measure()
+                values.append([1000 * measured.part(part).amps for part in ("s", "d0", "r", "l")])
+                repeated.append(any(wave.repeats for wave in engine.hub._waves.values()))
+            return values, repeated
+
+    (repeats, share), (worked_out, never) = run(waves.ALIKE_CYCLES), run(10 ** 9)
+    assert share == [True] * 3 and never == [False] * 3, (share, never)
+    assert repeats[-1][3] > 3, repeats[-1]  # the LED went on, and shines brighter with more volts
+    for at, (one, other) in enumerate(zip(repeats, worked_out)):
+        # The capacitor's charge is the same. A net can be a part of a step ahead, and the pulses of the supply fall there.
+        limits = (.02, .3, .3) if len(one) == 3 else (.05 * other[0], .05 * other[1], .05 * other[2], .05 * other[3] + .01)
+        assert all(abs(a - b) <= limit for a, b, limit in zip(one, other, limits)), (at, one, other)
+
+
 def test_supply_behind_parts():
     """Boards and modules run from a rectifier, a Zener diode or a plain diode, and load it."""
     def rectified(ohms):
@@ -947,7 +983,7 @@ def main() -> int:
     tests = {**{name: lambda name=name: test_sketch(name) for name in CASES}, "resistors": test_resistors,
              "inputs": test_inputs, "shorts": test_shorts, "RGB mix": test_rgb_mix, "gates": test_gates, "AC": test_ac,
              "capacitors": test_capacitors, "supply behind parts": test_supply_behind_parts,
-             "supply beside USB": test_supply_beside_usb, "multimeter": test_multimeter, "fast signals": test_fast_signals,
+             "repeated wave": test_repeated_wave, "supply beside USB": test_supply_beside_usb, "multimeter": test_multimeter, "fast signals": test_fast_signals,
              "DHT limits": test_dht_limits, "memory": test_memory, "display pins": test_display_pins, "shifted display": test_shifted_display, "ESP32 limit": test_esp_limit, "ESP32 buses": test_esp_buses, "display speed": test_display_speed, "two Unos": test_two_unos}
     for name in sys.argv[1:] or tests:
         try:

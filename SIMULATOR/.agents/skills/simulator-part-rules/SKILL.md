@@ -60,6 +60,13 @@ This is a part of `simulator-user-rules`. Current, power and damage are in `simu
 - **Where:** `sim/parts/integrated.py::MODELS` and `sim/parts/integrated.py::LogicIC`.
 - **Guard:** `selftest/test_components.py::test_gates`.
 
+### The library has the well-known chips, timers included
+
+- **Asked:** 2026-12-25, "Now focus on all IC after, have this included and working as intended" with a list, "Some of this already existing and working, those IC that not yet included please add them." Then: "Add timer ICs."
+- **Where:** `sim/parts/integrated.py::MODELS`, `sim/parts/analog.py::ANALOG_MODELS`, `sim/parts/analog.py::REGULATORS` and `gui/component_library.py::_chips`.
+- **Guard:** `selftest/test_chips.py::main` and `selftest/test_wiring.py::check_component_library`.
+- **Ours:** the list is 741, 555, 556, LM339, LM393, 4N35, L293D, thirteen gates, 74HC73, 74, 75, 93, 283, 595 and 4017, CD4511, PCF8574, LM7805 and LD1117V33. The library groups them as logic gates, digital, timer, and analog and driver ICs, with the regulators under Power. The 741 runs from one supply here, and there is no DC motor and no 7-segment display yet.
+
 ### There is an AC supply, and its charges change sides
 
 - **Asked:** 2026-12-23, "Add AC PSU component." On 2026-12-25: "it should be alternating + and - charge with repect to frequency and all."

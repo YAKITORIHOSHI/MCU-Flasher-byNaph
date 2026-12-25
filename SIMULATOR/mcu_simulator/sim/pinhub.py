@@ -22,7 +22,8 @@ from collections import defaultdict, deque
 from itertools import chain, product
 
 from .circuit import LED_DROP, solve
-from .transient import Charging
+from .transient import SHORT_PHASE, Charging
+from .waves import Wave
 
 MCU = "mcu"
 JUNCTION = "junction"
@@ -42,6 +43,8 @@ DRIFT_CYCLES = 48_000  # a loose wire heads for another voltage every 3 ms
 AC_PHASES = 40  # steps in one cycle of an AC supply
 SEEN_VOLTS = 5e-4  # a charging net tells its parts about steps from here on
 MAX_PULSING = 4  # PWM outputs told apart in one group of joined nets
+MOST_ROUNDS = 128  # of answers to one change, so that a loop without any delay ends
+MOST_THRESHOLDS = 4000  # reached in one go. What oscillates faster than that falls behind
 METER_WINDOW = 1_600_000  # cycles: a meter averages what switches at least twice in 0.1 s
 METER_PIECES = 300  # solved steps in one such average
 
@@ -104,7 +107,7 @@ class Net:
 class Branch:
     """One conducting path of a part between two nets."""
 
-    __slots__ = ("a", "b", "siemens", "drop", "part", "pins", "index", "flows", "store", "seen")
+    __slots__ = ("a", "b", "siemens", "drop", "part", "pins", "index", "flows", "store", "seen", "on")
 
     def __init__(self, a, b, conductor, part, index):
         self.a, self.b, self.part, self.index = a, b, part, index
@@ -112,6 +115,7 @@ class Branch:
         self.pins = first, second
         self.store = part if part and part.STORES else None  # a capacitor lets nothing through once it is charged
         self.siemens = 0.0 if self.store else 1 / ohms
+        self.on = part.switches.get(index, 1) if part else 1  # 0 while a transistor is off, or its (duty, frequency)
         self.flows = ()  # for each step of an AC cycle, or just one: [(share of the time, volts, amps), ...]
         self.seen = deque(maxlen=64)  # the latest of them: (start, length or None until the next, flow, what drove it)
 
@@ -205,8 +209,13 @@ class PinHub:
         self.draws = {}  # (supply terminal, ground terminal): the path that stands for what a module or board takes in
         self.fed = {}  # the same: the steady voltage there, while it comes through other parts
         self._steady = {}  # the same before rounding
-        self._output_nets = set()
+        self._output_nets, self._turned = set(), {}  # what the parts answered: outputs, and transistors that switched
         self._settling_outputs = False
+        self._waves = {}  # AC supply: the cycle that it goes through
+        self._watching = ()  # the parts that act once a charging net reaches a voltage
+        self._later = None  # the groups whose next threshold is worked out once the present one is dealt with
+        self.on_threshold = None  # callback(cycles): when that is
+        self.turned = False  # whether a transistor switched since the supplies looked at their load
         modes = dict.fromkeys(board_pins, "in")
         modes.update(header_modes or {})
         self.configure_pins(modes)
@@ -266,6 +275,7 @@ class PinHub:
                     setattr(net, name, getattr(carried, name))
                 joined += (end for end in net.members if before.get(end) not in (carried, None))
         joins = {pid for pid, part in self._parts.items() if part.ONLY_JOINS}
+        self._watching = tuple(part for part in self._parts.values() if part.WATCHES)
         for net in self.nets.values():
             net.ends = tuple(end for end in net.members if end[0] not in joins)
             net.grounded = any(native_pin(key) == "GND" if kind == MCU else
@@ -297,7 +307,7 @@ class PinHub:
         """List what conducts between two nets, such as a resistor or an LED."""
         for group in set(self._charging.values()):
             group.advance(self._now(), exact=True)
-        self._charging, self._charging_nets, self._groups = {}, {}, {}
+        self._charging, self._charging_nets, self._groups, self._waves = {}, {}, {}, {}
         self._branches, self.part_branches = defaultdict(list), defaultdict(list)
         self._solved.clear()
         self._states.clear()
@@ -312,8 +322,8 @@ class PinHub:
         # A board or module also runs from a net behind diodes, resistors and capacitors, and loads it.
         boards = {key[0] if isinstance(key, tuple) else MCU for key in self.mcu}
         inputs = [((MCU, board_pin(uid, pin)), (MCU, board_pin(uid, "GND"))) for uid in boards for pin in self.board_inputs.get(uid, ())]
-        inputs += [((pid, "VCC"), (pid, "GND")) for pid, pins in self._part_terminals.items()
-                   if "VCC" in pins and not self._parts[pid].broken]
+        inputs += [((pid, pin), (pid, "GND")) for pid, pins in self._part_terminals.items()
+                   for pin in ("VCC", "VCC2") if pin in pins and not self._parts[pid].broken]
         before, self.draws = self.draws, {}
         fed_nets = set(self._branches)
         for ends in inputs:
@@ -373,6 +383,8 @@ class PinHub:
 
     def charge_changed(self) -> None:
         """Follow a capacitor that was discharged from outside."""
+        for wave in self._waves.values():
+            wave.disturb()
         for group in self._charging.values():
             group.still = False
 
@@ -421,21 +433,53 @@ class PinHub:
         if nid is not None:
             self.recompute(self.nets[nid])
 
-    def outputs_changed(self, part_id, pins):
+    def outputs_changed(self, part_id, pins, switches=None):
+        """Follow outputs of a part that have another level now, and conductors of it that switched, see turn()."""
+        if switches:
+            self.turn(part_id, switches)
         self._output_nets.update(nid for pin in pins if (nid := self.term_net.get((part_id, pin))) is not None)
+        self._answer()
+
+    def swing(self, supply) -> None:
+        """Follow an AC supply to its next step."""
+        if (wave := self._waves.get(supply.id)) is None:
+            wave = self._waves[supply.id] = Wave(self, supply, AC_PHASES)
+        wave.step()
+
+    def turn(self, part_id, switches) -> None:
+        """Turn some of a part's conductors on (1) or off (0), or let them follow a PWM signal: {index: (duty, frequency)}.
+
+        It happens with the next answers. So a part may do it when it hears of a current, while the circuit is worked out.
+        """
+        part = self._parts[part_id]
+        for index, state in switches.items():
+            if part.switches.get(index, 1) != state:
+                part.switches[index] = self._turned[part_id, index] = state
+                self.turned = True
+
+    def _answer(self) -> None:
+        """Put the outputs that parts changed on their nets, and then what other parts answer to that."""
         if self._settling_outputs:
             return
         self._settling_outputs = True
         try:
-            # Bound zero-delay feedback loops in digital circuits.
-            for _ in range(128):
-                if not self._output_nets:
+            for _ in range(MOST_ROUNDS):
+                if not self._output_nets and not self._turned:
                     break
                 pending, self._output_nets = self._output_nets, set()
+                turned, self._turned = self._turned, {}
+                done = set()
+                for (part_id, index), state in turned.items():
+                    for branch in self.part_branches.get(part_id, ()):
+                        if branch.index == index:
+                            branch.on = state
+                            self._settle(branch.a, done)
+                            self._settle(branch.b, done)
                 for nid in pending:
                     self.recompute(self.nets[nid])
         finally:
             self._output_nets.clear()
+            self._turned.clear()
             self._settling_outputs = False
 
     def external_drive(self, part_id, pin):
@@ -664,6 +708,11 @@ class PinHub:
 
     def _work_out(self, nets, branches) -> None:
         """Give one group of joined nets its voltages and its parts their currents."""
+        for wave in self._waves.values():
+            if wave.works is not None:
+                wave.works.append((nets, branches))
+            elif not wave.branches.isdisjoint(branches):
+                wave.disturb()
         held = [net for net in {net: None for branch in branches for net in (branch.a, branch.b)} if net.source is not None]
         if self.live and (stores := [branch for branch in branches if branch.store is not None]):
             self._charge(nets, branches, held, stores)
@@ -671,14 +720,13 @@ class PinHub:
         for net in nets:
             self._charging_nets.pop(net, None)
         key = (*branches, *((net.nid, net.source, net.high, net.pwm, net.ref) for net in held),
-               *((net.pull_up, net.pull_down) for net in nets))
+               *((net.pull_up, net.pull_down) for net in nets), *(branch.on for branch in branches))
         if (solved := self._solved.get(key)) is None:
             if len(self._solved) > 10_000:
                 self._solved.clear()
             solved = self._solved[key] = self._solve(nets, branches, held)
         states, flows = solved
-        strength = min((net.strength for net in held), default=1.0)
-        nominal = max((net.nominal for net in held if net.source), default=RAIL_VOLTS["5V"])
+        strength, nominal = self.light_supply(branches)
         phase = next((net.phase for net in held if net.phase is not None), None)
         changed = [net for net, (level, pwm, analog, loose) in zip(nets, states)
                    if self._set(net, level, pwm, analog, strength=strength, passive=loose is None, loose=loose)]
@@ -689,6 +737,8 @@ class PinHub:
                 branch.part.on_current(branch.pins, flow, strength, nominal, cycles)
         for net in changed:
             self._propagate(net)
+        if self._turned:
+            self._answer()
 
     def _charge(self, nets, branches, held, stores) -> None:
         """The same for a group with a capacitor. Its charge moved until now, by what drove the group so far."""
@@ -712,11 +762,55 @@ class PinHub:
         group.follow(self, held, now)
         group.look()
         self._show_charge(group, now)
+        self._watch(group)
+
+    def watch(self, part_id) -> None:
+        """Look again when a charging net reaches the voltages that this part waits for."""
+        for net in {self.nets[self.term_net[part_id, pin]] for pin in self._part_terminals.get(part_id, ())}:
+            if (group := self._charging_nets.get(net)) is not None:
+                self._watch(group)
+
+    def _watch(self, group) -> None:
+        if self._later is not None:
+            self._later.add(group)
+        elif self._watching:
+            group.expect([(group.nets.index(net), volts, (part.id, pin)) for part in self._watching if not part.broken
+                          for pin, volts in part.thresholds().items()
+                          if self._charging_nets.get(net := self.nets[self.term_net[part.id, pin]]) is group])
+            if group.due is not None and self.on_threshold is not None:
+                self.on_threshold(group.due)
+
+    def _reach(self, now) -> None:
+        """Let every part act at the very moment when a charging net got to its threshold, in order, up to now."""
+        groups, before, later = {*self._charging.values()}, self.moment, self._later
+        try:
+            for _ in range(MOST_THRESHOLDS):
+                group = min((group for group in groups if group.due is not None and group.due <= now),
+                            key=lambda group: group.due, default=None)
+                if group is None:
+                    return
+                self.moment, end, self._later = group.due, group.end, {group}
+                group.advance(self.moment, exact=True)
+                group.due = None
+                self._show_charge(group, self.moment)
+                self._tell(end, self.nets[self.term_net[end]], self.moment)
+                groups, waiting, self._later = {*self._charging.values()}, self._later, None
+                for group in groups & waiting:
+                    self._watch(group)
+            for group in groups:  # too fast to follow
+                group.due, group.time = None, now
+        finally:
+            self.moment, self._later = before, later
+
+    @staticmethod
+    def light_supply(branches) -> tuple[float, float]:
+        """What the LEDs among these paths run from: how much of its usual current it still gives, and its usual voltage."""
+        held = [net for branch in branches for net in (branch.a, branch.b) if net.source is not None]
+        return (min((net.strength for net in held), default=1.0),
+                max((net.nominal for net in held if net.source), default=RAIL_VOLTS["5V"]))
 
     def _show_charge(self, group, now) -> None:
-        held = [net for branch in group.branches for net in (branch.a, branch.b) if net.source is not None]
-        strength = min((net.strength for net in held), default=1.0)
-        nominal = max((net.nominal for net in held if net.source), default=RAIL_VOLTS["5V"])
+        strength, nominal = self.light_supply(group.branches)
         for branch in group.branches:
             if branch.drop and (flows := branch.flows):
                 # An AC supply that was switched on a moment ago has a phase before every step of its wave has a reading.
@@ -731,6 +825,8 @@ class PinHub:
                 self._propagate(net)
                 if group.nodes is not nodes:
                     return  # a part answered and changed the group, which is on show already
+        if self._turned:
+            self._answer()
 
     @property
     def charges(self) -> bool:
@@ -740,9 +836,17 @@ class PinHub:
     def charge(self) -> None:
         """Let the capacitors charge and discharge up to now."""
         now = self._now()
+        if self._watching:
+            self._reach(now)
         for group in set(self._charging.values()):
+            if group.phase is not None and now - group.time < SHORT_PHASE:
+                continue  # the next step of the wave takes it along, in one piece
             if group.advance(now):
                 self._show_charge(group, now)
+            if group.due is None and not group.still:
+                self._watch(group)
+            elif group.due is not None and self.on_threshold is not None:
+                self.on_threshold(group.due)
 
     def _present(self, net) -> None:
         """Bring a net beside a capacitor to this very moment, for whoever reads it."""
@@ -770,26 +874,32 @@ class PinHub:
         # shortcut: PWM outputs count as independent, and past MAX_PULSING as their average. Use waveforms for
         # outputs that must stay in step.
         pulsing = [net for net in held if net.pwm is not None][:MAX_PULSING]
+        pulses = [net.pwm for net in pulsing]
+        chopping = [branch for branch in branches if isinstance(branch.on, tuple)][:MAX_PULSING - len(pulsing)]
+        pulses += [branch.on for branch in chopping]
+        closed = {branch: branch.on[0] if isinstance(branch.on, tuple) else branch.on for branch in branches}
         volts = {net: net.source for net in held}
         wiring = (*branches, *((net.nid, net.ref) for net in held), *((net.pull_up, net.pull_down) for net in nets))
         readings, flows = [[] for _ in nets], [[] for _ in branches]
-        for states in product((True, False), repeat=len(pulsing)):
+        for states in product((True, False), repeat=len(pulses)):
             share = 1.0
-            for net, on in zip(pulsing, states):
-                share *= net.pwm[0] if on else 1 - net.pwm[0]
-                volts[net] = net.high if on else 0.0
+            for (duty, _), on in zip(pulses, states):
+                share *= duty if on else 1 - duty
             if share <= 0:
                 continue
+            for net, on in zip(pulsing, states):
+                volts[net] = net.high if on else 0.0
+            closed.update(zip(chopping, map(float, states[len(pulsing):])))
 
             def end(net):
                 return (rows[net], 0.0) if net in rows else (apart.get(net.ref), volts[net])
 
             # A duty cycle only changes how long each state lasts, so a fade solves its circuit once.
-            state = wiring, *volts.values()
+            state = wiring, *volts.values(), *closed.values()
             if (solved := self._states.get(state)) is None:
                 if len(self._states) > 20_000:
                     self._states.clear()
-                wires = [(*end(branch.a), *end(branch.b), branch.siemens, branch.drop) for branch in branches]
+                wires = [(*end(branch.a), *end(branch.b), branch.siemens * closed[branch], branch.drop) for branch in branches]
                 size = len(nets) + len(apart)
                 air = [(row, AIR_SIEMENS, AIR_VOLTS) for row in rows.values()]
                 solved = self._states[state] = *solve(size, wires, loads), solve(size, wires, loads + air)[0]
@@ -798,10 +908,47 @@ class PinHub:
                 seen.append((share, low, high))
             for flow, *reading in zip(flows, across, amps):
                 flow.append((share, *reading))
-        return [self._reading(seen, pulsing) for seen in readings], flows
+        return [self._reading(seen, pulses) for seen in readings], flows
+
+    def pwm_rate(self, *ends) -> float:
+        """The frequency of a PWM output that reaches one of these terminals, also through other parts."""
+        for net in (self.nets[self.term_net[end]] for end in ends):
+            around = (net,) if net.source is not None else (side for branch in self._joined(net, set())[1] for side in (branch.a, branch.b))
+            if (rate := next((net.pwm[1] for net in around if net.source is not None and net.pwm is not None), None)) is not None:
+                return rate
+        return 1000
+
+    def trial(self, part_id, out, volts, pins) -> list[float]:
+        """The voltages at ``pins`` if this part held its output ``out`` at ``volts``. Nothing in the circuit notices."""
+        moved = self.nets[self.term_net[part_id, out]]
+        before = moved.source, moved.ref
+        moved.source, moved.ref = volts, self._refs.get((part_id, "part"))
+        found = []
+        try:
+            for net in (self.nets[self.term_net[part_id, pin]] for pin in pins):
+                if net.source is None and net.nid in self._branches:
+                    nets, branches = self._joined(net, set())
+                    held = [net for net in {net: None for branch in branches for net in (branch.a, branch.b)}
+                            if net.source is not None]
+                    rows, apart, loads = self.unknowns(nets, held)
+
+                    def end(net, charge=0.0):
+                        return (rows[net], -charge) if net in rows else (apart.get(net.ref), net.source - charge)
+
+                    # shortcut: PWM counts with its average here, use its states for an amplifier that must follow it.
+                    wires = [(*end(branch.a, store.volts if (store := branch.store) else 0.0), *end(branch.b),
+                              1 / store.OHMS if store else
+                              branch.siemens * (branch.on[0] if isinstance(branch.on, tuple) else branch.on), branch.drop)
+                             for branch in branches]
+                    found.append(solve(len(rows) + len(apart), wires, loads)[0][rows[net]])
+                else:
+                    found.append(self.volts(next(iter(net.members))) if net.source is None else net.source)
+        finally:
+            moved.source, moved.ref = before
+        return found
 
     @staticmethod
-    def _reading(seen, pulsing):
+    def _reading(seen, pulses):
         """(level, PWM, voltage, drift) of a net from its voltage in each state of the PWM outputs around it.
 
         A net that something holds does not follow the charge in the air around it.
@@ -810,8 +957,8 @@ class PinHub:
             return None, None, None, (min(low for _, low, _ in seen), max(high for *_, high in seen))
         seen = [(share, volts) for share, volts, _ in seen]
         mean = round(sum(share * volts for share, volts in seen), 6)
-        if len(pulsing) == 1 and len({volts > INPUT_HIGH_VOLTS for _, volts in seen}) == 2:
-            return None, (next(share for share, volts in seen if volts > INPUT_HIGH_VOLTS), pulsing[0].pwm[1]), mean, None
+        if len(pulses) == 1 and len({volts > INPUT_HIGH_VOLTS for _, volts in seen}) == 2:
+            return None, (next(share for share, volts in seen if volts > INPUT_HIGH_VOLTS), pulses[0][1]), mean, None
         return int(mean > INPUT_HIGH_VOLTS), None, mean, None
 
     def loose_volts(self, net: Net) -> float:
@@ -844,14 +991,22 @@ class PinHub:
                     self._tell((kind, key), net, self._now())
 
     def _propagate(self, net: Net) -> None:
+        """Tell everything on a net. The answers wait, because chips on one clock wire read their inputs all at once."""
         cycles = self._now()
-        for end in net.ends:
-            if end[0] == MCU:
+        first, self._settling_outputs = not self._settling_outputs, True
+        try:
+            for end in net.ends:
+                if end[0] == MCU:
+                    self._tell(end, net, cycles)
+            for end in net.subs:
                 self._tell(end, net, cycles)
-        for end in net.subs:
-            self._tell(end, net, cycles)
-        if self.on_net_changed is not None:
-            self.on_net_changed(net)
+            if self.on_net_changed is not None:
+                self.on_net_changed(net)
+        finally:
+            if first:
+                self._settling_outputs = False
+        if first:
+            self._answer()
 
     def _tell(self, end, net, cycles) -> None:
         """Let a board input or a part see what its net does now."""
@@ -889,10 +1044,14 @@ class PinHub:
 
     def amps_out(self, net: Net) -> float:
         """The current that a driven net delivers to the parts around it."""
+        return max(0.0, self.net_amps(net))
+
+    def net_amps(self, net: Net) -> float:
+        """The same, or below zero what the net takes in."""
         if net.source is None or net.shorted:
             return 0.0
-        return max(0.0, sum(branch.mean(lambda volts, amps: amps) * (1 if branch.a is net else -1)
-                            for branch in self._branches.get(net.nid, ())))
+        return sum(branch.mean(lambda volts, amps: amps) * (1 if branch.a is net else -1)
+                   for branch in self._branches.get(net.nid, ()))
 
     def pin_voltage(self, pin_num) -> float:
         return self.volts((MCU, pin_num))
@@ -1008,7 +1167,7 @@ class PinHub:
         """
         return tuple((branch.a.nid, branch.b.nid, branch.siemens) for branch in self.draws.values()
                      if branch.a.source is None and not any(
-                         self._part_terminals.get(kind, {}).get(key, {}).get("rail") and self._parts[kind].props["enabled"]
+                         self._part_terminals.get(kind, {}).get(key, {}).get("rail") and self._parts[kind].is_on
                          for kind, key in branch.a.members))
 
     def is_shorted(self, pin_num: int) -> bool:

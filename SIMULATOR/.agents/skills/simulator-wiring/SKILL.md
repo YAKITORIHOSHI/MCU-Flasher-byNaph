@@ -13,6 +13,7 @@ Both views show one circuit. The canvas owns the parts and wires. The schematic 
 - Everything snaps to the grid in `gui/wire_routes.py::GRID`. Terminals must be on it, or straight wires get a kink.
 - `gui/circuit_canvas.py::CircuitScene.wire` makes a connection and `gui/circuit_canvas.py::CircuitScene.rewire` moves one. `gui/circuit_canvas.py::CircuitScene.engine_wires` gives the engine its list. Change the circuit through these, so undo, saving and the engine stay in step.
 - A part whose pins meet the holes of a breadboard is plugged in. `gui/circuit_canvas.py::CircuitScene._find_joints` finds these places from the positions alone, so they are never saved. `gui/circuit_canvas.py::CircuitScene._onto_holes` pulls a part that is dropped into the nearest holes, and a breadboard takes its parts along.
+- A part turns in steps of `gui/canvas_items.py::PartItem.TURN`. At 45° its pins would miss the grid, so `gui/canvas_items.py::PartItem._bend_legs` leads each one to the next place on it, and the drawing gets short legs to there. Read a pin's place from `gui/canvas_items.py::PartItem.pads`, never from the drawing. `gui/canvas_items.py::PartItem.fits_holes` says whether it can stand in a breadboard that way.
 - `gui/circuit_canvas.py::CircuitScene.nets` lists what is wired together, through breadboards too and with every button up. Colors and the schematic use it. What the engine measures can differ while a button is down.
 - The circuit can be edited only while the simulation is stopped. See `gui/circuit_canvas.py::CircuitScene.set_editable`.
 

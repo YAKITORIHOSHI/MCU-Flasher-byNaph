@@ -18,8 +18,13 @@ STATES = {
     "done": ("Compilation Successful", theme.ok_color),
     "failed": ("Compilation Error", theme.danger_color),
     "stopped": ("Compilation stopped", theme.muted_color),
+    "upload": ("Uploading through the Uno", theme.busy_color),
+    "refused": ("Upload failed", theme.danger_color),
+    "blank": ("Empty chip", theme.muted_color),
+    "programmed": ("Programmed", theme.ok_color),
 }
-BUSY = ("queued", "building")
+BUSY = ("queued", "building", "upload")
+TURNING = ("building", "upload")
 
 
 def _ink(color: str) -> str:
@@ -114,9 +119,9 @@ class BuildCard(_Sheet, QWidget):
             label.show()
             result.show()
             spinner.set_color(_ink(theme.busy_color()))
-            if spinner.is_busy() != (state == "building"):
-                spinner.set_busy(state == "building")
-            spinner.setVisible(state == "building")
+            if spinner.is_busy() != (state in TURNING):
+                spinner.set_busy(state in TURNING)
+            spinner.setVisible(state in TURNING)
         ink = _ink(theme.muted_color())
         self.close_button.setIcon(icon("close", ink, size=12))
         self.setVisible(bool(builds) and not self._closed)

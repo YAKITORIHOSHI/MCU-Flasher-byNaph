@@ -28,10 +28,12 @@ On Windows the Python is `python.exe` in the local runtime named by `sim/host.py
 | --- | --- | --- |
 | `selftest/test_skills.py` | These skills still match the app | Python only |
 | `selftest/test_cpu.py` | Uno processor, timers, serial, ADC, firmware files | Python only |
-| `selftest/test_attiny.py` | ATtiny25, 45 and 85 with compiled sketches: pins, timers, sleep, Serial, I2C, SPI, power | Python only |
+| `selftest/test_attiny.py` | ATtiny25, 45 and 85 with compiled sketches: pins, timers, sleep, Serial, I2C, SPI, power, and an upload through an Uno with ArduinoISP | Python only |
 | `selftest/test_alu_flags.py` | Every arithmetic flag result | Python only, slow without the fast core |
 | `selftest/test_parts.py` | Nets, power, undervolt, damage, every part | Python only |
 | `selftest/test_components.py` | Every part, driven by a real Uno program | Python only, slow without the fast core |
+| `selftest/test_chips.py` | Timers, flip-flops, counters, op-amp, comparators, optocoupler, L293D, PCF8574 and regulators in the circuits of their datasheets | Python only |
+| `selftest/test_graphics_card.py` | The map drawn by the graphics card against the one drawn by the processor | PySide6. On Linux `xvfb-run`, which gives it a hidden screen. On Windows it opens a window |
 | `selftest/test_radio.py` | The ESP32's WiFi, Bluetooth, I2C and SPI link: the router's network, two boards and the phone | Python only. It uses sockets of this computer and no internet |
 | `selftest/test_bootstrap.py` | Setup: updates, checksums, repair, refused systems, shipped files | Python only |
 | `selftest/test_assistant.py` | The AI tab: the commands of an assistant, its instructions, and what it may not do | PySide6 and Arduino CLI |

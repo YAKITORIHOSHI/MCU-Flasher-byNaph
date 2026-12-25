@@ -11,6 +11,8 @@ a kind for the first time, because pin names differ.
 ## Places
 
 - Positions are pixels: X grows to the right and Y grows down. A part's place is its top left corner before it is turned.
+- `add KIND X Y turn=45` and `turn ID 45` tilt a part. Parts turn in steps of 45 and breadboards in steps of 90. Only a part with
+  two leads can stand tilted in a breadboard. Keep parts straight unless the person wants them tilted.
 - A breadboard's holes are 15 apart, and the pins of parts keep to the same steps.
 - `{sim} circuit` says which area each part covers. Leave 40 or more between parts, so wires have room. `add` without a
   position finds a free spot.

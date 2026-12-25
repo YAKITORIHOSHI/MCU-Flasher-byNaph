@@ -60,7 +60,7 @@ A sketch of MCU Flasher opens here as a copy, and the copy follows when you save
 
 1. Choose a board or part in **Components** and click the map to place it. A circuit can hold up to eight boards, also several of the same kind.
 2. Click a pin and then another pin to wire them. Click the map in between to place bends.
-3. Write the sketch in **MCU → Sketch**, and press **Play**.
+3. Write the sketch in **MCU → Sketch**, and press **Play**. An ATtiny gets its sketch [through an Uno](#esp32-and-attiny).
 
 Parts, ESP32 boards and the ATtiny also stand in a breadboard: drop one on the holes and its pins are connected.
 
@@ -69,7 +69,7 @@ Parts, ESP32 boards and the ATtiny also stand in a breadboard: drop one on the h
 | Move around the map | Hold the middle mouse button, or the right button on an empty spot, and drag |
 | Select several things | Drag with the left button on an empty spot, or `Ctrl`+click |
 | Zoom | Scroll, or `+`, `-` and `0` |
-| Rotate or mirror a part | `R`, `Shift+R`, `M` |
+| Rotate a part by 45°, or mirror it | `R`, `Shift+R`, `M` |
 | Change a part's settings | Double-click it |
 | Keep a pushbutton down while it runs | Right-click it. Right-click again to let it go |
 | Plug USB in or out | Click the board's USB plug |
@@ -80,6 +80,7 @@ Parts, ESP32 boards and the ATtiny also stand in a breadboard: drop one on the h
 | Choose a wire's color | Right-click the wire. **Edit colors…** changes the list |
 | Hide the panel on the right | Click the slim handle beside it |
 | Switch between light and dark | Click the sun or the moon at the upper right |
+| Let the graphics card draw the map, or not | **GPU** in the bar at the top. It switches itself off where there is no real graphics card |
 | Print | `Ctrl+P` |
 | Play or pause, reset, save, open | `F5`, `Ctrl+R`, `Ctrl+S`, `Ctrl+O` |
 
@@ -132,7 +133,16 @@ You see each step on the circuit, and **Undo** takes back what it changed there.
 | **WiFi router** | None | ESP32 boards join it by its name and password | Set name, password, channel, signal and internet under **Network settings…** in Inspector. |
 | **Bluetooth phone** | None | Lists every ESP32 board that advertises, by name and signal | Works like a scanner app. Choose a device on its card, connect, then read, write and listen to its values. |
 
-The library also has digital ICs such as gates, shift registers and level shifters.
+| **Voltage regulators** LM7805 (5 V), LD1117V33 (3.3 V) | `VCC` (IN), `GND`, `V+` (OUT) | A supply of 7 V or more → `VCC` of the LM7805, 4.4 V or more for the LD1117V33. `V+` → what needs the steady voltage | Inspector shows the output and how warm the regulator is. Above 150 °C it rests until it has cooled down. |
+
+The library also has these ICs, with the pins of their datasheets:
+
+| Group | Chips |
+| --- | --- |
+| **Logic gates** | 74HC00, 02, 04, 08, 10, 11, 14, 20, 21, 27, 30, 32, 86, 132, 4002, 4075, 7266 |
+| **Digital ICs** | Flip-flops 74HC73 and 74HC74, latch 74HC75, counters 74HC93 and 74HC4017, adder 74HC283, 7-segment decoder CD4511, shift registers 74HC165 and 74HC595, port expander PCF8574, the buffer 74HC125 and level shifters |
+| **Timer ICs** | NE555 and NE556. They run at the speed that their resistors and capacitor give, as a clock or for a single pulse |
+| **Analog and driver ICs** | Op-amp LM741, comparators LM393 and LM339, optocoupler 4N35, motor driver L293D |
 
 On an ESP32 board use any two pins for `Wire` and `SPI`, as on a real one.
 
@@ -167,11 +177,19 @@ For Bluetooth Low Energy use the BLE library of the ESP32 core, or NimBLE. A **B
 
 A sketch with WiFi and Bluetooth together is often larger than the usual 1.25 MB. The simulator then compiles it with the partitions **Huge APP** and says so. Choose the same for the real board.
 
-## ESP32 limits
+## ESP32 and ATtiny
 
 The ESP32 boards run in Espressif's QEMU emulator. DevKit V1, DevKitC V4 and ESP32-S3 have digital pins, PWM and single ADC readings. So does the ESP32-C3, on every pin of its header; its analog pins are GPIO 0 to 4. On the ESP32-S3 and ESP32-C3 a sketch also lights the RGB LED on the board. WiFi, Bluetooth, I²C and SPI work in sketches that the simulator compiles, and not in a finished image. There are no pin interrupts, no classic Bluetooth and no ESP-NOW. Parts with fast signals on single pins, such as the DHT22, the HC-SR04, shift registers and the LCD without I²C, need an Uno; Inspector says so.
 
 To let two boards talk, join their GND pins and connect each TX to the other's RX: D1 and D0 on the Uno, GPIO 1 and 3 on the ESP32, GPIO 43 and 44 on the ESP32-S3, GPIO 21 and 20 on the ESP32-C3. `Serial1` and `Serial2` work on the pins that the sketch gives them. Both sketches need the same baud rate; the **Serial** page says when they differ, when GND is missing, or when TX meets TX. On the Uno, `SoftwareSerial` works on other pins up to 57600 baud, with another Uno or an ESP32. A board can also hear itself, with its TX wired to its RX. On an ESP32-S3 or ESP32-C3, compile with **USB CDC On Boot** disabled.
+
+A bare ATtiny has no USB, so an **Arduino Uno R3** programs it, as on a real bench:
+
+1. Wire D10 → **RESET**, D11 → **PB0**, D12 → **PB1**, D13 → **PB2**, 5V → **VCC** and GND → **GND**. The chip's **Program** page in **MCU** ticks off what is there.
+2. Press **Put ArduinoISP on the Uno**. This is Arduino's own programmer sketch, and the Uno's sketch stays in the project.
+3. Press **Open its sketch at the Uno**, write the chip's sketch and press **Compile & Upload**. **Upload to** above the sketch switches between the Uno and its chips.
+
+The program goes over the four wires and is read back, so a missing wire shows here too. The chip keeps it without power and in the saved project. The Uno can then run another sketch, or go. On a real Uno, put 10 µF between RESET and GND once ArduinoISP is on it.
 
 The ATtiny runs at 16 MHz from its internal PLL, as ATTinyCore sets it up. For a real chip choose **16 MHz (PLL)** there and burn its bootloader once. A sketch calls the pins 0 to 4 (PB0 to PB4), and PB5 is RESET. `analogWrite` works on 0, 1 and 4, `analogRead` on A1 (PB2), A2 (PB4) and A3 (PB3), `Wire` on 0 (SDA) and 2 (SCL), and `SPI` on 0 (in), 1 (out) and 2 (clock). `Serial` sends on 0 and listens on 1. It has no USB, so wire it to another board whose sketch passes the text on.
 

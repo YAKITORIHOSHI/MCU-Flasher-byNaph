@@ -469,8 +469,9 @@ class ArduinoSketchPanel(QWidget):
         self.compile_button = QPushButton("Compile && Upload")
         self.compile_button.setProperty("look", "key")
         self.compile_button.setAccessibleName(f"Compile and upload the {self.board_name} sketch")
-        self.compile_button.setToolTip("Compile this sketch and load it onto this board. A running simulation "
-                                       "keeps going, and only this board restarts.")
+        self.compile_button.setToolTip(
+            "Compile this sketch and write it into the chip, through the Arduino Uno with the ArduinoISP sketch." if self.attiny else
+            "Compile this sketch and load it onto this board. A running simulation keeps going, and only this board restarts.")
         self.compile_button.clicked.connect(self.upload_requested)
         layout.addWidget(self.compile_button)
 

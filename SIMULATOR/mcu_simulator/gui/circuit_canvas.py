@@ -10,11 +10,12 @@ from heapq import heappop, heappush
 from itertools import chain, combinations, count
 from math import ceil, floor, hypot
 
-from PySide6.QtCore import QEvent, QPoint, QPointF, QRectF, Qt, QTimer, Signal
-from PySide6.QtGui import (QBrush, QColor, QContextMenuEvent, QCursor, QFont, QPainter, QPainterPath, QPen, QPixmap,
-                           QPixmapCache, QTransform)
+from PySide6.QtCore import SIGNAL, QCoreApplication, QEvent, QObject, QPoint, QPointF, QRect, QRectF, Qt, QTimer, Signal
+from PySide6.QtGui import (QBrush, QColor, QContextMenuEvent, QCursor, QFont, QImage, QPainter, QPainterPath, QPen, QPixmap,
+                           QPixmapCache, QRegion, QTransform)
 from PySide6.QtWidgets import (QApplication, QFrame, QGraphicsItem, QGraphicsPathItem,
-                               QGraphicsScene, QGraphicsSimpleTextItem, QGraphicsView, QHBoxLayout, QToolTip, QWidget)
+                               QGraphicsScene, QGraphicsSimpleTextItem, QGraphicsView, QHBoxLayout, QRubberBand, QToolTip,
+                               QWidget)
 
 from gui import look, theme, wire_colors
 from gui.canvas_items import (BreadboardItem, BoardItem, DCSupplyItem, LedItem, MultimeterItem, OledItem, PartItem,
@@ -31,6 +32,7 @@ from sim.pinhub import AC_PHASES, JUNCTION, MCU, board_pin, native_pin, net_root
 from sim.parts import create_part  # noqa: F401  (re-export convenience)
 from sim.parts.capacitors import CAPACITORS
 from sim.parts.diodes import DiodePart
+from sim.parts.analog import Regulator
 from sim.parts.integrated import SUPPLIES, ACSupply, LogicIC
 
 NOTHING = " "  # neither charge passes
@@ -114,6 +116,13 @@ class _StressBadge(QGraphicsSimpleTextItem):
         super().paint(painter, option, widget)
 
 
+def on_grid(box: QRectF) -> QRectF:
+    """The box around a slanted part, with its sides on the lanes of the wires."""
+    left, top = (floor((side + 1e-6) / WIRE_GRID) * WIRE_GRID for side in (box.left(), box.top()))
+    right, bottom = (ceil((side - 1e-6) / WIRE_GRID) * WIRE_GRID for side in (box.right(), box.bottom()))
+    return QRectF(left, top, right - left, bottom - top)
+
+
 class CircuitScene(QGraphicsScene):
     part_deleted = Signal(str)                  # part_id
     part_properties = Signal(str)               # part_id
@@ -125,10 +134,12 @@ class CircuitScene(QGraphicsScene):
     placement_changed = Signal(str)
     board_reset = Signal(str, bool)             # board, on-board RESET button held
     board_edit = Signal(str)
+    chip_programs = {}  # from a project file: what each ATtiny has in its memory
     inspected = Signal(str)                     # part or board clicked
     board_usb_toggled = Signal(str)
     changed = Signal()
     edited = Signal()
+    charges_moved = Signal(QRectF)              # the area that they are in
 
     GRID = WIRE_GRID
     BOARD_CLEARANCE = 2 * GRID
@@ -141,6 +152,7 @@ class CircuitScene(QGraphicsScene):
         self._board_counter = 0
         self.part_items: dict[str, object] = {}
         self._stress_badges = {}
+        self.still = False  # while the view draws its picture of all that does not move
         self._open_resistors = set()
         self._animated_parts: dict[str, PartItem] = {}
         self.wire_items: dict[str, WireItem] = {}
@@ -481,7 +493,7 @@ class CircuitScene(QGraphicsScene):
         pad = item.pad_named(endpoint[1]) if item is not None else None
         if pad is not None:
             point = item.mapToScene(pad.pos)
-            return point.x(), point.y()
+            return round(point.x(), 6) + 0.0, round(point.y(), 6) + 0.0  # a turn by 45° leaves tiny remainders
         return None
 
     def _terminal_label(self, endpoint):
@@ -519,7 +531,7 @@ class CircuitScene(QGraphicsScene):
     def _find_joints(self) -> tuple:
         if not (breadboards := self.breadboards()):
             return ()
-        return tuple(((uid, pad.name), hole) for uid, item in chain(self.boards.items(), self.part_items.items()) if item.PLUGS
+        return tuple(((uid, pad.name), hole) for uid, item in chain(self.boards.items(), self.part_items.items()) if item.fits_holes()
                      for pad in item.pads() if (hole := self.hole_under(item.mapToScene(pad.pos), breadboards)) is not None)
 
     def breadboards(self) -> list[tuple[str, BreadboardItem]]:
@@ -573,7 +585,8 @@ class CircuitScene(QGraphicsScene):
         self._flow_waves = any(isinstance(item.part, ACSupply) for item in self.part_items.values())
         self._flow_stores = tuple(item.part for item in self.part_items.values() if isinstance(item.part, CAPACITORS))
         self._flow_pins = tuple(point for point in neighbors if point[0] == MCU or (
-            point[0] in self.part_items and isinstance(self.part_items[point[0]].part, SUPPLIES)))
+            point[0] in self.part_items and (isinstance(part := self.part_items[point[0]].part, SUPPLIES)
+                                             or isinstance(part, Regulator) and point[1] == "V+")))
         self._flow_servos = tuple(item.part for item in self.part_items.values()
                                   if isinstance(item, ServoItem) and (item.part.id, "SIG") in neighbors)
         self._flow_buttons = tuple(item.part for item in self.part_items.values()
@@ -605,7 +618,7 @@ class CircuitScene(QGraphicsScene):
         """Each board pin that a part is read on, with the wires between them and which way each leads to the board."""
         nets = self.nets()
         held = {nets[point] for point in nets if native_pin(point[1]) in (UNO_VCC, UNO_3V3, UNO_GROUND, UNO_VIN)
-                or point[0] in self.part_items and isinstance(self.part_items[point[0]].part, SUPPLIES)}
+                or point[0] in self.part_items and isinstance(self.part_items[point[0]].part, (*SUPPLIES, Regulator))}
         between = defaultdict(list)
         for uid, (start, end) in self._flow_wires.items():
             between[start, end].append((uid, 1))
@@ -805,8 +818,10 @@ class CircuitScene(QGraphicsScene):
             if badge is None:
                 badge = self._stress_badges[uid] = _StressBadge(alerts[uid])
                 self.addItem(badge)
-            else:
+                self.update()  # a label with a fixed size is not in what Qt reports as changed
+            elif badge.alert != alerts[uid]:
                 badge.set_alert(alerts[uid])
+                self.update()
             body = item.mapRectToScene(item.wire_body())
             if uid in self.boards:              # above the board, clear of the parts beside it
                 badge.setPos(body.topLeft())
@@ -815,6 +830,7 @@ class CircuitScene(QGraphicsScene):
                 badge.setPos(body.topRight() + QPointF(9, -9))
         for uid in self._stress_badges.keys() - burning:
             self.removeItem(self._stress_badges.pop(uid))
+            self.update()
         if open_resistors != self._open_resistors:
             self._open_resistors = open_resistors
             self.update_power_flows()
@@ -846,8 +862,15 @@ class CircuitScene(QGraphicsScene):
         if not self._charge_flow:
             return
         self._refresh_power_flows(hub)
+        self._set_flows(self._power_flows)
+
+    def _set_flows(self, flows) -> None:
+        area = QRectF()
         for uid, wire in self.wire_items.items():
-            wire.set_flow(self._power_flows.get(uid), self._elapsed)
+            if wire.set_flow(flows.get(uid), self._elapsed):
+                area |= wire.boundingRect()
+        if not area.isNull():
+            self.charges_moved.emit(area)
 
     def set_charge_flow(self, enabled: bool) -> None:
         if enabled != self._charge_flow:
@@ -856,8 +879,7 @@ class CircuitScene(QGraphicsScene):
             self._pwm_seen.clear()
             if not enabled:
                 self._power_flows.clear()
-                for wire in self.wire_items.values():
-                    wire.set_flow(None, self._elapsed)
+                self._set_flows({})
             self.update()
 
     def _refresh_wire_styles(self, hub) -> None:
@@ -893,21 +915,9 @@ class CircuitScene(QGraphicsScene):
         wires = [item for item in items if isinstance(item, WireItem)]
         for wire in wires:
             wire.paint_bridges(painter)
-        painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
-        if self._stress_badges:                 # moving charges must not cover a warning's text
-            view = painter.worldTransform()
-            to_scene, _ = view.inverted()
-            around = QPainterPath()
-            around.addRect(rect)
-            for badge in self._stress_badges.values():
-                label = QPainterPath()
-                label.addRect(to_scene.mapRect(badge.deviceTransform(view).mapRect(badge.boundingRect())))
-                around -= label
-            painter.setClipPath(around, Qt.ClipOperation.IntersectClip)
-        scale = painter_scale(painter)
+        if not self.still:
+            self.paint_charges(painter, rect)
         for wire in wires:
-            if self._charge_flow:
-                wire.paint_flow(painter, rect, scale)
             wire.paint_contacts(painter, self._routes[wire.uid], self.editable and wire.isSelected())
         if self._hover_pin is not None:
             item, pad = self._hover_pin
@@ -917,6 +927,34 @@ class CircuitScene(QGraphicsScene):
             painter.setBrush(Qt.BrushStyle.NoBrush)
             painter.drawEllipse(QPointF(*point), 6.5, 6.5)
         painter.restore()
+
+    def paint_charges(self, painter: QPainter, rect: QRectF) -> None:
+        """The charges on the wires, which are all that moves in most circuits."""
+        if not self._charge_flow:
+            return
+        painter.save()
+        painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
+        if self._stress_badges:                 # moving charges must not cover a warning's text
+            view = painter.worldTransform()
+            to_scene, _ = view.inverted()
+            around = QPainterPath()
+            around.addRect(rect)
+            for area in self.warning_labels(view):
+                label = QPainterPath()
+                label.addRect(to_scene.mapRect(area))
+                around -= label
+            painter.setClipPath(around, Qt.ClipOperation.IntersectClip)
+        self.place_charges(painter, rect, painter_scale(painter))
+        painter.restore()
+
+    def warning_labels(self, view) -> list[QRectF]:
+        """Where the warnings beside overloaded parts are, in the pixels of this view."""
+        return [badge.deviceTransform(view).mapRect(badge.boundingRect()) for badge in self._stress_badges.values()]
+
+    def place_charges(self, painter, rect: QRectF, scale: float) -> None:
+        for wire in self.wire_items.values() if self._charge_flow else ():
+            if wire.boundingRect().intersects(rect):
+                wire.paint_flow(painter, rect, scale)
 
     @staticmethod
     def _paint_on(painter, item, paint, *args) -> None:
@@ -1013,7 +1051,7 @@ class CircuitScene(QGraphicsScene):
         margin = self.BOARD_CLEARANCE
         bodies = [board.mapRectToScene(board.wire_body()).adjusted(-margin, -margin, margin, margin)
                   for board in self.boards.values()]
-        bodies.extend(item.mapRectToScene(item.routing_body()) for item in self.part_items.values()
+        bodies.extend(on_grid(item.mapRectToScene(item.routing_body())) for item in self.part_items.values()
                       if not isinstance(item, BreadboardItem))
         return [(box.left(), box.top(), box.right(), box.bottom()) for box in bodies]
 
@@ -1029,7 +1067,7 @@ class CircuitScene(QGraphicsScene):
             return tuple(item.mapToScene(pos).toTuple() for pos in
                          item.wire_stub(item.pad_named(endpoint[1]), self.BOARD_CLEARANCE))
 
-        body = item.mapRectToScene(item.routing_body())
+        body = on_grid(item.mapRectToScene(item.routing_body()))
         if not (body.left() < x < body.right() and body.top() < y < body.bottom()):
             return (point,)
         exits = ((body.left(), y), (body.right(), y), (x, body.top()), (x, body.bottom()))
@@ -1084,12 +1122,13 @@ class CircuitScene(QGraphicsScene):
     def _onto_holes(self, item, pos: QPointF) -> QPointF:
         """The place next to ``pos`` where most pins of a part meet a hole of the breadboard under it."""
         shifts = Counter()
-        for board in self.part_items.values() if item.PLUGS else ():
+        for board in self.part_items.values() if item.fits_holes() else ():
             if isinstance(board, BreadboardItem):
                 for pad in item.pads():
                     point = item.mapToScene(pad.pos) - item.pos() + pos
                     if (hole := board.hole_near(board.mapFromScene(point))) is not None:
-                        shifts[(board.mapToScene(hole.pos) - point).toTuple()] += 1
+                        shift = board.mapToScene(hole.pos) - point
+                        shifts[round(shift.x(), 3), round(shift.y(), 3)] += 1
         if not shifts:
             return pos
         return self.snap(pos + QPointF(*max(shifts, key=lambda shift: (shifts[shift], -abs(shift[0]) - abs(shift[1])))))
@@ -1541,8 +1580,8 @@ class CircuitScene(QGraphicsScene):
         if item is not None and (trace is None or self._blocks_wire(item, scene_pos)):
             menu = GlassMenu(parent)
             act_prop = menu.addAction(f"Properties — {item.part.LABEL}") if item.part.prop_defs() else None
-            clockwise = menu.addAction("Rotate clockwise (R)")
-            counterclockwise = menu.addAction("Rotate counterclockwise (Shift+R)")
+            clockwise = menu.addAction(f"Rotate {item.TURN}° clockwise (R)")
+            counterclockwise = menu.addAction(f"Rotate {item.TURN}° counterclockwise (Shift+R)")
             mirror = menu.addAction("Mirror horizontally (M)")
             menu.addSeparator()
             act_del = menu.addAction("Delete part")
@@ -1553,7 +1592,7 @@ class CircuitScene(QGraphicsScene):
             elif chosen is not None and chosen is act_prop:
                 self.part_properties.emit(item.part.id)
             elif chosen in (clockwise, counterclockwise):
-                self._rotate_part(item, 90 if chosen is clockwise else -90)
+                self._rotate_part(item, item.TURN if chosen is clockwise else -item.TURN)
                 self.edited.emit()
             elif chosen is mirror:
                 self._mirror_part(item)
@@ -1616,8 +1655,7 @@ class CircuitScene(QGraphicsScene):
                 if mirroring:
                     self._mirror_part(item)
                 else:
-                    angle = -90 if event.modifiers() == Qt.KeyboardModifier.ShiftModifier else 90
-                    self._rotate_part(item, angle)
+                    self._rotate_part(item, -item.TURN if event.modifiers() == Qt.KeyboardModifier.ShiftModifier else item.TURN)
             if items and self._placement is None:
                 self.edited.emit()
             event.accept()
@@ -1853,10 +1891,16 @@ class CircuitView(QGraphicsView):
     ZOOM = (0.1, 8.0)  # the smallest and largest scale; Fit goes below it for a circuit that needs more room
     FIT_LIMIT = 4.0    # a single small part does not fill the whole view, and drawings stay sharp up to here
     FIT_MARGIN = 14    # pixels between the circuit and the edge of the view after Fit
+    MOST_PIECES = 6    # areas that are drawn again one by one
     GRID_GAP = 4       # grid dots closer than this many pixels are thinned out
 
     def __init__(self, scene: CircuitScene, parent=None):
-        super().__init__(scene, parent)
+        super().__init__(parent)
+        self.picture = QImage()  # the map without its charges, kept from frame to frame
+        self._pictured = None  # the view that it belongs to
+        self._stale = []  # the areas of the scene that changed since then
+        self._surface = None  # the graphics card's own drawing area over the viewport, while it draws the map
+        self.setScene(scene)
         QPixmapCache.setCacheLimit(max(QPixmapCache.cacheLimit(), 65536))  # KiB; the usual 10 MiB drops a large breadboard's picture
         self.setRenderHints(QPainter.RenderHint.Antialiasing |
                             QPainter.RenderHint.TextAntialiasing)
@@ -1869,11 +1913,11 @@ class CircuitView(QGraphicsView):
         # The view has its own huge area. The scene keeps a small one, which is what makes finding items fast.
         self.setSceneRect(-MAP_REACH, -MAP_REACH, 2 * MAP_REACH, 2 * MAP_REACH)
         self.setBackgroundBrush(Qt.BrushStyle.NoBrush)
-        self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
-        self.viewport().setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
-        self.viewport().setAutoFillBackground(False)
+        self.viewport().setAttribute(Qt.WidgetAttribute.WA_OpaquePaintEvent, True)  # so the window behind it is not painted
         self.viewport().setMouseTracking(True)
         self.setObjectName("sim-canvas")
+        self._band = QRubberBand(QRubberBand.Shape.Rectangle, self)
+        self.rubberBandChanged.connect(self._show_band)
         self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
         self._framed = False
         self.engine_lock = nullcontext()
@@ -1907,12 +1951,94 @@ class CircuitView(QGraphicsView):
     def paintEvent(self, event):
         # The engine rests meanwhile. Every part and wire needs Python's own lock, and each time it would have to wait
         # until the engine gives it up, which made a frame of a large circuit take eight times as long.
+        if self._surface is not None:
+            return
         with self.engine_lock:
             began = time.perf_counter()
-            super().paintEvent(event)
+            self.draw_picture()
+            with QPainter(self.viewport()) as painter:
+                area = event.rect()
+                painter.drawImage(0, 0, self.picture)
+                painter.setRenderHints(self.renderHints())
+                painter.setTransform(self.viewportTransform())
+                self.scene().paint_charges(painter, self.mapToScene(area).boundingRect())
+                painter.resetTransform()
+                look.paint_well(painter, QRectF(self.viewport().rect()))
             self.frame_seconds = time.perf_counter() - began
-        with QPainter(self.viewport()) as painter:
-            look.paint_well(painter, QRectF(self.viewport().rect()))
+
+    def setScene(self, scene) -> None:
+        super().setScene(scene)
+        self._pictured = None
+        # `changed` without its arguments is CircuitScene's own signal.
+        QObject.connect(scene, SIGNAL("changed(QList<QRectF>)"), self._changed)
+        scene.charges_moved.connect(lambda area: self._surface.update() if self._surface else self.viewport().update(self._to_pixels(area)))
+
+    def _changed(self, areas) -> None:
+        # Qt reports a change of everything as the scene's own area, but the map goes on around that.
+        everything = self.scene().sceneRect()
+        self._stale += [self.sceneRect() if area == everything else area for area in areas]
+        if self._surface is not None:
+            self._surface.update()
+
+    def redraw(self) -> None:
+        (self._surface or self.viewport()).update()
+
+    def use_graphics_card(self, surface) -> None:
+        """Let this `MapSurface` draw the map from now on, or the processor again with None."""
+        old, self._surface = self._surface, surface
+        if old is not None:
+            old.deleteLater()
+        self._pictured = None
+        # With a card nothing is drawn on the viewport itself, so Qt has nothing to follow there.
+        self.setViewportUpdateMode(self.ViewportUpdateMode.MinimalViewportUpdate if surface is None else self.ViewportUpdateMode.NoViewportUpdate)
+        if surface is not None:
+            surface.setGeometry(self.viewport().geometry())
+            surface.stackUnder(self._band)  # the first of everything that lies over the map
+            surface.show()
+        self.redraw()
+
+    def _show_band(self, area: QRect, *_corners) -> None:
+        self._band.setGeometry(area.translated(self.viewport().pos()))
+        self._band.setVisible(not area.isEmpty())
+
+    def scrollContentsBy(self, dx: int, dy: int) -> None:
+        super().scrollContentsBy(dx, dy)
+        if self._surface is not None:
+            self._surface.update()
+
+    def _to_pixels(self, area: QRectF) -> QRect:
+        return self.mapFromScene(area).boundingRect().adjusted(-2, -2, 2, 2)
+
+    def draw_picture(self) -> list[QRect]:
+        """Bring the kept picture up to date, and say where it changed. That is everything after a zoom or a move."""
+        viewport, scene = self.viewport(), self.scene()
+        QCoreApplication.sendPostedEvents(scene, QEvent.Type.MetaCall)  # what Qt still wants to report as changed
+        whole, ratio = viewport.rect(), viewport.devicePixelRatioF()
+        pictured = whole.size(), ratio, self.viewportTransform(), theme.Theme.active_theme
+        if pictured != self._pictured:
+            if self._pictured is None or pictured[:2] != self._pictured[:2]:
+                # Without an alpha channel it goes to the screen as it is. A graphics card wants red first.
+                self.picture = QImage(whole.size() * ratio, QImage.Format.Format_RGB32 if self._surface is None else QImage.Format.Format_RGBX8888)
+                self.picture.setDevicePixelRatio(ratio)
+            self._pictured, areas = pictured, [whole]
+        else:
+            region = QRegion()
+            for area in self._stale:
+                region += self._to_pixels(area) & whole
+            areas = [region.boundingRect()] if region.rectCount() > self.MOST_PIECES else list(region)
+        self._stale.clear()
+        if not areas:
+            return areas
+        scene.still = True
+        try:
+            with QPainter(self.picture) as painter:
+                painter.setRenderHints(self.renderHints())
+                for area in areas:
+                    painter.setClipRect(area)
+                    self.render(painter, QRectF(area), area)
+        finally:
+            scene.still = False
+        return areas
 
     def showEvent(self, event):
         super().showEvent(event)
@@ -1923,6 +2049,8 @@ class CircuitView(QGraphicsView):
     def resizeEvent(self, event):
         super().resizeEvent(event)
         self.controls.move(self.width() - self.controls.width() - 10, self.height() - self.controls.height() - 10)
+        if self._surface is not None:
+            self._surface.setGeometry(self.viewport().geometry())
 
     def circuit_rect(self) -> QRectF:
         """Everything that is placed: boards, parts and wires."""
@@ -1956,6 +2084,7 @@ class CircuitView(QGraphicsView):
         scale = min(self.FIT_LIMIT, view.width() / circuit.width(), view.height() / circuit.height())
         self.scale(scale, scale)
         self.centerOn(circuit.center())
+        self.redraw()
 
     def _pan_by(self, delta: QPoint) -> None:
         for bar, step in ((self.horizontalScrollBar(), delta.x()), (self.verticalScrollBar(), delta.y())):
@@ -2081,6 +2210,7 @@ class CircuitView(QGraphicsView):
         spot = self.mapToScene(anchor)
         self.scale(factor, factor)
         self._pan_by(anchor - self.mapFromScene(spot))
+        self.redraw()
 
     def _grid(self) -> tuple[QBrush, int, int]:
         """A tile of grid dots for this zoom, its size in pixels and the length it covers on the map."""

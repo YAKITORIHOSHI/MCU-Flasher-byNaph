@@ -20,6 +20,7 @@ from sim.avr.machine import BOARD_PINS, UNO_3V3, UNO_GROUND, UNO_RESET, UNO_VCC,
 from sim.parts.basic import BreadboardPart, ResistorPart
 from sim.parts.capacitors import CAPACITORS
 from sim.parts.diodes import DIODES
+from sim.parts.analog import Regulator
 from sim.parts.integrated import SUPPLIES, ACSupply, DCSupply, LogicIC
 from sim.parts.wireless import WIRELESS
 from sim.pinhub import MCU, board_pin
@@ -223,6 +224,9 @@ def _device_symbol(part, reference):
         half = len(pads) // 2
         model = part.MODEL.asset.rsplit("_", 1)[-1]
         return _boxed_symbol(f"{reference} · {model}", kind, pads[:half], pads[half:][::-1], 116)
+    if isinstance(part, Regulator):
+        pads = {pin: ((part.id, pin), label, str(number)) for number, (pin, label) in enumerate(part.PINS, 1)}
+        return _boxed_symbol(f"{reference} · {part.LABEL.partition(' ')[0]}", "ic-regulator", [pads["VCC"], pads["GND"]], [pads["V+"]], 90)
     name = part.spec().partition(",")[0] if isinstance(part, (ResistorPart, *CAPACITORS)) else part.LABEL
     title = f"{reference} · {name}"
     if kind in SERVO_KINDS:
@@ -406,10 +410,11 @@ class CircuitSchematic:
         self.nets = {net: [] for net, ends in grouped.items() if len(ends) > 1}
         self.pin_nets = {key: net for net, ends in grouped.items() if net in self.nets for key in ends}
         ground_pins = [(MCU, board_pin(uid, UNO_GROUND)) for uid in circuit.boards]
-        ground_pins.extend((part.id, "GND") for part in parts if isinstance(part, SUPPLIES))
+        ground_pins.extend((part.id, "GND") for part in parts if isinstance(part, (*SUPPLIES, Regulator)))
         self.ground_nets = {str(terminal_nets[pin]) for pin in ground_pins if pin in terminal_nets} & self.nets.keys()
         supply_pins = [(MCU, board_pin(uid, pin)) for uid in circuit.boards for pin in (UNO_VIN, UNO_VCC, UNO_3V3)]
         supply_pins.extend((part.id, next(iter(part.terminals()))) for part in parts if isinstance(part, SUPPLIES))
+        supply_pins.extend((part.id, "V+") for part in parts if isinstance(part, Regulator))
         supply_nets = self.ground_nets | {str(terminal_nets[pin]) for pin in supply_pins if pin in terminal_nets}
         self._supply_nets = supply_nets
         _layout_devices(boards, devices, self.pin_nets, supply_nets, direct)
