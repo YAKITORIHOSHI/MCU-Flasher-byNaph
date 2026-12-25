@@ -63,10 +63,11 @@ class _Page:
         """Start a page and return the room between its header and footer."""
         painter = self.painter
         if self.number:
+            self.writer.setPageOrientation(orientation)  # Qt notes the size of a page as it begins
             self.writer.newPage()
-            self.writer.setPageOrientation(orientation)  # Qt notes the size of a page as it ends, so not before newPage()
         self.number += 1
-        paper, width = QRectF(painter.viewport()), WIDTH[orientation]
+        # Not painter.viewport(), which stays as large as the first page.
+        paper, width = self.writer.pageLayout().paintRectPixels(self.writer.resolution()), WIDTH[orientation]
         painter.resetTransform()
         scale = paper.width() / width
         painter.scale(scale, scale)

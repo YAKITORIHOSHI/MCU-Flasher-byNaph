@@ -7,6 +7,7 @@ from gui import theme
 from gui.build_status import _Glass, _ink
 from gui.panels import PartsPanel, property_editor, property_value
 from main.qt.icons import icon
+from sim.parts.base import choice_text
 from sim.parts.wireless import WIRELESS
 
 # The Inspector's card has a control for these already.
@@ -93,7 +94,7 @@ class PartCard(_Glass, QWidget):
             if property_value(info, editor) != value and not editor.hasFocus():
                 editor.blockSignals(True)
                 if isinstance(editor, QComboBox):
-                    editor.setCurrentText(str(value))
+                    editor.setCurrentText(choice_text(value))
                 elif isinstance(editor, QLineEdit):
                     editor.setText(str(value))
                 else:

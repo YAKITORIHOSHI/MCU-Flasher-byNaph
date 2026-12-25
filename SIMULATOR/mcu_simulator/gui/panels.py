@@ -17,7 +17,7 @@ from gui.canvas_items import servo_readout, supply_reading
 from gui.wireless import PhoneCard, RouterCard
 from main.core.constants import MONITOR_BAUD_RATES
 from main.qt.combo_popup import install_combo_popup
-from sim.parts.base import TEXT_LIMIT
+from sim.parts.base import TEXT_LIMIT, choice_text
 from sim.parts.basic import BreadboardPart
 from sim.parts.capacitors import CAPACITORS
 from sim.parts.diodes import DiodePart
@@ -497,14 +497,14 @@ class PartsPanel(QWidget):
                 else:
                     s.setText("silent")
         elif kind == "resistor":
-            edit = QPushButton("Set resistance…")
+            edit = QPushButton("Set resistance and power…")
             edit.setProperty("circuitEdit", True)
             edit.setEnabled(self._editable)
             edit.clicked.connect(lambda _checked, pid=part.id: self.property_requested.emit(pid))
             lay.addWidget(edit)
 
             def update(p=part, s=status):
-                s.setText(p.resistance_label())
+                s.setText(p.spec())
             update()
         elif kind == "dc-supply":
             def update(p=part, s=status):
@@ -617,8 +617,8 @@ def property_editor(pd, current) -> QWidget:
     """The field for one property of a part, with its value now."""
     if pd.ptype == "choice":
         editor = QComboBox()
-        editor.addItems([str(c) for c in pd.choices])
-        editor.setCurrentText(str(current))
+        editor.addItems([choice_text(choice) for choice in pd.choices])
+        editor.setCurrentText(choice_text(current))
     elif pd.ptype == "bool":
         editor = QComboBox()
         editor.addItems(["False", "True"])

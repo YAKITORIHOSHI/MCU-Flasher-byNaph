@@ -112,7 +112,7 @@ You see each step on the circuit, and **Undo** takes back what it changed there.
 | **Diodes**: 1N4007, 1N4148, 1N5819 Schottky, Zener, TVS | `A` (anode), `K` (cathode, the end with the band) | In series, `A` toward the plus side. A Zener or TVS diode goes backward across the voltage it limits, behind a resistor. | Inspector shows the current. Set the voltage of a Zener or TVS diode in **Properties**. Too much current or reverse voltage burns it out. |
 | **Potentiometer** | `W`, `VCC`, `GND` | `W` → A0–A5, `VCC` → 3.3 V or 5 V, `GND` → GND | The 0–100% slider scales the wiper voltage to the selected supply. |
 | **Photoresistor (LDR)** | `S`, `VCC`, `GND` | `S` → an analog pin, `VCC` → 3.3 V or 5 V, `GND` → GND | The light slider changes the analog output within the selected supply. |
-| **Resistor** | `1`, `2` | Any net. Works as a series, pull-up, pull-down or divider resistor. | Set resistance in **Properties**. The resistor opens if its modeled dissipation stays above ¼ W. |
+| **Resistor** | `1`, `2` | Any net. Works as a series, pull-up, pull-down or divider resistor. | Set resistance and power rating (0.125 to 50 W) in **Properties**. The resistor opens if it has to turn more watts into heat than its rating. |
 | **Breadboards** | Rows `A`–`J` with 17, 30, or 63 columns. Small and full-size boards include `T+`, `T-`, `B+`, and `B-` rails. | Feed each rail with the required supply or ground. Attach signal and component leads to the strip holes. | Groups `A`–`E` and `F`–`J` each connect five holes per column. The full-size split model disconnects rail holes 25 and 26. |
 | **Piezo buzzer** | `S`, `GND` | `S` → a digital/PWM pin, `GND` → GND | Passive or Active type in Properties. Shows tone frequency on the canvas and in Inspector. |
 | **Servo motor** | `SIG`, `VCC`, `GND` | `SIG` → D9 (or another GPIO), `VCC` → 5V, `GND` → GND | Measures the command pulse (544–2400 µs) and turns the horn toward the resulting angle at up to 360°/s. Slows down below 5 V and shows **no power** below 3.5 V, or when `VCC` or `GND` is missing. |
@@ -145,6 +145,7 @@ On an ESP32 board use any two pins for `Wire` and `SPI`, as on a real one.
 - A supply wired straight to ground takes the board down until that wire is gone.
 - An input pin that nothing drives reads HIGH and LOW at random, as on a real board. A pull-up or pull-down resistor, or `INPUT_PULLUP`, holds it.
 - The **AC supply** gives 0 to 250 V RMS at 1 to 400 Hz. The + and − on its wires change sides with it.
+- A board also runs from a supply that you build, such as a bridge of diodes with a capacitor, a resistor and a Zener diode. It loads that supply as a real one does.
 - Scroll over a knob of the DC supply to change it by 0.1.
 - A board with power lights its red LED. **TX** and **RX** flicker while it sends and receives serial data: red on the Uno, green and blue on the ESP32-S3, one blue LED for both on the DevKit boards. The ESP32-C3 uses its RGB LED for that until your sketch lights it.
 

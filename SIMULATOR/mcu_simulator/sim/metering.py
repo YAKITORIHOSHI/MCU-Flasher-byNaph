@@ -58,7 +58,9 @@ class Wave:
     def shown(self) -> tuple[float, bool]:
         """What a meter displays: the average, or the effective value once the current keeps turning around."""
         mean, effective = self.mean(), sqrt(self.mean(self))
-        alternating = min(self.values) < 0 < max(self.values) and abs(mean) < .5 * effective
+        low, high = -min(self.values), max(self.values)
+        # The next to nothing that leaks through a diode backward does not make its pulses alternating current.
+        alternating = min(low, high) > 1e-3 * max(low, high) and abs(mean) < .5 * effective
         return (effective, True) if alternating else (mean, False)
 
 

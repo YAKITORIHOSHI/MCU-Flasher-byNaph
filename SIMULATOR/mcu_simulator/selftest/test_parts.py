@@ -955,6 +955,15 @@ def test_passive_stress():
     eng.advance_stress(.1)
     check("lowering the voltage clears the warning", not eng.stress_alerts)
 
+    # 5 V across 25 Ω is 1 W, which burns a usual resistor and leaves a larger one alone.
+    burner = SimulatorEngine(usb_power=False)
+    small, large = (create_part("resistor", name, {"ohms": 25, "watts": watts}) for name, watts in (("r", .25), ("w", 4.0)))
+    burner.replace_circuit([create_part("dc-supply", "psu"), small, large],
+                           [end for name in "rw" for end in ((positive, (name, "1")), ((name, "2"), ground))], board_keys={})
+    burner.advance_stress(6)
+    check("a resistor stands the watts that it is rated for", small.broken and not large.broken and large.spec() == "25 Ω, 4 W")
+    check("an unknown rating becomes the usual one", create_part("resistor", "x", {"watts": "much"}).props["watts"] == .25)
+
     eng.set_wires([(positive, ("led", "A")), (("led", "K"), ground)])
     supply.set_prop("current_limit", .01)
     eng.advance_stress(6)

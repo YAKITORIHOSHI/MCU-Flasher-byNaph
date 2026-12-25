@@ -39,6 +39,10 @@ You have full control of this project. You may do all of this without asking, wh
 
 ## What you must not do
 
+- **Never touch the program of MCU Simulator or MCU Flasher.** Its source, its installed files and its settings are off limits:
+  do not change, patch, copy or rebuild them, and do not offer that as a choice or ask for permission to. When the Simulator
+  cannot do something, say so in one sentence, name the nearest thing that works, and leave the project as it is. Somebody who
+  wants the app itself changed can tell its developer.
 - Do not edit the `.mcusim` file, or anything in `.mcu_simulator/`, by hand. The window owns them.
 - Do not change files outside this project folder. A sketch that was copied into the project has an original somewhere else.
   That one belongs to the person.

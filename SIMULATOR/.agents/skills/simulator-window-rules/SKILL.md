@@ -33,6 +33,7 @@ This is a part of `simulator-user-rules`. The same goes here: only the owner can
 - **Asked:** 2026-12-25, with a picture of a row of round tabs, "Make the tabs for the Simulator and Schematic like this and add the Components with a decent table design. On the same row of this, at the very end of the tab containes [...] please do add a "Print" button - this let you present a window that shows a checkboxes where user can choose what is included on the PDF file", with "header and footer with page number, save as pdf always - generate a new folder on '_MCUFlasherByNaph_src' named 'Exports' and save it there."
 - **Where:** `gui/parts_table.py::PartsTable`, `gui/printout.py::PrintDialog`, `gui/printout.py::save_pdf` and `gui/printout.py::exports_folder`.
 - **Guard:** `selftest/test_wiring.py::check_views`.
+- **Asked:** 2026-12-25, about a PDF, "the component table were cutted and not full." `gui/printout.py` now lays out each page for its own direction, and the guard reads the page sizes.
 - **Ours:** the table counts equal parts in one row. A PDF never replaces an older one, and the schematic in it is drawn as lines, so it stays sharp.
 
 ### The workspace on the right slides away
@@ -67,6 +68,13 @@ This is a part of `simulator-user-rules`. The same goes here: only the owner can
 - **Where:** `gui/assistant.py::AssistantPage` shows MCU Flasher's own assistant panel, `gui/assistant_commands.py::Commands` does what it asks for, and `assistant/AGENTS.md` with the skills beside it says what it may do. See `simulator-assistant`.
 - **Guard:** `selftest/test_assistant.py::check_session` and `selftest/test_assistant.py::check_instructions`.
 - **Ours:** it asks through a program named `sim`. It cannot open, rename or delete a project.
+
+### Assistants never touch the Simulator's own files
+
+- **Asked:** 2026-12-25, with a picture of an assistant that asked for permission to change the app: "Some AI are intending to touch the Simulator source folder and we don't want that".
+- **Where:** `assistant/AGENTS.md`, `assistant/skills/mcu-simulator/SKILL.md` and the last line of `sim help`.
+- **Guard:** `selftest/test_assistant.py::check_instructions`.
+- **Ours:** this is a rule that assistants read, and not a lock, because an assistant may run any command on the computer. An assistant that meets something the app cannot do says so and names what works.
 
 ### The AI tab works on a Ghost Sketch
 

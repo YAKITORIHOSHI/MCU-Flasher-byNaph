@@ -227,7 +227,7 @@ def main() -> int:
     resistor = window.scene.part_items[window._add_part("resistor")]
     window._open_page(window._inspector_page)
     edit = next(button for button in window._inspector_page.findChildren(QPushButton)
-                if button.text() == "Set resistance…")
+                if button.text() == "Set resistance and power…")
 
     def change_resistance(action):
         dialog = app.activeModalWidget()

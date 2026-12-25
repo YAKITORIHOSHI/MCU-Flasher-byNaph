@@ -22,8 +22,8 @@ from .metering import Currents
 from .parts import Part
 from .parts.basic import BreadboardPart
 from .parts.integrated import SUPPLIES, DCSupply
-from .pinhub import PinHub, I2CBus, MCU, board_pin, native_pin
-from .power import SERVO_KINDS, BoardPower, resolve_power, supply_loads
+from .pinhub import IDLE_SIEMENS, PinHub, I2CBus, MCU, board_pin, native_pin
+from .power import BOARD_AMPS, SERVO_KINDS, BoardPower, input_limits, resolve_power, supply_loads
 from .stress import stress_readings
 from .uart import LineReader, LineSender
 from .usb_rail import (ESP_RESTART_SECONDS, RESTART_SECONDS, STEP, USB_VOLTS, led_drive, logic_volts,
@@ -151,6 +151,7 @@ class SimulatorEngine:
         self.esp_boards = {uid: ESP_BOARDS[key] for uid, key in keys.items() if key in ESP_BOARDS}
         self.esp_board = next(iter(self.esp_boards.values()), None)
         self.hub.logic_volts = dict.fromkeys(self.esp_boards, 3.3)
+        self.hub.board_inputs = {uid: tuple(input_limits(key)) for uid, key in keys.items()}
         modes, retained = {}, set()
         for uid, key in keys.items():
             pins = BOARD_PINS if key == "uno" else self.esp_boards[uid].gpio_pins
@@ -202,7 +203,8 @@ class SimulatorEngine:
             loads = supply_loads(live_boards, usb, self.hub, supplies, parts)
             for uid, supply in supplies.items():
                 supply.set_load_conductance(loads.get(uid, 0.0))
-        power, self.power_rails = resolve_power(live_boards, usb, self.hub, supplies)
+        power, self.power_rails = resolve_power(live_boards, usb, self.hub, supplies,
+                                                running={uid for uid, state in self.board_power.items() if state.ready})
         power.update({uid: BoardPower(issue="Board damaged. Correct the circuit and reset the simulation.")
                       for uid in self.damaged_boards})
         power.update({uid: replace(power[uid], brownout=True, issue=(
@@ -317,6 +319,37 @@ class SimulatorEngine:
         steps = min(25, int(elapsed / STEP))
         for _ in range(steps):
             self._power_step(elapsed / steps)
+        if self.hub.draws:
+            self._feed(elapsed)
+
+    def _feed(self, seconds):
+        """Boards and modules whose supply comes through other parts, such as a rectifier, a regulator or a diode."""
+        hub = self.hub
+        noticed = hub.feed(seconds)
+        drew = [hub.set_draw(ends, self._takes(ends)) for ends in tuple(hub.draws)]
+        if any(drew):
+            self._refresh_supply_loads()
+        elif noticed:
+            self.refresh_power(regroup=False)
+
+    def _takes(self, ends) -> float:
+        """What a board or module takes in now, in siemens. A regulator hands on the current that it takes in."""
+        (uid, positive), volts = ends[0], self.hub.fed.get(ends, 0.0)
+        if (part := self.parts.get(uid)) is not None:
+            volts = max(volts, part.SUPPLY_MIN, 1.0)
+            return max(IDLE_SIEMENS, part.load_amps(volts) / volts)
+        uid, pin = self.board_of(positive), native_pin(positive)
+        if uid in self.damaged_boards:
+            return IDLE_SIEMENS
+        amps, state = BOARD_AMPS[self.board_keys[uid]], self.board_power.get(uid)
+        if state is not None and state.ready and state.source == pin:
+            hub, nets = self.hub, self.hub.term_net
+            gives = {nets[MCU, key] for key, pins in hub.mcu.items() if self.board_of(key) == uid
+                     and native_pin(key) != UNO_GROUND and pins["mode"] == "out"}
+            amps += sum(hub.amps_out(hub.nets[nid]) for nid in gives)
+            amps += sum(part.load_amps(hub.supply_voltage(part.id, implicit=False)) for part in self.parts.values()
+                        if not part.broken and nets.get((part.id, "VCC")) in gives)
+        return amps / max(volts, input_limits(self.board_keys[uid])[pin][0])
 
     def _power_step(self, seconds):
         restarted = False

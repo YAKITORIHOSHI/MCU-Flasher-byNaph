@@ -23,6 +23,11 @@ class PropDef:
         self.step = step
 
 
+def choice_text(choice) -> str:
+    """How one choice of a property is written: 4 for 4.0."""
+    return f"{choice:g}" if isinstance(choice, float) else str(choice)
+
+
 class Part:
     KIND = "part"
     LABEL = "Part"

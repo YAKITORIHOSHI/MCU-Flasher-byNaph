@@ -29,7 +29,7 @@ from main.qt.sketch_tools.wiring_theme import drawing_theme
 from sim.avr.machine import BOARD_PINS
 from sim.bluetooth import uuid_name
 from sim.parts import create_part
-from sim.parts.base import TEXT_LIMIT
+from sim.parts.base import TEXT_LIMIT, choice_text
 from sim.parts.basic import BreadboardPart
 from sim.parts.integrated import SUPPLIES
 from sim.pinhub import JUNCTION, MCU, board_pin
@@ -188,7 +188,8 @@ class Commands:
             return "sim " + inspect.getdoc(getattr(self, "do_" + command.lower()))
         methods = dict.fromkeys(method for name, method in type(self).__dict__.items() if name.startswith("do_"))
         rows = [inspect.getdoc(method).splitlines()[:2] for method in methods]
-        return "\n".join(f"sim {use:<46} {what.strip()}" for use, what in rows)
+        return "\n".join([*(f"sim {use:<46} {what.strip()}" for use, what in rows),
+                          "These commands are all that the Simulator offers. Its own program files are off limits."])
 
     def do_status(self):
         """status
@@ -250,7 +251,7 @@ class Commands:
             lines += [f"pin {pad.name}" + (f" ({pad.label})" if pad.label and pad.label != pad.name else "")
                       + f" at {pad.pos.x():g},{pad.pos.y():g}" for pad in item.pads()]
         for name, prop in props.items():
-            choice = (f"one of {', '.join(map(str, prop.choices))}" if prop.ptype == "choice" else "true or false"
+            choice = (f"one of {', '.join(map(choice_text, prop.choices))}" if prop.ptype == "choice" else "true or false"
                       if prop.ptype == "bool" else "text" if prop.ptype == "str" else
                       f"{prop.minimum if prop.minimum is not None else 'any'} to "
                       f"{prop.maximum if prop.maximum is not None else 'any'}")
@@ -575,9 +576,9 @@ class Commands:
             if (prop := props.get(name)) is None:
                 raise Refused(f"{part.LABEL} has no property '{name}'. It has {', '.join(props) or 'none'}.")
             if prop.ptype == "choice":
-                value = next((choice for choice in prop.choices if str(choice).casefold() == text.casefold()), None)
+                value = next((choice for choice in prop.choices if choice_text(choice).casefold() == text.casefold()), None)
                 if value is None:
-                    raise Refused(f"{name} is one of {', '.join(map(str, prop.choices))}.")
+                    raise Refused(f"{name} is one of {', '.join(map(choice_text, prop.choices))}.")
             elif prop.ptype == "bool":
                 if text.casefold() not in ("true", "false", "on", "off", "1", "0"):
                     raise Refused(f"{name} is true or false.")

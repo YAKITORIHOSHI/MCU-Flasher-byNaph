@@ -21,7 +21,7 @@ from PySide6.QtGui import (QBitmap, QBrush, QColor, QFont, QFontMetricsF, QLinea
 from PySide6.QtWidgets import QGraphicsItem, QGraphicsObject
 from PySide6.QtSvg import QSvgRenderer
 
-from gui import theme
+from gui import component_art, theme
 from gui.damage_art import StressMarks
 from gui.wireless import value_text
 from gui.wire_routes import GRID, PITCH, project_on_segment, snap
@@ -31,7 +31,7 @@ from sim.esp32 import ESP_BOARDS
 from sim.pinhub import MCU
 from sim.parts import create_part
 from sim.parts.basic import BreadboardPart
-from sim.parts.diodes import DiodePart
+from sim.parts.diodes import DIODES
 from sim.parts.integrated import ACSupply, DCSupply, LogicIC
 from sim.parts.meter import MultimeterPart
 from sim.parts.wireless import WIRELESS, WifiRouterPart
@@ -85,7 +85,12 @@ def _paint_art(painter, key: str, box: QRectF, tint: str = "", light: str = "") 
     _draw_svg(painter, _wokwi_svg(key, tint, light), box)
 
 
-@lru_cache(maxsize=32)
+@lru_cache(maxsize=128)
+def _drawn(svg: str) -> QSvgRenderer:
+    return QSvgRenderer(svg.encode("utf-8"))
+
+
+@lru_cache(maxsize=96)
 def _svg_pixmap(renderer: QSvgRenderer, width: int, height: int) -> QPixmap:
     image = QPixmap(width, height)
     image.fill(Qt.GlobalColor.transparent)
@@ -249,7 +254,7 @@ class PartItem(StressMarks, QGraphicsObject):
     """Base class: owns the engine part, draws body + pads, handles wiring."""
 
     PLUGS = True  # its pins fit the holes of a breadboard
-    LOOKS = ("cols", "rows", "horn")  # the properties that change its outline
+    LOOKS = ("cols", "rows", "horn", "watts")  # the properties that change its outline
 
     def __init__(self, part, parent=None):
         super().__init__(parent)
@@ -559,7 +564,22 @@ class PotItem(PartItem):
         painter.restore()
 
 
-class ResistorItem(PartItem):
+class PrintedItem(PartItem):
+    """A part whose drawing follows from its values, in `gui/component_art.py`."""
+
+    def art(self) -> str:
+        raise NotImplementedError
+
+    def refresh(self) -> None:
+        if (art := self.art()) != self._last_state:
+            self._last_state = art
+            self.update()
+
+    def draw_body(self, painter, rect):
+        _draw_svg(painter, _drawn(self.art()), rect)
+
+
+class ResistorItem(PrintedItem):
     DIGIT_COLORS = ("#1c1c21", "#804321", "#d73638", "#ef8223", "#f5d23d",
                     "#279250", "#2967c1", "#8c4ca7", "#78818e", "#f0f2f5")
     GOLD = "#c59b31"
@@ -580,16 +600,13 @@ class ResistorItem(PartItem):
     def caption(self) -> str:
         return self.part.resistance_label()
 
-    def draw_body(self, painter, rect):
-        box = _art_box("resistor", rect)
-        _paint_art(painter, "resistor", box)
-        region = _art_region("resistor", box, "bands")
-        bands = self.band_colors(self.part.resistance)
-        spacing = region.width() / len(bands)
-        painter.setPen(Qt.PenStyle.NoPen)
-        for index, color in enumerate(bands):
-            painter.setBrush(QColor(color))
-            painter.drawRect(QRectF(region.x() + index * spacing, region.y(), spacing * 0.56, region.height()))
+    def _layout_pads(self) -> None:
+        self._pads = [Pad(name, QPointF(x, 10), info["label"])
+                      for x, (name, info) in zip((0, 60), self.part.terminals().items())]
+
+    def art(self) -> str:
+        part = self.part
+        return component_art.resistor(part.props["watts"], self.band_colors(part.resistance), part.resistance_label())
 
 
 @cache
@@ -701,12 +718,7 @@ class BreadboardItem(PartItem):
             _paint_art(painter, "socket", QRectF(pad.pos.x() - 5, pad.pos.y() - 5, 10, 10))
 
 
-class DiodeItem(PartItem):
-    # The case's length and thickness, its colour and its band's.
-    CASES = {"diode": (27, 14, "#26282b", "#c9ced3"), "diode-signal": (20, 10, "#c8602a", "#17181a"),
-             "diode-schottky": (27, 14, "#26282b", "#c9ced3"), "diode-zener": (22, 12, "#b9472f", "#17181a"),
-             "diode-tvs": (32, 18, "#26282b", None)}
-
+class DiodeItem(PrintedItem):
     def _layout_pads(self) -> None:
         self._pads = [Pad(name, QPointF(x, 10), info["label"])
                       for x, (name, info) in zip((0, 60), self.part.terminals().items())]
@@ -715,30 +727,15 @@ class DiodeItem(PartItem):
         volts = self.part.props.get("voltage")
         return self.part.LABEL if volts is None else f"{volts:g} V {self.part.LABEL.removesuffix(' diode')}"
 
-    def draw_body(self, painter, rect):
-        length, thickness, color, band = self.CASES[self.part.KIND]
-        painter.setPen(QPen(QColor("#9aa0a6"), 2.4))
-        painter.drawLine(QPointF(0, 10), QPointF(60, 10))
-        case = QRectF(0, 0, length, thickness)
-        case.moveCenter(QPointF(30, 10))
-        shine = QLinearGradient(case.topLeft(), case.bottomLeft())
-        shine.setColorAt(0, QColor(color).lighter(150))
-        shine.setColorAt(.45, QColor(color))
-        shine.setColorAt(1, QColor(color).darker(150))
-        painter.setPen(QPen(QColor(color).darker(190), .8))
-        painter.setBrush(shine)
-        painter.drawRoundedRect(case, 3, 3)
-        if band:
-            painter.setPen(Qt.PenStyle.NoPen)
-            painter.setBrush(QColor(band))
-            painter.drawRect(QRectF(case.right() - length * .26, case.top() + .5, length * .13, thickness - 1))
+    def art(self) -> str:
+        return component_art.diode(self.part.KIND, self.part.props.get("voltage"))
 
 
-class CapacitorItem(PartItem):
-    # The drawing, and where its leads end.
-    CASES = {"capacitor-ceramic": ("ceramic", (10, 25)), "capacitor-film": ("film", (10, 40)),
-             "capacitor-electrolytic": ("electrolytic", (10, 25)), "capacitor-tantalum": ("tantalum", (10, 25)),
-             "capacitor-super": ("super", (10, 40))}
+class CapacitorItem(PrintedItem):
+    # The drawing, where its leads end, and how many characters of its value fit in full size.
+    CASES = {"capacitor-ceramic": ("ceramic", (10, 25), 3), "capacitor-film": ("film", (10, 40), 6),
+             "capacitor-electrolytic": ("electrolytic", (10, 25), 7), "capacitor-tantalum": ("tantalum", (10, 25), 3),
+             "capacitor-super": ("super", (10, 40), 6)}
 
     def _layout_pads(self) -> None:
         self._pads = [Pad(name, QPointF(x, self.part.SIZE[1]), info["label"])
@@ -747,8 +744,13 @@ class CapacitorItem(PartItem):
     def caption(self) -> str:
         return f"{self.part.spec().partition(',')[0]} {self.part.LABEL.lower()}"
 
-    def draw_body(self, painter, rect):
-        _draw_svg(painter, _component_svg(f"CAPACITORS/{self.CASES[self.part.KIND][0]}.svg"), rect)
+    def art(self) -> str:
+        part = self.part
+        name, _, room = self.CASES[part.KIND]
+        value, volts = part.spec().replace(" ", "").split(",")
+        value = (component_art.capacitor_code(part.farads) if name == "ceramic" else
+                 value.removesuffix("µF") if name == "tantalum" else value)
+        return component_art.capacitor(name, value, volts, room)
 
 
 class BuzzerItem(PartItem):
@@ -1006,7 +1008,7 @@ PART_ITEM_CLASSES = {
     "button": ButtonItem,
     "pot": PotItem,
     "resistor": ResistorItem,
-    **dict.fromkeys(DiodeItem.CASES, DiodeItem),
+    **{diode.KIND: DiodeItem for diode in DIODES},
     **dict.fromkeys(CapacitorItem.CASES, CapacitorItem),
     "buzzer": BuzzerItem,
     "ldr": PartItem,

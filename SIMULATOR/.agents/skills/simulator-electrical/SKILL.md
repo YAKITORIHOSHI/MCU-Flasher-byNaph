@@ -24,7 +24,14 @@ The hub keeps what it solved, because a sketch repeats the same states all the t
 - Everything without a capacitor settles at once and is solved once per change. Joined nets that hold one belong to a `sim/transient.py::Charging`, which solves them again and again in small steps. During a step a capacitor is a source of its present voltage, so diodes, resistors and supplies need nothing new, and a rectifier, a doubler or a charge pump comes out right.
 - Steps are short right after something switched and grow from there. It rests when nothing charges any more, and a PWM cycle that repeats itself is not solved again. Keep both, or a circuit with one capacitor costs a whole processor.
 - PWM above `sim/transient.py::SHORTEST_PERIOD` charges as if it were that slow.
-- A module that gets its power from a capacitor or through a diode stays off, because only a rail counts as a supply.
+- Supplies with grounds of their own can meet in one circuit, as an AC supply does when a bridge's minus is a board's GND. `sim/pinhub.py::PinHub._settle_across` solves all paths between them together, so what leaves a supply also comes back to it.
+
+## Power that comes through other parts
+
+- A board or module also runs from a net behind a diode, a rectifier, a regulator or a resistor. `sim/pinhub.py::PinHub.feed` tells the lowest voltage that such a net kept through its ripple, and `sim/engine.py::SimulatorEngine._feed` decides from it what runs.
+- What runs is a load on that net, as large as `sim/engine.py::SimulatorEngine._takes` says, so the voltage sags as on a bench. What is off or burned takes next to nothing.
+- Something that already runs keeps going down to `sim/power.py::KEEPS_RUNNING` of its lowest voltage, or a board would switch on and off with its own load.
+- Before Play there is no voltage yet, and `sim/pinhub.py::PinHub.behind_supply` only tells that a supply is there.
 
 ## Volts, amperes and watts
 
@@ -97,4 +104,4 @@ LED brightness is an average over a short window, so PWM looks steady and slow b
 
 ## Checks
 
-`selftest/test_parts.py` covers all of this without a window. `selftest/test_components.py::test_inputs`, `selftest/test_components.py::test_shorts`, `selftest/test_components.py::test_rgb_mix` `selftest/test_components.py::test_ac`, `selftest/test_components.py::test_capacitors` and `selftest/test_components.py::test_multimeter` hold the circuit rules above. For the rest start with `selftest/test_parts.py::test_board_power`, `selftest/test_parts.py::test_dc_supply_meter`, `selftest/test_parts.py::test_board_load_meter`, `selftest/test_parts.py::test_usb_undervolt`, `selftest/test_parts.py::test_passive_stress`, `selftest/test_parts.py::test_supply_stress` and `selftest/test_parts.py::test_damage_isolation`. Then run `selftest/test_gui.py` and `selftest/test_wiring.py::check_undervolt` for what the person sees.
+`selftest/test_parts.py` covers all of this without a window. `selftest/test_components.py::test_inputs`, `selftest/test_components.py::test_shorts`, `selftest/test_components.py::test_rgb_mix` `selftest/test_components.py::test_ac`, `selftest/test_components.py::test_capacitors`, `selftest/test_components.py::test_supply_behind_parts` and `selftest/test_components.py::test_multimeter` hold the circuit rules above. For the rest start with `selftest/test_parts.py::test_board_power`, `selftest/test_parts.py::test_dc_supply_meter`, `selftest/test_parts.py::test_board_load_meter`, `selftest/test_parts.py::test_usb_undervolt`, `selftest/test_parts.py::test_passive_stress`, `selftest/test_parts.py::test_supply_stress` and `selftest/test_parts.py::test_damage_isolation`. Then run `selftest/test_gui.py` and `selftest/test_wiring.py::check_undervolt` for what the person sees.

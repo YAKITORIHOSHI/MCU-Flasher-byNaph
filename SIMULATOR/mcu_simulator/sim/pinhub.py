@@ -34,6 +34,9 @@ LOW_LOGIC_VOLTS = 3.6  # up to here a supply counts as 3.3 V
 AIR_SIEMENS = 1e-8  # how a loose wire picks up charge around it: 100 MΩ, so any usual resistor outweighs it
 AIR_VOLTS = 5.0
 TIE_SIEMENS = 1e-10  # keeps a supply without a common ground solvable
+FEED_SECONDS = .05  # what a module sees of a supply that ripples: longer than one wave of 50 Hz
+FEED_STEP = .03  # volts, so that ripple does not count as a change
+IDLE_SIEMENS = 1e-6  # what a supply pin takes in before the engine has worked out its load
 HELD_VOLTS = .5  # a net that moves less than this with the air around it is held
 DRIFT_CYCLES = 48_000  # a loose wire heads for another voltage every 3 ms
 AC_PHASES = 40  # steps in one cycle of an AC supply
@@ -104,8 +107,8 @@ class Branch:
         self.a, self.b, self.part, self.index = a, b, part, index
         first, second, ohms, self.drop = conductor
         self.pins = first, second
-        self.store = part if part.STORES else None  # a capacitor lets nothing through once it is charged
-        self.siemens = 0.0 if part.STORES else 1 / ohms
+        self.store = part if part and part.STORES else None  # a capacitor lets nothing through once it is charged
+        self.siemens = 0.0 if self.store else 1 / ohms
         self.flows = ()  # for each step of an AC cycle, or just one: [(share of the time, volts, amps), ...]
         self.seen = deque(maxlen=64)  # the latest of them: (start, length or None until the next, flow, what drove it)
 
@@ -193,6 +196,11 @@ class PinHub:
         self._charging = {}  # branch of a capacitor: the group of nets that it is in now
         self._charging_nets = {}
         self._groups = {}  # groups met before, by their branches and nets
+        self._across = frozenset()  # the nets around the paths between supplies without a common ground
+        self.board_inputs = {}  # board: the pins that it can run from
+        self.draws = {}  # (supply terminal, ground terminal): the path that stands for what a module or board takes in
+        self.fed = {}  # the same: the steady voltage there, while it comes through other parts
+        self._steady = {}  # the same before rounding
         self._output_nets = set()
         self._settling_outputs = False
         modes = dict.fromkeys(board_pins, "in")
@@ -283,6 +291,23 @@ class PinHub:
                     self.part_branches[pid].append(branch)
                     self._branches[a.nid].append(branch)
                     self._branches[b.nid].append(branch)
+        # A board or module also runs from a net behind diodes, resistors and capacitors, and loads it.
+        boards = {key[0] if isinstance(key, tuple) else MCU for key in self.mcu}
+        inputs = [((MCU, board_pin(uid, pin)), (MCU, board_pin(uid, "GND"))) for uid in boards for pin in self.board_inputs.get(uid, ())]
+        inputs += [((pid, "VCC"), (pid, "GND")) for pid, pins in self._part_terminals.items()
+                   if "VCC" in pins and not self._parts[pid].broken]
+        before, self.draws = self.draws, {}
+        fed_nets = set(self._branches)
+        for ends in inputs:
+            if not self.wired.issuperset(ends) or self.term_net[ends[0]] not in fed_nets:
+                continue
+            a, b = (self.nets[self.term_net[end]] for end in ends)
+            if a is not b:
+                branch = self.draws[ends] = Branch(a, b, (ends[0][1], ends[1][1], 1.0, 0.0), None, 0)
+                branch.siemens = before[ends].siemens if ends in before else IDLE_SIEMENS
+                self._branches[a.nid].append(branch)
+                self._branches[b.nid].append(branch)
+        self.fed = {ends: volts for ends, volts in self.fed.items() if ends in self.draws}
 
     def _find_references(self) -> None:
         """Name the ground of every board and part. Without a common ground no current returns between two of them."""
@@ -547,7 +572,7 @@ class PinHub:
 
     def _settle(self, net: Net, done: set) -> None:
         """Work out the undriven nets around a net, and the parts that lie between two driven ones."""
-        starts = []
+        starts, across = [], net in self._across
         if net.source is None:
             starts.append(net)
         else:
@@ -555,22 +580,69 @@ class PinHub:
                 other = branch.b if branch.a is net else branch.a
                 if other.source is None:
                     starts.append(other)
+                elif branch.part is None:
+                    branch.flows = ()  # a supply feeds this module or board directly, which `sim/power.py` counts
                 elif branch not in done:
-                    done.add(branch)
-                    self._work_out([], [branch])
+                    if self._between_grounds((branch,)):
+                        across = True
+                    else:
+                        done.add(branch)
+                        self._work_out([], [branch])
         for start in starts:
             if start in done:
                 continue
-            nets, branches = [start], {}
-            done.add(start)
-            for reached in nets:
-                for branch in self._branches.get(reached.nid, ()):
+            nets, branches = self._joined(start, done)
+            if self._between_grounds(branches):
+                across = True
+            else:
+                self._work_out(nets, branches)
+        if across and "across" not in done:
+            done.add("across")
+            self._settle_across(done)
+
+    def _joined(self, start, done) -> tuple[list, list]:
+        """The undriven nets that lead to each other from here, and every path on them."""
+        nets, branches = [start], {}
+        done.add(start)
+        for reached in nets:
+            for branch in self._branches.get(reached.nid, ()):
+                branches[branch] = None
+                other = branch.b if branch.a is reached else branch.a
+                if other.source is None and other not in done:
+                    done.add(other)
+                    nets.append(other)
+        return nets, list(branches)
+
+    @staticmethod
+    def _between_grounds(branches) -> bool:
+        """Whether these paths lead from one supply to another that shares no ground with it."""
+        return len({net.ref for branch in branches for net in (branch.a, branch.b) if net.source is not None} - {None}) > 1
+
+    def _settle_across(self, done) -> None:
+        """Solve every path between supplies without a common ground at once.
+
+        What flows out through one of them returns through another, as in a rectifier behind an AC supply whose minus is a
+        board's ground. So only all of them together tell the voltage between the two grounds.
+        """
+        nets, branches, seen = [], {}, set()
+        for branch in chain.from_iterable(self.part_branches.values()):
+            if branch.a.source is not None and branch.b.source is not None:
+                if self._between_grounds((branch,)):
                     branches[branch] = None
-                    other = branch.b if branch.a is reached else branch.a
-                    if other.source is None and other not in done:
-                        done.add(other)
-                        nets.append(other)
+                continue
+            start = branch.a if branch.a.source is None else branch.b
+            if start not in seen:
+                more, paths = self._joined(start, seen)
+                if self._between_grounds(paths):
+                    nets += more
+                    branches.update(dict.fromkeys(paths))
+        before, self._across = self._across, frozenset(net for branch in branches for net in (branch.a, branch.b))
+        done.update(nets)
+        if branches:
             self._work_out(nets, list(branches))
+        for net in before - self._across:
+            if self.nets.get(net.nid) is net:
+                self._settle(net, done)
 
     def _work_out(self, nets, branches) -> None:
         """Give one group of joined nets its voltages and its parts their currents."""
@@ -819,12 +891,62 @@ class PinHub:
         # Legacy signal-only projects use the virtual Uno supply.
         if vcc is None or ground is None or len(vcc.members) == len(ground.members) == 1:
             return RAIL_VOLTS["5V"] if implicit else 0.0
-        if (ground.level == 0 and ground.pwm is None and vcc.ref == ground.ref
+        if (ground.level == 0 and ground.pwm is None and (vcc.source is None or vcc.ref == ground.ref)
                 and any(native_pin(key) == "GND" if kind == MCU else
                         self._part_terminals.get(kind, {}).get(key, {}).get("ground", False)
                         for kind, key in ground.members)):
-            return vcc.rail_voltage or 0.0
+            return self.fed.get(((part_id, pin), (part_id, "GND")), 0.0) if vcc.source is None else vcc.rail_voltage or 0.0
         return 0.0
+
+    def feed(self, seconds) -> bool:
+        """Follow the voltage at every supply pin behind other parts. True when a board or module may notice the change."""
+        changed = []
+        for ends, branch in self.draws.items():
+            seen = [volts for flow in branch.flows for _, volts, _ in flow] if branch.a.source is None and self.live else []
+            volts = branch.mean(lambda volts, amps: volts) if seen else 0.0
+            # shortcut: a supply that drops out in every wave counts with its lowest voltage, so its peaks damage nothing.
+            volts = volts if not seen or min(seen) > .8 * volts else max(0.0, min(seen))
+            before = self._steady.get(ends, 0.0)
+            steady = self._steady[ends] = before + (volts - before) * min(1.0, seconds / FEED_SECONDS)
+            if abs(steady - self.fed.get(ends, 0.0)) >= FEED_STEP:
+                self.fed[ends] = round(steady, 2)
+                changed.append(ends[0])
+        for end in changed:
+            if end[0] != MCU:
+                self._tell(end, self.nets[self.term_net[end]], self._now())
+        return bool(changed)
+
+    def set_draw(self, ends, siemens) -> bool:
+        """Let a module or board take in what it needs now. True when that is another current than before."""
+        branch = self.draws[ends]
+        if abs(siemens - branch.siemens) <= .02 * branch.siemens:
+            return False
+        branch.siemens = siemens
+        if branch.a.source is None:
+            self._solved.clear()
+            self._states.clear()
+            self._settle(branch.a, set())
+        return True
+
+    def behind_supply(self, pin, ground) -> bool:
+        """Whether a board's supply pin leads to a bench supply through other parts."""
+        if (MCU, pin) not in self.term_net or (MCU, ground) not in self.term_net:
+            return False  # a pin without a wire
+        start, end = (self.nets[self.term_net[MCU, key]] for key in (pin, ground))
+        found, seen = [start], {start, end}
+        for net in found:
+            if any(self._part_terminals.get(kind, {}).get(key, {}).get("rail") for kind, key in net.members):
+                return True
+            for branch in self._branches.get(net.nid, ()):
+                other = branch.b if branch.a is net else branch.a
+                if branch.part is not None and other not in seen:
+                    seen.add(other)
+                    found.append(other)
+        return False
+
+    def loads_behind(self) -> tuple:
+        """What boards and modules draw through other parts, as (net, ground net, siemens)."""
+        return tuple((branch.a.nid, branch.b.nid, branch.siemens) for branch in self.draws.values() if branch.a.source is None)
 
     def is_shorted(self, pin_num: int) -> bool:
         nid = self.term_net.get((MCU, pin_num))

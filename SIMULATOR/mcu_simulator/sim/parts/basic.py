@@ -299,13 +299,16 @@ class ResistorPart(Part):
     KIND = "resistor"
     LABEL = "Resistor"
     ohms = PropDef("float", 220.0, "Resistance (Ω)", minimum=0.10, maximum=100_000_000.0)
+    watts = PropDef("choice", .25, "Power rating (W)",
+                    choices=[.125, .25, .5, 1.0, 2.0, 3.0, 4.0, 5.0, 7.0, 10.0, 15.0, 20.0, 25.0, 50.0])
     SIZE = (60, 20)
-    RATED_WATTS = .25
     _LEGACY_OHMS = {"1k": 1000, "2k2": 2200, "4k7": 4700, "10k": 10000}
 
     def __init__(self, pid: str, props=None):
         super().__init__(pid, props)
         self.props["ohms"] = self._parse_ohms(self.props["ohms"]) or self.ohms.default
+        if self.props["watts"] not in self.watts.choices:
+            self.props["watts"] = self.watts.default
 
     @classmethod
     def _parse_ohms(cls, value) -> float | None:
@@ -352,10 +355,10 @@ class ResistorPart(Part):
         return (("1", "2", self.resistance, 0.0),)
 
     def spec(self):
-        return self.resistance_label()
+        return f"{self.resistance_label()}, {self.props['watts']:g} W"
 
     def state(self):
-        return {"ohms": self.resistance}
+        return {"ohms": self.resistance, "watts": self.props["watts"]}
 
 
 class BreadboardPart(Part):

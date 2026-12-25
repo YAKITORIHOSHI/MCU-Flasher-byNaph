@@ -179,6 +179,27 @@ This is a part of `simulator-user-rules`. The map, the boards on it and the sche
 - **Guard:** `selftest/test_components.py::test_capacitors`.
 - **Ours:** ceramic, film, electrolytic, tantalum and supercapacitor, with a rating that breaks them and a polarity where the real one has it. There are no coils.
 
+### Boards run from a power supply that somebody builds
+
+- **Asked:** 2026-12-25, about an ESP32-S3 that stayed off behind a rectifier, a capacitor and a Zener diode, while an assistant wanted to change this app for it: "please have it also fixed." The same day: "there was no positive on full-wave rectifier".
+- **Where:** `sim/pinhub.py::PinHub.feed`, `sim/engine.py::SimulatorEngine._feed` and `sim/power.py::resolve_power`.
+- **Guard:** `selftest/test_components.py::test_supply_behind_parts` and `selftest/test_wiring.py::check_alternating_charges`.
+- **Ours:** the board loads the supply, so a resistor that is too large leaves it off, and the board says which voltage it gets.
+
+### Resistors have a power rating
+
+- **Asked:** 2026-12-25, "for resistors - they should have specs for watts right? Like 0.5 or even 4watts resistor, please do add that."
+- **Where:** `sim/parts/basic.py::ResistorPart` and `sim/stress.py`.
+- **Guard:** `selftest/test_parts.py::test_passive_stress`.
+- **Ours:** 0.125 to 50 W in the sizes that shops sell, with 0.25 W as the usual one.
+
+### Resistors, diodes and capacitors look like the real ones
+
+- **Asked:** 2026-12-25, "Please improve the design of Resistors, Diodes, Capacitors."
+- **Where:** `gui/component_art.py` and `gui/canvas_items.py::PrintedItem`.
+- **Guard:** `selftest/test_wiring.py::check_printed_parts`.
+- **Ours:** size, material and print follow the value, such as 104 on a ceramic capacitor of 100 nF and 1N4007 on a diode.
+
 ### The Inspector shows volts, amperes and watts for every part
 
 - **Asked:** 2026-12-25, "Add on inspector how much voltage, amp, and watts does components receive or even the components output."

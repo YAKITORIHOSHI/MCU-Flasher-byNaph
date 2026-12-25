@@ -48,6 +48,10 @@ ground and what a board writes move out to the parts, and what it reads moves in
 - An LED needs a resistor in series, such as 220 Ω at 5 V. A pin of the Uno gives 20 mA safely, and an ESP32 pin less.
 - ESP32 pins take 3.3 V, never 5 V. Sensors and displays that need 5 V are named so on their VCC pin.
 - Motors and servos need more current than USB gives. Feed them from a DC supply with a common GND.
+- A board or module also runs from a supply behind other parts, such as a rectifier with a filter capacitor and a Zener diode, or
+  a diode. It draws its current from there. `{sim} status` tells the voltage that arrives while it is too low or too high. An
+  ESP32 needs 4.75 to 5.25 V at VIN or 5V, and the Uno 7 to 12 V at VIN.
+- A resistor burns above its power rating: `{sim} set ID watts=2`. Volts times amperes gives what it takes, and `inspect` shows it.
 - A chip needs its VCC and GND pins connected before it does anything.
 - A capacitor holds its charge through time, so a rectifier, a filter, a voltage doubler and a charge pump work. Mind its polarity
   and its voltage rating. There are no coils, so a boost converter cannot be built.
