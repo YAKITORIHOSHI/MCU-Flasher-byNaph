@@ -1327,7 +1327,8 @@ class TerminalServer:
         if websockets is None:
             raise RuntimeError("The Assistant's WebSocket runtime is unavailable. Run Bootstrap repair.")
         origin = f'http://127.0.0.1:{self.port}'
-        async with websockets.serve(self.ws_handler, '127.0.0.1', self.port + 1, origins=[origin], max_size=2**22):
+        async with websockets.serve(self.ws_handler, '127.0.0.1', self.port + 1, origins=[origin], max_size=2**22,
+                                    compression=None):  # it never leaves this computer
             self.ready.set()
             await asyncio.Future()
 

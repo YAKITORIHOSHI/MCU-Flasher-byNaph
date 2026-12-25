@@ -19,7 +19,7 @@ from PySide6.QtGui import QColor, QImage, QPainter
 from PySide6.QtWidgets import QApplication
 
 from gui import theme
-from gui.canvas_items import AMBER, BLUE, BOARD_LAMPS, GREEN, RED, BoardItem
+from gui.canvas_items import BLUE, BOARD_LAMPS, GREEN, RED, BoardItem
 from gui.main_window import MainWindow
 from gui.projects import new_project
 from sim.light import DataLight
@@ -62,7 +62,7 @@ def check_flicker() -> None:
 def check_drawings() -> None:
     """Every lamp lights in its colour on the drawn lens, and none looks lit without power."""
     assert {key: {name: lamp[-1] for name, lamp in lamps.items()} for key, lamps in BOARD_LAMPS.items()} == {
-        "uno": {"on": RED, "l": RED, "tx": AMBER, "rx": AMBER},
+        "uno": {"on": RED, "l": RED, "tx": RED, "rx": RED},
         "esp32": {"on": RED, "data": BLUE}, "esp32-devkit-v4": {"on": RED, "data": BLUE},
         "esp32s3": {"on": RED, "tx": GREEN, "rx": BLUE, "rgb": None}, "esp32c3": {"on": RED, "rgb": None}}
     for key, lamps in BOARD_LAMPS.items():

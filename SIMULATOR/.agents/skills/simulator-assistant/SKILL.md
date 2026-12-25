@@ -11,8 +11,8 @@ These skills are for whoever changes the app. The assistant in the tab gets its 
 
 ## The pieces
 
-- `gui/assistant.py::AssistantPage` is the tab. It shows MCU Flasher's own panel, `../main/qt/posix_ai_panel.py` on Linux and `../main/qt/ai_panel.py` on Windows, or says what is missing. It needs a saved project, because an assistant works in a folder.
-- On Windows the terminal is a program of its own, MCU Flasher's `../src/modules/dedicated_AI.py`, and would take MCU Flasher's theme. `gui/windows_assistant.py::WindowsAssistant` writes this window's colors, glass and position into that program's private folder, and `gui/assistant_terminal.py::install` draws with them and follows each change. `gui/assistant_terminal.py::CHANGES` lists the few places of MCU Flasher's page that differ. If that page changes, the terminal stays plain but keeps the right colors, and the test fails.
+- `gui/assistant.py::AssistantPage` is the tab. It shows MCU Flasher's own panel, `../main/qt/posix_ai_panel.py` on Linux and `../main/qt/ai_panel.py` on Windows, or says what is missing. An assistant works in a folder, so a Ghost Sketch gets one in the app's cache, `gui/sketch_project.py::GhostFolder`, until the person saves it.
+- On Windows the terminal is a program of its own, MCU Flasher's `../src/modules/dedicated_AI.py`, and would take MCU Flasher's theme. `gui/windows_assistant.py::WindowsAssistant` writes this window's colors, glass and position into that program's private folder, and `gui/assistant_terminal.py::install` draws with them and follows each change. `gui/assistant_terminal.py::CHANGES` lists the few places of MCU Flasher's page that differ. If that page changes, the terminal stays plain but keeps the right colors, and the test fails. How fast it draws is decided in MCU Flasher's `../src/editor/terminal_links.js`: WebGL with a graphics card, the browser's own text without one.
 - `gui/assistant.py::prepare` puts `.mcu_simulator` with the `sim` program into the project, the skills into `.agents` and `.claude`, and an `AGENTS.md` if the person has none of their own.
 - `assistant/sim.py` runs outside the window, with nothing but Python's own library. It leaves the words as a file in `inbox` and waits for a file in `outbox`.
 - `gui/assistant.py::Channel` reads the inbox and answers. Files are used because assistants run commands in a sandbox that blocks sockets, and files work the same on Windows, on Linux and in network folders.
@@ -27,6 +27,10 @@ These skills are for whoever changes the app. The assistant in the tab gets its 
 - **Inside the project.** Words come from an assistant, so check every id, pin, name and number. Nothing here opens, renames or deletes a project, or reads a file outside the project, except to copy in a sketch. Secret Key values are never shown.
 - **On Windows** the panel needs MCU Flasher's own Python folder. `gui/assistant.py::unavailable` finds it or tells the person to open MCU Flasher once.
 - MCU Flasher writes its own instructions into sketch folders. `../main/core/simulator_link.py` names the folder that tells it to leave a simulator project alone.
+
+## The schematic
+
+`gui/assistant_commands.py::Commands.do_schematic` makes its own `gui/schematic_view.py::CircuitSchematic` from the saved arrangement, changes it with the same methods as the mouse, and hands it to `gui/main_window.py::MainWindow._schematic_arranged`. So it works on whichever tab the person has open, and undo and saving hold. Its answer lists what overlaps or crosses, which is how an assistant knows that it is done.
 
 ## A new command
 

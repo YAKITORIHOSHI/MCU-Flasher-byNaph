@@ -16,6 +16,8 @@ Two Boards/
   .mcu_simulator/             only when the AI tab was used, see `simulator-assistant`
 ```
 
+A Ghost Sketch has no folder until the person saves it. When the AI tab opens, `gui/sketch_project.py::GhostFolder` gives it one in the app's cache, and `gui/sketch_project.py::GhostFolder.publish` moves the work to the folder that the person chooses.
+
 Every board has its own sketch folder, and no two boards share one, so an edit never reaches two boards. A person includes a sketch by copying it in. The original stays as it is. MCU Flasher opens each folder under `sketches` like any other sketch, and a person can copy one back from there.
 
 A new board starts with an empty sketch that has the board's name, from `gui/uno_sketch.py::empty_sketch`, such as ESP32-S3.ino in the folder ESP32-S3. An included sketch keeps its own name. When it takes the place of an empty one, `gui/board_sketches.py::drop_replaced` removes that folder at the next save, and only if nobody wrote in it.

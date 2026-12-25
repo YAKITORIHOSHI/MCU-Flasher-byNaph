@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import sys
 from array import array
+from collections import deque
 
 from .base import CATALOG, PoweredPart, PropDef
 
@@ -533,7 +535,7 @@ class I2cLcdPart(Hd44780Part):
 # ── ST7789 ───────────────────────────────────────────────────────────────────
 
 # The bytes that a command waits for before it acts. The others that a library sends have no effect on the picture.
-TFT_ARGUMENTS = {0x2A: 4, 0x2B: 4, 0x33: 6, 0x36: 1, 0x37: 2, 0x3A: 1}
+TFT_ARGUMENTS = {0x2A: 4, 0x2B: 4, 0x33: 6, 0x36: 1, 0x37: 2, 0x3A: 1, 0xC6: 1}
 
 
 class TftPart(PoweredPart):
@@ -553,6 +555,8 @@ class TftPart(PoweredPart):
         super().__init__(pid, props)
         self.ram = array("H", bytes(2 * self.COLUMNS * self.LINES))
         self.version = 0  # counts every change of the picture
+        self._drawn = self._sampled = 0  # windows that the sketch filled
+        self._pictures = deque()  # when each new picture came on the glass
         self.on_clock_reset()
 
     def on_clock_reset(self) -> None:
@@ -572,6 +576,7 @@ class TftPart(PoweredPart):
         self._access = 0  # how addresses run over the glass: MY 0x80, MX 0x40, MV 0x20, and BGR 0x08
         self._x, self._y = (0, 239), (0, 319)
         self._scroll, self._scroll_from = (0, 320, 0), 0
+        self._slowness = 15  # FRCTRL2, which stands for 60 pictures a second
         self.version += 1
 
     def terminals(self):
@@ -598,7 +603,10 @@ class TftPart(PoweredPart):
             if not self.powered and (self.display_on or self._command):
                 self._restart()
             return
-        level = 1 if net.level is None else net.level
+        self.line(pin_name, 1 if net.level is None else net.level)
+
+    def line(self, pin_name, level) -> None:
+        """A level on one of the wires."""
         before, self._levels[pin_name] = self._levels.get(pin_name), level
         if pin_name == "RES":
             if before and not level:
@@ -634,6 +642,32 @@ class TftPart(PoweredPart):
             self._args.append(value)
             if len(self._args) == TFT_ARGUMENTS[self._command]:
                 self._apply()
+
+    def spi_bytes(self, data: bytes, clock_rests_high=True) -> None:
+        """Bytes that came at the same levels. The dots of a picture go into the memory a line at a time."""
+        if not (self._drawing and self._pixel_bytes == 2 and self._levels["DC"] and self._levels["RES"] and self.powered):
+            for value in data:
+                self.spi_byte(value, clock_rests_high)
+            return
+        self.low_clock = not clock_rests_high
+        if self._pixel is not None:
+            data = bytes((self._pixel,)) + data
+        self._pixel = data[-1] if len(data) % 2 else None
+        colors = array("H", data[:len(data) & ~1])
+        if sys.byteorder == "little":
+            colors.byteswap()
+        if self._access & 0x08:
+            colors = array("H", [color >> 11 | color & 0x07E0 | (color & 31) << 11 for color in colors])
+        at, count = 0, len(colors)
+        while at < count:
+            here = colors[at:at + self._left]
+            end = self._at + len(here) * self._step_x
+            self.ram[self._at:end if end >= 0 else None:self._step_x] = here
+            at += len(here)
+            self._left -= len(here)
+            self._at = end
+            if not self._left:
+                self._next_line()
 
     def _unpack(self) -> None:
         """Pixels of 18 bits, one in three bytes, or of 12 bits, two in three bytes."""
@@ -683,6 +717,8 @@ class TftPart(PoweredPart):
             self._scroll_from = words[0]
         elif self._command == 0x3A:
             self._pixel_bytes = {5: 2, 3: 1}.get(args[0] & 7, 3)
+        elif self._command == 0xC6:
+            self._slowness = args[0] & 31
         self._args = bytearray()
         if self._command not in (0x2A, 0x2B):
             self._command = 0
@@ -709,9 +745,11 @@ class TftPart(PoweredPart):
             color = color >> 11 | color & 0x07E0 | (color & 31) << 11
         self.ram[self._at] = color
         self._left -= 1
-        if self._left:
-            self._at += self._step_x
-            return
+        self._at += self._step_x
+        if not self._left:
+            self._next_line()
+
+    def _next_line(self) -> None:
         self.version += 1
         self._left = self._width
         self._lines_left -= 1
@@ -719,6 +757,7 @@ class TftPart(PoweredPart):
             self._line += self._step_y
         else:
             self._line, self._lines_left = self._window, self._height
+            self._drawn += 1
         self._at = self._line
 
     def picture(self) -> bytes:
@@ -730,6 +769,23 @@ class TftPart(PoweredPart):
         rows = (fixed + (line - fixed + self._scroll_from - fixed) % moving if fixed <= line < fixed + moving else line
                 for line in range(self.GLASS))
         return b"".join(self.ram[row * wide:(row + 1) * wide].tobytes() for row in rows)
+
+    @property
+    def refresh_rate(self) -> int:
+        """How often a second the glass shows its memory, by the table for FRCTRL2 in the data sheet of the ST7789."""
+        return int(10_000_000 / (336 * (250 + 16 * self._slowness)))
+
+    def sample_picture(self, now: float) -> None:
+        """Called as often as the glass refreshes: note whether the sketch drew something since the last time."""
+        if self._drawn != self._sampled:
+            self._sampled = self._drawn
+            self._pictures.append(now)
+        while self._pictures and now - self._pictures[0] > 1:
+            self._pictures.popleft()
+
+    @property
+    def fps(self) -> int:
+        return min(len(self._pictures), self.refresh_rate)
 
     def spec(self):
         return "240×240 ST7789"

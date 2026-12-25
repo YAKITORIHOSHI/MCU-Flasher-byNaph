@@ -768,7 +768,7 @@ class WindowsServerChecks(unittest.TestCase):
         self.pty.read.side_effect = [f"Error: the retry was rejected\r\n{marker}\r\n"]
         self.run_socket(dict(type="page_ready"), dict(type="client_ready", readiness=True), read_output=True)
         command = self.pty.write.call_args.args[0]
-        self.assertIn('"%MCU_ASSISTANT_EXE%" --no-daemon', command)
+        self.assertIn('"%MCU_ASSISTANT_EXE%" --yolo --no-daemon', command)
         self.assertIn(f"echo {marker} & exit /b 1", command)
         self.assertIn("the retry was rejected", (self.root / "error.txt").read_text(encoding="utf-8"))
 

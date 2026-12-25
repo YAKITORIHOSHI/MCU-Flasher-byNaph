@@ -161,6 +161,7 @@ QLabel[simRole="section"] {{
 }}
 QToolBar#sim-toolbar {{ background: transparent; border: none; padding: 0px; spacing: 6px; }}
 QGroupBox[inspected="true"] {{ border: 1px solid {Theme.CYAN}; }}
+QWidget#sim-part-card QGroupBox {{ background: transparent; border: none; }}
 QListWidget#sim-library {{ background: transparent; border: 0; }}
 QListWidget#sim-library::item {{ background: {tokens['well']}; border: 1px solid {tokens['rim']};
     border-radius: 10px; margin: 2px; padding: 5px; color: {ink_col}; }}
@@ -211,6 +212,8 @@ QSpinBox, QDoubleSpinBox {{
     border-radius: 10px; padding: 4px 8px; min-height: 20px;
 }}
 QSpinBox:focus, QDoubleSpinBox:focus {{ border: 2px solid {Theme.CYAN}; }}
+QSpinBox::up-button, QSpinBox::down-button, QDoubleSpinBox::up-button, QDoubleSpinBox::down-button {{
+    width: 0; border: none; }}
 """
 
 

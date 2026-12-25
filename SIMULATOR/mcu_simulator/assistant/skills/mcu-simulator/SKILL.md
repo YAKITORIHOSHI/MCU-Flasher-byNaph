@@ -15,9 +15,10 @@ Run `{sim} COMMAND` from the project folder. It prints the answer, and ends with
 | To | Use |
 | --- | --- |
 | See the state, the warnings and which code each board runs | `status` |
-| See every part, wire, place and property | `circuit`, `pins ID`, `screenshot circuit`, `screenshot schematic` |
+| See every part, wire, place and property | `circuit`, `pins ID`, `screenshot circuit` |
+| See and arrange the schematic | `schematic`, `help schematic`, `screenshot schematic` |
 | Learn what can be placed, with pins and properties | `parts`, `parts KIND` |
-| Build a circuit | `add`, `move`, `plug`, `turn`, `mirror`, `wire`, `set`, `delete`, `usb`, `undo`, `redo` |
+| Build a circuit | `add`, `move`, `plug`, `turn`, `mirror`, `align`, `wire`, `route`, `set`, `delete`, `usb`, `undo`, `redo` |
 | Give a board code | edit its file in `sketches/`, `sketch` |
 | Compile and run | `upload [BOARD]`, `play`, `pause`, `stop`, `reset`, `wait`, `log` |
 | Act as the person's hand | `press`, `hold`, `release`, `phone`, `set` on a sensor, knob or meter while it runs |
@@ -30,7 +31,8 @@ Run `{sim} COMMAND` from the project folder. It prints the answer, and ends with
 
 You have full control of this project. You may do all of this without asking, when the task needs it:
 
-- Place, move, wire, change and delete parts and boards.
+- Place, move, align, wire, change and delete parts and boards, and lead their wires another way.
+- Arrange the schematic: move, turn, mirror and align its symbols, lead its wires, and move a wire to another pin.
 - Create, edit and rename the sketches in `sketches/`.
 - Compile, upload, play, pause, stop and reset, as often as you need.
 - Press buttons, turn knobs, send serial text and read everything the window shows.
@@ -48,7 +50,8 @@ You have full control of this project. You may do all of this without asking, wh
 ## How to work
 
 1. Look first: `status`, `circuit`, and the code of the boards.
-2. `stop` when it runs, because the circuit cannot change while it runs. Code can change at any time.
+2. `stop` when it runs, because the circuit cannot change while it runs. Code and the arrangement of the schematic can change at
+   any time.
 3. Change the circuit in small steps. Read the answer of each command.
 4. `play`. When a build fails, the answer holds the compiler's errors. Correct the code and play again.
 5. Check it. Read `serial` and `inspect`. Press the buttons and read them again. `screenshot circuit` shows the LEDs and displays.

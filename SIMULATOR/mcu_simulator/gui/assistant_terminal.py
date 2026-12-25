@@ -76,12 +76,16 @@ def install(helper, folder: Path) -> None:
             await asyncio.gather(super()._watch_font_size(websocket, current), self._watch_look(websocket))
 
         async def _watch_look(self, websocket):
-            sent = look
+            sent, written = look, None
             while self.is_running:
-                wanted = read_look(folder)
-                if wanted is not None and wanted != sent:
-                    await websocket.send(json.dumps({"type": "look", **wanted}).encode("utf-8"))
-                    sent = wanted
+                try:
+                    changed = (folder / LOOK).stat().st_mtime_ns
+                except OSError:
+                    changed = written
+                if changed != written and (wanted := read_look(folder)) is not None:  # a file is read only when it is new
+                    if wanted != sent:
+                        await websocket.send(json.dumps({"type": "look", **wanted}).encode("utf-8"))
+                    sent, written = wanted, changed
                 await asyncio.sleep(.1)
 
     helper._resolve_ai_theme = lambda: {"mode": look["mode"], "bg": look["surface"]["fallback"], "fg": colors["foreground"],

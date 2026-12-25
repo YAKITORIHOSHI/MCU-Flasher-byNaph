@@ -10,11 +10,10 @@ from functools import lru_cache
 import math
 from pathlib import Path
 import re
-import sys
 import time
 
 from PySide6.QtCore import QByteArray, QEvent, QPointF, QRectF, QSize, Qt, Signal
-from PySide6.QtGui import (QColor, QFont, QFontMetricsF, QGuiApplication, QImage, QLinearGradient, QPainter,
+from PySide6.QtGui import (QBrush, QColor, QFont, QFontMetricsF, QGuiApplication, QImage, QLinearGradient, QPainter,
                            QPainterPath, QPen)
 from PySide6.QtSvg import QSvgRenderer
 from PySide6.QtWidgets import (QAbstractButton, QAbstractSlider, QButtonGroup, QFrame, QHBoxLayout, QLabel,
@@ -26,11 +25,12 @@ from main.qt.circular_spinner import CircularSpinner
 from main.qt.glass import paint_cover
 from main.qt.icons import ActionButton
 from main.qt.log_colors import themed_log_colors
+from main.qt.motion import motion_enabled
 from main.qt.theme import glass_tokens, liquid_button_sheet
 
 BUILTIN_TEXT = "(Built-in)"
 DOWNLOADED_TEXT = "(Downloaded)"
-NOTICE = ("Beta. These tools belong to their makers and use your own account with them. "
+NOTICE = ("These tools belong to their makers and use your own account with them. "
           "They run with your normal permissions, never as administrator.")
 _GAP = 8            # Between a name and what follows it
 _LEAD = 12          # How far a lead stands out from the package
@@ -663,6 +663,46 @@ class _Package(QWidget):
             painter.drawEllipse(QPointF(start + side * (_TRACE - 2.5), y - 3), 1.8, 1.8)
 
 
+class _DownloadTrace(CircularSpinner):
+    """A pulse running along a routed trace from pad to pad, like the leads of the package above it."""
+
+    def __init__(self, parent):
+        super().__init__(parent)
+        self.setFixedSize(148, 14)
+        self._step = 3.6        # Two seconds from pad to pad.
+
+    def paintEvent(self, event) -> None:
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        y, start, end = self.height() / 2, 5.0, self.width() - 5.0
+        middle = (start + end) / 2
+        trace = QPainterPath(QPointF(start, y))
+        for x, rise in ((middle - 8, 0), (middle - 4, 4), (middle + 4, 4), (middle + 8, 0), (end, 0)):
+            trace.lineTo(x, y - rise)
+
+        def pen(color):
+            return QPen(color, 2, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin)
+
+        painter.strokePath(trace, pen(self._track_color))
+        at = self._angle / 360 * 1.4 - .2       # It enters and leaves past the pads.
+        glow = QLinearGradient(start, y, end, y)
+        clear = QColor(self._color)
+        clear.setAlpha(0)
+        if motion_enabled():
+            for stop, color in ((at - .22, clear), (at, self._color), (at + .06, clear)):
+                glow.setColorAt(min(1.0, max(0.0, stop)), color)
+        else:
+            glow.setColorAt(0, self._color)
+        painter.strokePath(trace, pen(QBrush(glow)))
+        for x, near in ((start, at), (end, at - 1)):
+            lit = QColor(self._color)
+            lit.setAlphaF(1 - .65 * min(1.0, abs(near) / .2))
+            painter.setPen(Qt.PenStyle.NoPen)
+            painter.setBrush(lit)
+            painter.drawEllipse(QPointF(x, y), 3.5, 3.5)
+        painter.end()
+
+
 class AgentChooser(QFrame):
     """One click starts an assistant that is here. One that is not here yet first shows where it
     comes from and how much it brings, and downloads only from its own Download button."""
@@ -772,14 +812,11 @@ class AgentChooser(QFrame):
         self.detail.setMinimumWidth(1)
         self.detail.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
         self.detail.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
-        status_row = QHBoxLayout()
-        status_row.setSpacing(6)
-        self._install_spinner = CircularSpinner(host, size=14, line_width=1.5)
-        self._install_spinner.setAccessibleName("Assistant setup in progress")
-        self._install_spinner.hide()
-        status_row.addWidget(self._install_spinner, 0, Qt.AlignmentFlag.AlignVCenter)
-        status_row.addWidget(self.detail, 1)
-        column.addLayout(status_row)
+        column.addWidget(self.detail)
+        self._install_trace = _DownloadTrace(host)
+        self._install_trace.setAccessibleName("Assistant setup in progress")
+        self._install_trace.hide()
+        column.addWidget(self._install_trace, 0, Qt.AlignmentFlag.AlignHCenter)
         actions = QHBoxLayout()
         actions.setSpacing(8)
         actions.addStretch(1)
@@ -932,7 +969,7 @@ class AgentChooser(QFrame):
     def _refresh_actions(self) -> None:
         row = self.row(self.selected)
         offer = not self._busy and self._downloadable(row)
-        self._install_spinner.set_busy(sys.platform == "win32" and bool(self._busy))
+        self._install_trace.set_busy(bool(self._busy))
         self.cancel_button.setVisible(bool(self._busy) and self._cancellable)
         self.download_button.setVisible(offer)
         if offer:
@@ -1072,7 +1109,7 @@ class AgentChooser(QFrame):
         self.retry_button.setStyleSheet(liquid_button_sheet(mode, "glass", radius=15))
         self.download_button.setStyleSheet(liquid_button_sheet(mode, "accent", radius=15))
         self.cancel_button.setStyleSheet(liquid_button_sheet(mode, "glass", radius=15))
-        self._install_spinner.set_color(palette["CYAN"])
+        self._install_trace.set_color(palette["CYAN"])
         self.package.set_inks(self._inks)
         # The disclaimer: a near-solid sheet of the theme's surface over a veil, so the list
         # under it never shows through its text; its heading in the theme's readable red.

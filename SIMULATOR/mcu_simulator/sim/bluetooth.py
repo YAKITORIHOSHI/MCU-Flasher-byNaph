@@ -343,8 +343,8 @@ class Characteristic:
 @dataclass(frozen=True)
 class PhoneView:
     """What the app shows of a phone. A new one replaces it with each change, so any thread can read it."""
-    state: str = "idle"  # then "scanning", "connecting", "connected"
-    found: tuple = ()  # (address, name, signal)
+    state: str = "scanning"  # or "connecting", "connected"
+    found: tuple = ()  # (address, name, signal, board), one for each device that advertises
     device: str = ""
     message: str = ""
     characteristics: tuple = field(default=())
@@ -356,7 +356,7 @@ class Phone(Device):
     def __init__(self, ether, uid: str):
         super().__init__(ether, b"\x5a" + os.urandom(5), uid)
         self.view, self.link = PhoneView(), None
-        self._found, self._parts = {}, bytearray()
+        self._found, self._seen, self._parts = {}, {}, bytearray()
         self._ask, self._waiting = deque(), None  # requests, one at a time: (data, function of the answer)
         self._values, self._services = [], []
         self._message, self._size = "", 23
@@ -369,24 +369,24 @@ class Phone(Device):
             self._message = message
         # What the sketch offers comes first, and what every device has comes last.
         values = sorted(self._values, key=lambda one: one.service in ("0x1800", "0x1801"))
-        state = "connected" if self.link else "connecting" if self.wanted else "scanning" if self.scanning else "idle"
+        state = "connected" if self.link else "connecting" if self.wanted else "scanning"
+        self.scanning = state == "scanning"
+        if self.scanning:
+            self.ether.tick()
         self.view = PhoneView(state, tuple((address, *rest) for address, rest in self._found.items()), self.view.device,
                               self._message, tuple(Characteristic(**vars(one)) for one in values))
 
     # ---- what a person does. Each is called on the network's thread
 
-    def scan(self, on: bool = True) -> None:
-        if self.link is None:
-            self.scanning, self._message = on, ""
-            if on:
-                self._found = {}
-                self.ether.tick()
-            self._show()
+    def start(self) -> None:
+        """Join the circuit. The phone looks for devices whenever it is not connected to one."""
+        self.ether.devices.append(self)
+        self._show()
 
     def open(self, address: str) -> None:
         name = self._found.get(address, ("",))[0]
         self.hang_up()
-        self.scanning, self.wanted = False, bytes.fromhex(address.replace(":", ""))[::-1]
+        self.wanted = bytes.fromhex(address.replace(":", ""))[::-1]
         self.view = PhoneView(device=name or address)
         self.ether.tick()
         self.ether.loop.later(8, self._give_up, self.wanted)
@@ -445,16 +445,22 @@ class Phone(Device):
     # ---- the radio
 
     def listen(self) -> None:
+        around = {}
         for other in self.ether.advertisers():
             shown = other.shown()
             if self.scanning:
                 fields = advertised(other.advert) | (advertised(other.answer) if other.kind in (0, 2) else {})
                 name = fields.get(9, fields.get(8, b"")).decode("utf-8", "replace")
-                if self._found.get(text := shown[:0:-1].hex(":").upper()) != (name, SIGNAL):
-                    self._found[text] = name, SIGNAL
-                    self._show()
+                around[shown[:0:-1].hex(":").upper()] = name, SIGNAL, other.uid
             if self.wanted == shown[1:] and other.kind in (0, 1, 4):
                 self.ether.connect(self, other)
+        if self.scanning:
+            # A device that went silent stays in the list for two seconds.
+            self._seen = {one: left - 1 for one, left in self._seen.items() if left} | dict.fromkeys(around, 20)
+            found = {one: around.get(one) or self._found[one] for one in self._seen}
+            if found != self._found:
+                self._found = found
+                self._show()
 
     def connected(self, link, role, peer) -> None:
         self.link, self.wanted = link, None

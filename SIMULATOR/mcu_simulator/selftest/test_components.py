@@ -8,6 +8,7 @@ The sketches and their builds are in selftest/sketches. Rebuild one with
 from __future__ import annotations
 
 import sys
+import time
 from itertools import product
 from math import exp
 from pathlib import Path
@@ -583,12 +584,12 @@ def test_esp_buses():
     assert engine.esp_i2c("esp", 21, 22, 0x3C, b"\x00\xaf", 0) == b"" and oled.display_on
     assert engine.esp_i2c("esp", 21, 22, 0x3C, b"", 2) == b"\x00\x00"
     high = 1 << 17
-    engine.esp_spi("esp", 18, 23, 0, True, b"\x11")
+    engine.esp_spi("esp", True, [(18, 23, 0, b"\x11")])
     assert tft.asleep, "RES is LOW, so it hears nothing"
-    engine.esp_spi("esp", 18, 23, high, True, b"\x11\x29\x3a")
-    engine.esp_spi("esp", 18, 23, high | 1 << 16, True, b"\x55")
-    engine.esp_spi("esp", 18, 23, high, True, b"\x2c")
-    engine.esp_spi("esp", 18, 23, high | 1 << 16, False, b"\xf8\x00\x07\xe0")
+    engine.esp_spi("esp", True, [(18, 23, high, b"\x11\x29\x3a")])
+    engine.esp_spi("esp", True, [(18, 23, high | 1 << 16, b"\x55")])
+    engine.esp_spi("esp", True, [(18, 23, high, b"\x2c")])
+    engine.esp_spi("esp", False, [(18, 23, high | 1 << 16, b"\xf8\x00\x07\xe0")])
     assert not tft.asleep and tft.display_on and list(tft.ram[:2]) == [0xF800, 0x07E0] and tft.low_clock
     engine.set_live(False)
     assert engine.esp_i2c("esp", 21, 22, 0x27, b"", 0) is None
@@ -596,12 +597,52 @@ def test_esp_buses():
     assert oled.beyond_esp, "a new start waits for the board again"
 
 
+def test_display_speed():
+    """Whole runs of dots land where single bytes put them, for each way that a sketch can turn the picture, and the
+    display tells its refresh rate and the pictures that the sketch draws."""
+    engine = bench({"a": ("tft-gmt130", None), "b": ("tft-gmt130", None)},
+                   [(rail, (part, pin)) for part in "ab" for rail, pin in (((MCU, "3V3"), "VCC"), (G, "GND"))])
+    engine.refresh_power()
+    bulk, single = engine.parts["a"], engine.parts["b"]
+    dots = bytes(number * 37 & 0xFF for number in range(2 * 50 * 31))  # more than the window holds, so it starts again
+    for access in range(0, 0x100, 8):
+        for command, data in ((0x11, b""), (0x3A, b"\x55"), (0x36, bytes((access,))), (0x2A, bytes((0, 5, 0, 44))),
+                              (0x2B, bytes((0, 7, 0, 26))), (0x2C, dots)):
+            for part in bulk, single:
+                part.line("DC", 0)
+                part.spi_byte(command)
+                part.line("DC", 1)
+            for value in data:
+                single.spi_byte(value)
+            for at in range(0, len(data), 333):  # an odd number, so a dot is often split
+                bulk.spi_bytes(data[at:at + 333])
+        assert bulk.ram == single.ram and bulk._drawn == single._drawn > 0, hex(access)
+    started = time.perf_counter()
+    for _ in range(10):
+        bulk.spi_bytes(bytes(2 * 240 * 240))
+    assert time.perf_counter() - started < .2, "ten pictures take far less than a real display needs for them"
+    assert bulk.refresh_rate == 60
+    for value in 0x2C, 0, 0:
+        bulk.line("DC", int(value != 0x2C))
+        bulk.spi_byte(value)
+    for number in range(30):
+        bulk._drawn += 1
+        bulk.sample_picture(number / 30)
+    assert bulk.fps == 30, bulk.fps
+    bulk.line("DC", 0)
+    bulk.spi_byte(0xC6)
+    bulk.line("DC", 1)
+    bulk.spi_byte(0x1F)
+    bulk.sample_picture(9)
+    assert (bulk.refresh_rate, bulk.fps) == (39, 0), (bulk.refresh_rate, bulk.fps)
+
+
 def main() -> int:
     failed = 0
     tests = {**{name: lambda name=name: test_sketch(name) for name in CASES}, "resistors": test_resistors,
              "inputs": test_inputs, "shorts": test_shorts, "RGB mix": test_rgb_mix, "gates": test_gates, "AC": test_ac,
              "capacitors": test_capacitors, "multimeter": test_multimeter, "fast signals": test_fast_signals,
-             "display pins": test_display_pins, "ESP32 limit": test_esp_limit, "ESP32 buses": test_esp_buses, "two Unos": test_two_unos}
+             "display pins": test_display_pins, "ESP32 limit": test_esp_limit, "ESP32 buses": test_esp_buses, "display speed": test_display_speed, "two Unos": test_two_unos}
     for name in sys.argv[1:] or tests:
         try:
             tests[name]()

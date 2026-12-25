@@ -14,7 +14,7 @@ import time
 from pathlib import Path
 
 from PySide6.QtCore import QEvent, QObject, Qt, QTimer, Signal
-from PySide6.QtWidgets import QApplication, QLabel, QPushButton, QStackedLayout, QVBoxLayout, QWidget
+from PySide6.QtWidgets import QApplication, QLabel, QStackedLayout, QVBoxLayout, QWidget
 
 from gui import theme
 from gui.assistant_commands import Commands, Refused
@@ -198,9 +198,6 @@ class AssistantPage(QWidget):
         self._message.setWordWrap(True)
         self._message.setProperty("simRole", "muted")
         layout.addWidget(self._message)
-        self._save = QPushButton("Save project", note)
-        self._save.clicked.connect(window._choose_save_project)
-        layout.addWidget(self._save, 0, Qt.AlignmentFlag.AlignHCenter)
         layout.addStretch(3)
         self._pages.addWidget(note)
 
@@ -215,9 +212,8 @@ class AssistantPage(QWidget):
         """Whether a command of the assistant is running."""
         return self._channel is not None and bool(self._channel._jobs)
 
-    def _say(self, text, save=False) -> None:
+    def _say(self, text) -> None:
         self._message.setText(text)
-        self._save.setVisible(save)
         self._pages.setCurrentIndex(0)
 
     def follow(self) -> None:
@@ -227,14 +223,18 @@ class AssistantPage(QWidget):
             self.leave()
         if not self.isVisible():
             return
-        if folder is None:
-            self._say("The assistant works in the project's folder. Save the project first." if self._window._project_open
-                      else "No project open", self._window._project_open)
+        if not self._window._project_open:
+            self._say("No project open")
             return
         if problem := unavailable():
             self._say(problem)
             return
         try:
+            if folder is None:
+                if not self._window._keep_in_ghost_folder():  # it comes back here with the folder
+                    self._window._drop_ghost_folder()
+                    self._say("The assistant could not be prepared.")
+                return
             if self._channel is None:
                 self._channel = Channel(self._window, folder.root)
             if self._panel is None:

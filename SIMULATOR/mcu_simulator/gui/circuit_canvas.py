@@ -16,8 +16,8 @@ from PySide6.QtWidgets import (QApplication, QFrame, QGraphicsItem, QGraphicsPat
                                QGraphicsScene, QGraphicsSimpleTextItem, QGraphicsView, QHBoxLayout, QToolTip, QWidget)
 
 from gui import theme, wire_colors
-from gui.canvas_items import (BreadboardItem, BoardItem, DCSupplyItem, LedItem, MultimeterItem, PartItem, ResistorItem,
-                              RgbLedItem, ServoItem, WireItem, make_part_item)
+from gui.canvas_items import (BreadboardItem, BoardItem, DCSupplyItem, LedItem, MultimeterItem, OledItem, PartItem,
+                              ResistorItem, RgbLedItem, ServoItem, TftItem, WireItem, make_part_item)
 from gui.canvas_items import PWM_HOLD_SECONDS, painter_scale, pwm_label
 from gui.wire_routes import (GRID as WIRE_GRID, SEARCH_STEPS, join_routes, move_segment, route_through, route_via,
                              route_wire, segment_at, snap, snap_along, split_route, wire_paths)
@@ -246,7 +246,7 @@ class CircuitScene(QGraphicsScene):
         part.canvas_position = item.pos().toTuple()
         self.addItem(item)
         self.part_items[part.id] = item
-        if isinstance(item, (LedItem, RgbLedItem, ServoItem)):
+        if isinstance(item, (LedItem, RgbLedItem, ServoItem, OledItem, TftItem)):  # drawn as often as the window can
             self._animated_parts[part.id] = item
         self._route_wires()
         self.changed.emit()
@@ -415,6 +415,15 @@ class CircuitScene(QGraphicsScene):
         elif waypoints:
             self._manual_routes[uid] = route_via(self._anchor(a), self._anchor(b), waypoints)
         return uid
+
+    def lead_wire(self, uid, places) -> None:
+        """Lead a wire through ``places``, or let it find its own way when there are none."""
+        if places:
+            self._manual_routes[uid] = route_via(*map(self._anchor, self.wire_signatures[uid]), places)
+        else:
+            self._manual_routes.pop(uid, None)
+        self._route_wires({other: route for other, route in self._routes.items() if other != uid})
+        self.edited.emit()
 
     def _norm_endpoint(self, endpoint: tuple) -> tuple | None:
         kind, key = endpoint
@@ -1490,9 +1499,7 @@ class CircuitScene(QGraphicsScene):
             elif chosen is act_del:
                 self.remove_wire(trace.uid)
             elif chosen is act_straighten:
-                self._manual_routes.pop(trace.uid, None)
-                self._route_wires({uid: route for uid, route in self._routes.items() if uid != trace.uid})
-                self.edited.emit()
+                self.lead_wire(trace.uid, ())
             elif chosen in colors:
                 wire.color_override = colors[chosen]
                 self._wire_styles_key = None

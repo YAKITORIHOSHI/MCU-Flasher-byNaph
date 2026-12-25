@@ -510,14 +510,16 @@ void loop() {
         assert ("Huge APP" in host.sketch.console.toPlainText()) == (key == "esp32"), host.sketch.console.toPlainText()
         assert air.status[MCU].network == "Simulator" and air.status[MCU].access_point == "BoardNet"
         assert air.status[guest].network == "BoardNet" and window.engine.parts[router].boards().keys() == {MCU}
+        until(lambda: air.status[MCU].page)
+        assert not air.status[guest].page, "The visitor's sketch has no web server"
         with ThreadPoolExecutor(1) as browser:
             page = browser.submit(lambda: urllib.request.urlopen(f"http://127.0.0.1:{air.door(MCU)}/", timeout=8).read())
             until(page.done)
             assert page.result() == b"Hello from the board"
         parts = window.engine.parts
         until(lambda: list(parts[tft].ram[:3]) == [0xF800, 0x07E0, 0x001F] and parts[tft].display_on and parts[oled].display_on)
-        parts[phone].ask("scan")
         until(lambda: parts[phone].view.found)
+        assert len(parts[phone].nearby()) == 2, "The phone lists every board with Bluetooth"
         parts[phone].ask("open", parts[phone].view.found[0][0])
         until(lambda: parts[phone].view.state == "connected" and not parts[phone].view.message)
         level = next(one for one in parts[phone].view.characteristics if one.uuid == "0x2A19")

@@ -711,27 +711,55 @@ esp_err_t __wrap_i2cRead(uint8_t bus, uint16_t address, uint8_t *into, size_t si
     return __wrap_i2cWriteReadNonStop(bus, address, NULL, 0, into, size, timeout, count);
 }
 
-/* ---- SPI. The bytes collect here and leave together with the levels that the output pins had meanwhile. ---- */
+/* ---- SPI. The bytes collect here in runs, each with the levels that the output pins had meanwhile. A display gets
+   tens of thousands of them for one picture, often one by one, so nothing here may cost much for each. ---- */
 
-static struct { spi_t *spi; int8_t sck, mosi; } spi_buses[4];
-static uint8_t spi_bytes[10 + 1400]; /* SCK, MOSI, the levels of all pins (8), the bytes */
-static size_t spi_length;
+static struct { spi_t *spi; int8_t sck, mosi, mode; } spi_buses[4]; /* the mode is -1 until it is read again */
+static struct { int8_t sck, mosi; uint16_t length; uint32_t levels[2]; } spi_run; /* the head of the last run */
+static uint8_t spi_frame[BUFFER_SIZE - 200]; /* a head and its bytes, for each run */
+static size_t spi_used; /* what the runs before the last one take */
 static uint8_t spi_mode;
+static uint32_t spi_busy;
+
+/* Taking a mutex costs the emulator more than sending a byte does. */
+static bool spi_take(bool wait)
+{
+    for (int tries = 1; __atomic_exchange_n(&spi_busy, 1, __ATOMIC_ACQUIRE); tries++) {
+        if (!wait) return false;
+        if (!(tries % 2000)) vTaskDelay(1); /* its holder may need this core */
+    }
+    return true;
+}
+
+static void spi_give(void) { __atomic_store_n(&spi_busy, 0, __ATOMIC_RELEASE); }
+
+static void end_run(void)
+{
+    if (!spi_run.length) return;
+    memcpy(spi_frame + spi_used, &spi_run, sizeof spi_run);
+    spi_used += sizeof spi_run + spi_run.length;
+    spi_run.length = 0;
+}
+
+static void flush_spi(void)
+{
+    end_run();
+    if (spi_used) send_frame(SPI, spi_mode, spi_frame, spi_used);
+    spi_used = 0;
+}
 
 static void send_spi(void)
 {
-    if (!spi_length) return;
-    xSemaphoreTakeRecursive(sending, portMAX_DELAY);
-    if (spi_length) send_frame(SPI, spi_mode, spi_bytes, 10 + spi_length);
-    spi_length = 0;
-    xSemaphoreGiveRecursive(sending);
+    if (!(spi_used || spi_run.length) || !spi_take(false)) return;
+    flush_spi();
+    spi_give();
 }
 
 static void spi_pin(spi_t *spi, int8_t sck, int8_t mosi)
 {
     for (int i = 0; i < 4; i++)
         if (spi_buses[i].spi == spi || !spi_buses[i].spi) {
-            if (!spi_buses[i].spi) spi_buses[i].sck = spi_buses[i].mosi = -1;
+            if (!spi_buses[i].spi) spi_buses[i].sck = spi_buses[i].mosi = spi_buses[i].mode = -1;
             spi_buses[i].spi = spi;
             if (sck >= 0) spi_buses[i].sck = sck;
             if (mosi >= 0) spi_buses[i].mosi = mosi;
@@ -755,6 +783,26 @@ bool __wrap_spiAttachMOSI(spi_t *spi, int8_t pin)
     return true;
 }
 
+static void spi_mode_changes(spi_t *spi)
+{
+    for (int i = 0; i < 4; i++)
+        if (spi_buses[i].spi == spi) spi_buses[i].mode = -1;
+}
+
+void __real_spiSetDataMode(spi_t *spi, uint8_t mode);
+void __wrap_spiSetDataMode(spi_t *spi, uint8_t mode)
+{
+    __real_spiSetDataMode(spi, mode);
+    spi_mode_changes(spi);
+}
+
+void __real_spiTransaction(spi_t *spi, uint32_t divider, uint8_t mode, uint8_t order);
+void __wrap_spiTransaction(spi_t *spi, uint32_t divider, uint8_t mode, uint8_t order)
+{
+    __real_spiTransaction(spi, divider, mode, order);
+    spi_mode_changes(spi);
+}
+
 /* Send bytes, or 0xff for each when there are none. ``swap`` turns the bytes of each pixel, high byte first. */
 static void spi_out(spi_t *spi, const void *from, size_t length, bool swap)
 {
@@ -762,22 +810,32 @@ static void spi_out(spi_t *spi, const void *from, size_t length, bool swap)
     int bus = 0;
     while (bus < 4 && spi_buses[bus].spi != spi) bus++;
     if (!spi || bus == 4 || !out) return;
-    xSemaphoreTakeRecursive(sending, portMAX_DELAY);
     uint32_t levels[2] = {REG_READ(GPIO_OUT_REG)};
 #ifdef GPIO_OUT1_REG
     levels[1] = REG_READ(GPIO_OUT1_REG);
 #endif
-    uint8_t mode = spiGetDataMode(spi);
-    uint8_t head[2] = {spi_buses[bus].sck, spi_buses[bus].mosi};
-    if (mode != spi_mode || memcmp(spi_bytes, head, 2) || memcmp(spi_bytes + 2, levels, 8)) send_spi();
-    memcpy(spi_bytes, head, 2);
-    memcpy(spi_bytes + 2, levels, 8);
-    spi_mode = mode;
-    for (size_t i = 0; i < length; i++) {
-        spi_bytes[10 + spi_length++] = data ? data[swap ? i ^ 1 : i] : 0xff;
-        if (spi_length == sizeof spi_bytes - 10) send_spi();
+    spi_take(true);
+    if (spi_buses[bus].mode < 0) spi_buses[bus].mode = spiGetDataMode(spi);
+    if (spi_buses[bus].mode != spi_mode) flush_spi();
+    spi_mode = spi_buses[bus].mode;
+    if (spi_run.levels[0] != levels[0] || spi_run.levels[1] != levels[1] || spi_run.sck != spi_buses[bus].sck ||
+        spi_run.mosi != spi_buses[bus].mosi) {
+        end_run();
+        spi_run.sck = spi_buses[bus].sck;
+        spi_run.mosi = spi_buses[bus].mosi;
+        spi_run.levels[0] = levels[0];
+        spi_run.levels[1] = levels[1];
     }
-    xSemaphoreGiveRecursive(sending);
+    for (size_t done = 0; done < length;) {
+        if (spi_used + sizeof spi_run + spi_run.length >= sizeof spi_frame) flush_spi();
+        uint8_t *into = spi_frame + spi_used + sizeof spi_run + spi_run.length;
+        size_t count = spi_frame + sizeof spi_frame - into;
+        if (count > length - done) count = length - done;
+        for (size_t i = 0; i < count; i++) into[i] = data ? data[swap ? (done + i) ^ 1 : done + i] : 0xff;
+        spi_run.length += count;
+        done += count;
+    }
+    spi_give();
 }
 
 static void spi_number(spi_t *spi, uint32_t value, int bytes)

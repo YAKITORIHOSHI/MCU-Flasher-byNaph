@@ -1,6 +1,6 @@
 ---
 name: simulator-circuit-rules
-description: The owner's own decisions about parts, current, power, damage and the radio in MCU Simulator, each with their words, the code and the test that holds it. Read before any change to how a circuit behaves, and add new decisions about it here.
+description: The owner's own decisions about parts, current, power and damage in MCU Simulator, each with their words, the code and the test that holds it. Read before any change to how a circuit behaves, and add new decisions about it here.
 ---
 
 # What the owner decided about the circuit
@@ -43,10 +43,10 @@ This is a part of `simulator-user-rules`. The map, the boards on it and the sche
 
 ### Boards have a red power light, and TX and RX lights that work
 
-- **Asked:** 2026-12-23, L in "RED", "power color red indicator for ESP32 too". With two LEDs, one "should blink fast with inconsistent time interval". With three, "Red is the power, the Green is the Write/Transfer(TX), and the Blue is the Read/Receive(RX)". On 2026-12-24: "The blue LED on ESP32-S3 was not lighting up", and "if the ESP32 has only 2 LEDs it should be one for Power and the other one shares with Send/Received so it will blink with incosistent time interval, meaning it might be blinking too fast or light up consistently depending of what is happening."
+- **Asked:** 2026-12-23, L in "RED", "power color red indicator for ESP32 too". With two LEDs, one "should blink fast with inconsistent time interval". With three, "Red is the power, the Green is the Write/Transfer(TX), and the Blue is the Read/Receive(RX)". On 2026-12-24: "The blue LED on ESP32-S3 was not lighting up", and "if the ESP32 has only 2 LEDs it should be one for Power and the other one shares with Send/Received so it will blink with incosistent time interval, meaning it might be blinking too fast or light up consistently depending of what is happening." On 2026-12-25: "UNO R3 RX and TX does not light up red and not working properly."
 - **Where:** `gui/canvas_items.py::BOARD_LAMPS`, `sim/light.py::DataLight` and `gui/main_window.py::MainWindow._receive_serial`.
 - **Guard:** `selftest/test_lamps.py::main` and `selftest/test_lamps.py::check_board_links`.
-- **Ours:** the lights show every serial port of a board, not only the one behind USB. The ESP32-C3 has no second LED but an RGB LED, so that one blinks for the data until the sketch lights it itself. The Uno's TX and RX stay amber. See `simulator-boards`.
+- **Ours:** the lights show every serial port of a board, not only the one behind USB. The ESP32-C3 has no second LED but an RGB LED, so that one blinks for the data until the sketch lights it itself. The Uno's TX and RX are red. See `simulator-boards`.
 
 ### USB gives the Uno 0.5 A and ESP32 boards 2 A, and overloading it makes parts run badly
 
@@ -192,24 +192,3 @@ This is a part of `simulator-user-rules`. The map, the boards on it and the sche
 - **Where:** `sim/parts/meter.py::MultimeterPart`, `sim/metering.py::Currents.meter` and `gui/canvas_items.py::MultimeterItem`.
 - **Guard:** `selftest/test_components.py::test_multimeter` and `selftest/test_wiring.py::check_multimeter`.
 - **Ours:** a click or a scroll on the knob turns it, also while the circuit runs. V has 10 MΩ. A and W go in line with the load, as on a bench.
-
-### The LCD works with and without the I2C board
-
-- **Asked:** 2026-12-25, "Make the LCD work for both with or without I2C, see '.../src/assets/simulator_models/COMPONENTS/LCD' for the svg reference and rework it so it can be usable on the simulator."
-- **Where:** `sim/parts/displays.py::Hd44780Part` and `sim/parts/displays.py::I2cLcdPart`, drawn by `gui/canvas_items.py::LcdItem`.
-- **Guard:** `selftest/test_components.py::test_sketch` and `selftest/test_components.py::test_display_pins`.
-- **Ours:** the I2C board is a PCF8574 with the addresses 0x20 to 0x27 and 0x38 to 0x3F, with a backlight.
-
-### The GMT130-V1.0 display works, and its libraries come with setup
-
-- **Asked:** 2026-12-25, "add the 'GMT130-V1.0' with 'Driver IC: ST7789', and it only means that on this will now included on bootstrap download just like how ArduinoOTA includes on bootstrap for both main and lite flashers."
-- **Where:** `sim/parts/displays.py::TftPart`, `sim/engine.py::SimulatorEngine._spi_display`, and `../src/modules/default_board_folders.py::ensure_default_libraries` for the download.
-- **Guard:** `selftest/test_components.py::test_sketch` and `../direct/verify_default_board_folders.py`.
-- **Ours:** ST7789 AVR and Adafruit's ST7789 library with the two it needs, one release each. Resources can update them.
-
-### An ESP32 has WiFi and Bluetooth
-
-- **Asked:** 2026-12-25, "I want to work on the ESP32 using the simulator to control a firebase database. Please think this through and decide what is the best route - this only means that we need a wifi component on our simulator and it should be configurable, along with that please add BLE too".
-- **Where:** `sim/parts/wireless.py::WifiRouterPart`, `sim/parts/wireless.py::BlePhonePart`, `sim/esp_link.py::Air`, `sim/network.py::Host`, `sim/bluetooth.py::Controller` and `esp32_link/link.c`. See `simulator-sketches`.
-- **Guard:** `selftest/test_radio.py::main` and `selftest/test_esp32.py::check_radio`.
-- **Ours:** the router's name, password, channel, signal, address and internet are properties, and change while it runs. A board without a router in range finds no network, as on a bench. The router passes the boards on to the internet of this computer, and never to this computer itself. I2C and SPI displays work on the ESP32 boards through the same link.

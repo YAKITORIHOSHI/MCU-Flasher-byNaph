@@ -72,7 +72,7 @@ class BlePhonePart(_WirelessPart):
     """A phone with a Bluetooth app that finds the boards, connects, and reads and writes their values."""
     KIND = "ble-phone"
     LABEL = "Bluetooth phone"
-    SIZE = (90, 170)
+    SIZE = (180, 340)
 
     @property
     def phone(self):
@@ -83,13 +83,27 @@ class BlePhonePart(_WirelessPart):
         return self.phone.view if self.phone is not None else PhoneView()
 
     def ask(self, action: str, *arguments) -> None:
-        """Let the phone do something: scan, open, hang_up, read, write or listen_to."""
+        """Let the phone do something: open, hang_up, read, write or listen_to."""
         if (phone := self.phone) is not None:
             self.air.loop.call(getattr(phone, action), *arguments)
 
+    def nearby(self) -> tuple:
+        """Every Bluetooth device of the circuit as (name, detail, address). The address is empty for a board that
+        nobody can connect to now, with the reason in the detail."""
+        if self.air is None:
+            return ()
+        boards, status = self.air.boards, self.air.status
+        devices, silent = [], dict(boards)
+        for address, name, signal, uid in self.view.found:
+            silent.pop(uid, None)
+            title = boards.get(uid, "")
+            devices.append((name or title or "Unnamed device", " · ".join(filter(None, (title if name else "", f"{signal} dBm"))),
+                            address))
+        return (*devices, *((title, "On, but not advertising" if uid in status and status[uid].bluetooth else "Bluetooth is off", "")
+                            for uid, title in silent.items()))
+
     def state(self):
-        view = self.view
-        return {"state": view.state, "device": view.device, "found": len(view.found)}
+        return {"view": self.view, "nearby": self.nearby()}
 
 
 WIRELESS = WifiRouterPart, BlePhonePart

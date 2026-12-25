@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import codecs
 
-from PySide6.QtCore import Qt, Signal
+from PySide6.QtCore import QSize, Qt, Signal
 from PySide6.QtGui import QTextCursor
 from PySide6.QtWidgets import (QComboBox, QDialog, QDoubleSpinBox, QFormLayout,
                                QFrame, QGridLayout, QGroupBox, QHBoxLayout,
@@ -270,9 +270,10 @@ class PartsPanel(QWidget):
         self.groups = groups
         self._clear()
         for heading, parts in groups:
-            label = QLabel(heading)
-            label.setProperty("simRole", "section")
-            self._lay.addWidget(label)
+            if heading:
+                label = QLabel(heading)
+                label.setProperty("simRole", "section")
+                self._lay.addWidget(label)
             for part in parts:
                 self.cards[part.id] = card = self._make_card(part)
                 if not isinstance(part, (BreadboardPart, MultimeterPart, *WIRELESS)):
@@ -301,6 +302,12 @@ class PartsPanel(QWidget):
         bar, top = self.scroll.verticalScrollBar(), max(0, card.y() - 8)
         if not bar.value() <= top <= bar.value() + self.scroll.viewport().height() - card.height() - 16:
             bar.setValue(top)
+
+    def content_size(self, width) -> QSize:
+        """The room that all cards take at this width."""
+        layout = self._holder.layout()
+        layout.activate()
+        return QSize(width, max(layout.totalHeightForWidth(width), layout.totalMinimumSize().height()))
 
     def _add_reading(self, card, part) -> None:
         """The volts, amperes and watts of a part, in the same columns on every card."""
@@ -565,7 +572,8 @@ class PartsPanel(QWidget):
                 s.setText(IDLE if not p.live else "SSD1306 · I²C" if p.powered else "Connect 3.3 V or 5 V and GND")
         elif kind == "tft-gmt130":
             def update(p=part, s=status):
-                s.setText(IDLE if not p.live else "Connect 3.3 V and GND" if not p.powered else "ST7789 · 240×240 · SPI" + (
+                s.setText(IDLE if not p.live else "Connect 3.3 V and GND" if not p.powered else
+                          f"ST7789 · 240×240 · SPI\n{p.refresh_rate} Hz refresh rate · {p.fps} FPS" + (
                     "\nThe backlight is off. BLK is LOW." if p.backlight < .02 else
                     "\nIt has no CS pin, so a real one needs SPI_MODE3." if p.low_clock else ""))
         elif kind in ("lcd", "lcd-i2c"):
@@ -605,6 +613,59 @@ class PartsPanel(QWidget):
 
 
 # ── Properties dialog ────────────────────────────────────────────────────────
+def property_editor(pd, current) -> QWidget:
+    """The field for one property of a part, with its value now."""
+    if pd.ptype == "choice":
+        editor = QComboBox()
+        editor.addItems([str(c) for c in pd.choices])
+        editor.setCurrentText(str(current))
+    elif pd.ptype == "bool":
+        editor = QComboBox()
+        editor.addItems(["False", "True"])
+        editor.setCurrentText("True" if current else "False")
+    elif pd.ptype == "int":
+        editor = QSpinBox()
+        editor.setRange(int(pd.minimum if pd.minimum is not None else -9999),
+                        int(pd.maximum if pd.maximum is not None else 9999))
+        editor.setValue(int(current))
+    elif pd.ptype == "str":
+        editor = QLineEdit(str(current))
+        editor.setMaxLength(TEXT_LIMIT)
+    else:
+        editor = QDoubleSpinBox()
+        editor.setRange(float(pd.minimum if pd.minimum is not None else -1e6),
+                        float(pd.maximum if pd.maximum is not None else 1e6))
+        editor.setSingleStep(float(pd.step or 1.0))
+        editor.setDecimals(3 if pd.step == .001 else 2)
+        editor.setValue(float(current))
+    if isinstance(editor, QComboBox):
+        rows = QListView(editor)
+        rows.setUniformItemSizes(True)
+        rows.setSpacing(1)
+        rows.setWordWrap(False)
+        editor.setView(rows)
+        editor.ensurePolished()
+        install_combo_popup(editor)
+    return editor
+
+
+def property_value(pd, editor):
+    """What a person put into ``property_editor``'s field."""
+    if pd.ptype == "choice":
+        value = editor.currentText()
+        if isinstance(pd.default, int):
+            value = int(value)
+        elif isinstance(pd.default, float):
+            value = float(value)
+    elif pd.ptype == "bool":
+        value = editor.currentText() == "True"
+    elif pd.ptype in ("int", "float"):
+        value = editor.value()
+    else:
+        value = editor.text()
+    return value
+
+
 class PropertyDialog(QDialog):
     """Edits a part's declared properties; writes through to the part."""
 
@@ -625,38 +686,8 @@ class PropertyDialog(QDialog):
         self.values: dict = {}
         for name, pd in sorted(part.prop_defs().items(), key=lambda kv: kv[1].label):
             current = part.props.get(name, pd.default)
-            if pd.ptype == "choice":
-                editor = QComboBox()
-                editor.addItems([str(c) for c in pd.choices])
-                editor.setCurrentText(str(current))
-            elif pd.ptype == "bool":
-                editor = QComboBox()
-                editor.addItems(["False", "True"])
-                editor.setCurrentText("True" if current else "False")
-            elif pd.ptype == "int":
-                editor = QSpinBox()
-                editor.setRange(int(pd.minimum if pd.minimum is not None else -9999),
-                                int(pd.maximum if pd.maximum is not None else 9999))
-                editor.setValue(int(current))
-            elif pd.ptype == "str":
-                editor = QLineEdit(str(current))
-                editor.setMaxLength(TEXT_LIMIT)
-            else:
-                editor = QDoubleSpinBox()
-                editor.setRange(float(pd.minimum if pd.minimum is not None else -1e6),
-                                float(pd.maximum if pd.maximum is not None else 1e6))
-                editor.setSingleStep(float(pd.step or 1.0))
-                editor.setDecimals(3 if pd.step == .001 else 2)
-                editor.setValue(float(current))
+            editor = property_editor(pd, current)
             form.addRow(pd.label, editor)
-            if isinstance(editor, QComboBox):
-                rows = QListView(editor)
-                rows.setUniformItemSizes(True)
-                rows.setSpacing(1)
-                rows.setWordWrap(False)
-                editor.setView(rows)
-                editor.ensurePolished()
-                install_combo_popup(editor)
             self._editors[name] = (pd, editor)
         lay.addLayout(form)
         buttons = QHBoxLayout()
@@ -678,19 +709,6 @@ class PropertyDialog(QDialog):
     def _apply(self) -> None:
         values = {}
         for name, (pd, editor) in self._editors.items():
-            if pd.ptype == "choice":
-                value = editor.currentText()
-                current = self.part.props.get(name, pd.default)
-                if isinstance(pd.default, int):
-                    value = int(value)
-                elif isinstance(pd.default, float):
-                    value = float(value)
-            elif pd.ptype == "bool":
-                value = editor.currentText() == "True"
-            elif pd.ptype in ("int", "float"):
-                value = editor.value()
-            else:
-                value = editor.text()
-            values[name] = value
+            values[name] = property_value(pd, editor)
         self.values = values
         self.accept()

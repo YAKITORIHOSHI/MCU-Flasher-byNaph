@@ -338,6 +338,24 @@ class Connection:
         self.host.loop.drop(self.sock)
 
 
+class Knock(Connection):
+    """Asks whether a board has a server at a port. It hangs up before the sketch hears of a connection."""
+
+    def __init__(self, host: "Host", key, heard):
+        super().__init__(host, key, None, opened=True)
+        self.heard = heard
+
+    def segment_in(self, sequence, acknowledged, flags, window, data, options) -> None:
+        self.end()
+        if served := bool(flags & SYN):
+            self.reply(RST, sequence=self.sequence + 1)
+        self.heard(served)
+
+    def end(self) -> None:
+        self.host.connections.pop(self.key, None)
+        self.state = "closed"
+
+
 class Host:
     """The address in a WiFi network that stands for this computer, and for the router with everything behind it."""
 
@@ -530,3 +548,10 @@ class Host:
         key = board, port, self.address, next(self._ports)
         self.connections[key] = connection = Connection(self, key, sock, opened=True)
         connection.ask()
+
+    def knock(self, board: bytes, port: int, heard) -> None:
+        """Call ``heard`` with whether a board has a server at a port. A board that says nothing calls nothing."""
+        key = board, port, self.address, next(self._ports)
+        self.connections[key] = knock = Knock(self, key, heard)
+        knock.reply(SYN)
+        self.loop.later(2, knock.end)

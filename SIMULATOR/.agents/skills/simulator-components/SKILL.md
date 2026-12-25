@@ -64,11 +64,11 @@ Three rules for a part:
 - **Resistor:** any value inside the limits of the class, with colour bands to three digits. Older names such as 2k2 still open.
 - **DC and AC supply:** `gui/canvas_items.py::DCSupplyItem` draws the knobs, and `gui/canvas_items.py::ACSupplyItem` changes only what differs. Dragging, scrolling and Properties all set the same property.
 - **Logic ICs:** each one is a row in `sim/parts/integrated.py::MODELS`. A new gate chip often needs a row and a picture only. Take its pins from the datasheet: chips with the same number of gates can still have different pins, as the 74HC11 and 74HC4075 do.
-- **Displays:** they speak the real protocols: SSD1306 over I2C, HD44780 in 4 or 8 bit mode, the PCF8574 of an I2C LCD in front of it, and ST7789 over SPI for the TFT. On an Uno, I2C needs its SDA and SCL. The TFT reads its bits from the wires, and `sim/engine.py::SimulatorEngine._spi_display` hands it whole bytes from the hardware SPI, because pixels are many.
+- **Displays:** they speak the real protocols: SSD1306 over I2C, HD44780 in 4 or 8 bit mode, the PCF8574 of an I2C LCD in front of it, and ST7789 over SPI for the TFT. On an Uno, I2C needs its SDA and SCL. The TFT reads its bits from the wires, and `sim/engine.py::SimulatorEngine._spi_display` hands it whole bytes from the hardware SPI, because pixels are many. `sim/parts/displays.py::TftPart.spi_bytes` copies pixels a line at a time, so keep Python out of the single pixel.
 - **ESP32 boards:** single pins arrive too seldom for a fast signal. `sim/parts/base.py::Part.ESP_BUS` names the bus that reaches a part anyway, see `simulator-sketches`. A part that has none says in its card that it needs an Uno, through `sim/parts/base.py::Part.beyond_esp`.
 - **Capacitors:** `sim/transient.py::Charging` moves their charge. A type is a subclass with its own unit, resistance and rating.
 - **Multimeter:** `sim/parts/meter.py::MultimeterPart` has the sockets V, COM and 10A. On A and W, 10A and COM are one piece of wire, so `sim/metering.py` works the current out.
-- **Router and phone:** they have no pins. Their state lives in `sim/esp_link.py::Air`, and a new view of it replaces the old one.
+- **Router and phone:** they have no pins. The phone is 180 by 340 and searches all the time while the circuit runs. Their state lives in `sim/esp_link.py::Air`, and a new view of it replaces the old one.
 - **Breadboards:** each layout is a subclass of `sim/parts/basic.py::BreadboardPart` that changes columns and rails.
 
 ## Checks

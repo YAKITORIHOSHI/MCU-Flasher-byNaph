@@ -170,6 +170,18 @@ def test_wifi(air):
         tcp(1, 0, network.SYN, target=socket.inet_aton("203.0.113.10"), ports=(4001, 80))
         assert segment(4001)[2] & network.RST, "a place that cannot be reached"
 
+    # The simulator looks for a web server, and hangs up before the sketch hears of a visitor.
+    for reply, page in ((network.RST | network.ACK, False), (network.SYN | network.ACK, True)):
+        wait(lambda: not (board.radio.queue or board.radio.flying))  # it leaves a busy board for the next look
+        air.loop.call(air._look_for_pages)
+        _, asked = board.heard(6, 80)
+        far, sequence = struct.unpack("!H2xI", asked[:8])
+        tcp(500, sequence + 1, reply, target=router, ports=(80, far))
+        if page:
+            at, _, flags, _ = segment(80)
+            assert (at, flags) == (sequence + 1, network.RST)
+        wait(lambda: air.status["a"].page == page)
+
     # A browser on this computer opens the board's page.
     answers = []
     door = air.door("a")
@@ -203,7 +215,7 @@ def test_access_point(air):
     owner, guest = Board(air, "owner"), Board(air, "guest")
     own = owner.radio.ap_mac
     owner.send(AP, 1, own + bytes([3, 0, 4, 8]) + b"BoardNet" + bytes([9]) + b"boardpass")
-    wait(lambda: air.status["owner"].access_point == "BoardNet")
+    wait(lambda: "owner" in air.status and air.status["owner"].access_point == "BoardNet")
     guest.join(b"BoardNet", b"boardpass")
     assert guest.read(JOIN)[1][:6] == own and owner.read(STATION) == (1, guest.mac + struct.pack("b", -50))
     guest.send(FRAME, 0, own + guest.mac + b"\x12\x34hello")
@@ -252,9 +264,9 @@ def test_buses(air):
     assert board.read(I2C) == (0, b"\1\2")
     board.send(I2C, 0, struct.pack("<bbHH", 21, 22, 0x50, 0))
     assert board.read(I2C) == (1, b"")
-    board.send(SPI, 3, struct.pack("<bbQ", 18, 23, 1 << 33) + b"\x2a\0")
+    board.send(SPI, 3, struct.pack("<bbHQ", 18, 23, 1, 0) + b"\x2a" + struct.pack("<bbHQ", 18, 23, 2, 1 << 33) + b"\1\2")
     wait(lambda: len(calls) == 3)
-    assert calls == [("bus", 21, 22, 0x3C, b"\x10", 2), ("bus", 21, 22, 0x50, b"", 0), ("bus", 18, 23, 1 << 33, True, b"\x2a\0")]
+    assert calls == [("bus", 21, 22, 0x3C, b"\x10", 2), ("bus", 21, 22, 0x50, b"", 0), ("bus", True, [(18, 23, 0, b"\x2a"), (18, 23, 1 << 33, b"\1\2")])]
     board.radio.close()
 
 
@@ -317,12 +329,17 @@ def test_bluetooth(air):
 
     part = create_part("ble-phone", "phone")
     part.on_attached(type("Engine", (), {"air": air}))
-    air.sync([part])
+    air.sync([part], {"server": "ESP32-S3", "client": "ESP32-C3", "unused": "ESP32"})
+    assert [device[1:] for device in part.nearby()] == [("On, but not advertising", "")] * 2 + [("Bluetooth is off", "")]
     server.command(0x200A, b"\1")
-    part.ask("scan")
     wait(lambda: part.view.found)
-    address, name, _ = part.view.found[0]
-    assert name == "Kitchen" and part.view.state == "scanning", part.view
+    (name, detail, address), *silent = part.nearby()
+    assert (name, len(address)) == ("Kitchen", 17) and detail.startswith("ESP32-S3 · ") and part.view.state == "scanning", detail
+    assert [device[0] for device in silent] == ["ESP32-C3", "ESP32"]
+    server.command(0x200A, b"\0")
+    wait(lambda: not part.view.found)  # it went silent
+    server.command(0x200A, b"\1")
+    wait(lambda: part.view.found)
     part.ask("open", address)
     handle = int.from_bytes(server.event(0x3E, 1)[2:4], "little")
     assert server.attribute(handle)[0] == 2
@@ -352,8 +369,8 @@ def test_bluetooth(air):
     server.reply(handle, b"\x1b\x12\0\x40")
     wait(lambda: part.view.characteristics[0].value == b"\x40" and part.view.characteristics[0].listening)
     server.radio.reset()
-    wait(lambda: part.view.state == "idle" and "ended" in part.view.message)
-    air.sync([])
+    wait(lambda: part.view.state == "scanning" and "ended" in part.view.message)
+    air.sync([], {})
     wait(lambda: not any(isinstance(device, Phone) for device in air.ether.devices))
     client.radio.close(), server.radio.close()
 
@@ -375,6 +392,7 @@ def test_router_part():
 
 def main() -> int:
     failed = 0
+    Air.LOOK_SECONDS = 3600  # test_wifi looks when it wants to
     for test in (test_numbers, test_router_part, test_wifi, test_access_point, test_flow, test_buses, test_bluetooth):
         air = Air() if test.__code__.co_argcount else None
         try:

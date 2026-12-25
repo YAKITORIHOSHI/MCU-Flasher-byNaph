@@ -32,7 +32,7 @@ from sim.parts import create_part
 from sim.parts.base import TEXT_LIMIT
 from sim.parts.basic import BreadboardPart
 from sim.parts.integrated import SUPPLIES
-from sim.pinhub import JUNCTION
+from sim.pinhub import JUNCTION, MCU, board_pin
 
 LONGEST = 100  # seconds one command may wait, less than the time limit of the assistants' own tools
 LIVE = {"pot": {"percent"}, "ldr": {"lux"}, "dht22": {"temperature", "humidity"}, "hcsr04": {"distance"}}
@@ -64,6 +64,21 @@ def _short_names(names):
         group = list(group)
         runs += [f"{group[0]} to {group[-1]}"] if len(group) > 6 else group
     return ", ".join(runs)
+
+
+def _places_text(points):
+    return " ".join(f"{x:g},{y:g}" for x, y in points)
+
+
+def _places(words):
+    """Points as the commands write them: 120,40 300,40"""
+    places = []
+    for word in words:
+        x, comma, y = word.partition(",")
+        if not comma:
+            raise Refused(f"'{word}' is not a place. Write each one as X,Y, such as 120,40.")
+        places.append((_number(x, -20000, 20000, "position"), _number(y, -20000, 20000, "position")))
+    return places
 
 
 def _place_text(item):
@@ -135,6 +150,11 @@ class Commands:
     def _wire_end(self, end):
         return "junction " + str(end[1]) if end[0] == JUNCTION else f"{end[0]}.{end[1]}"
 
+    def _path(self, uid):
+        corners = self.scene._routes[uid][1:-1]
+        return (f" through {_places_text(corners)}" if corners else "") + (
+            " (placed by hand)" if uid in self.scene._manual_routes else "")
+
     def _plugged(self, uid=None):
         """What stands in which breadboard: "led003 in bre001: A in E5, K in E6"."""
         rows = {}
@@ -174,7 +194,8 @@ class Commands:
         """status
         What the simulation, its boards and their sketches are doing, with every warning."""
         window = self.window
-        saved = "with changes that are not saved" if window._unsaved() else "saved"
+        saved = ("a Ghost Sketch, which the person did not save yet" if window._saved_folder is None
+                 else "with changes that are not saved" if window._unsaved() else "saved")
         lines = [f"project {window._folder.root} ({saved})",
                  f"simulation {window._status_chip.text()}. The circuit "
                  + ("can be changed." if self.scene.editable else "cannot be changed before `sim stop`.")]
@@ -192,14 +213,14 @@ class Commands:
 
     def do_circuit(self):
         """circuit
-        Every board, part, wire and plugged pin, with ids, places and properties."""
+        Every board, part, wire and plugged pin, with ids, places, properties and the corners of each wire."""
         lines = []
         for uid, item in self._items().items():
             props = "" if uid in self.scene.boards else "".join(f" {name}={value}" for name, value in item.part.props.items())
             kind = f"board:{item.board_key}" if uid in self.scene.boards else item.part.KIND
             lines.append(f"{uid} {kind} {_place_text(item)}{props}")
         for uid, ends in self.scene.wire_signatures.items():
-            lines.append(f"wire {uid} {' to '.join(map(self._wire_end, ends))}")
+            lines.append(f"wire {uid} {' to '.join(map(self._wire_end, ends))}{self._path(uid)}")
         lines += self._plugged()
         return "\n".join(lines) or "The map is empty. `sim parts` lists what can be placed."
 
@@ -272,7 +293,7 @@ class Commands:
                 board = self.scene.boards[uid]
                 lines.append(f"{uid} {self._title(board)}")
                 lines += [f"  {name}: {value}" for name, value in window._board_reading(uid).items() if value]
-                if (radio := window.engine.air.status.get(uid)) and (radio.address or radio.access_point):
+                if (radio := window.engine.air.status.get(uid)) and radio.page:
                     lines.append(f"  web page from this computer: http://127.0.0.1:{window.engine.air.door(uid)}/")
                 pins = board.esp.gpio_pins if board.esp else BOARD_PINS
                 infos, hint = window._pin_infos(uid)
@@ -406,6 +427,147 @@ class Commands:
         self._changed()
         return f"wire {uid} {start} to {end}"
 
+    def do_route(self, wire, *places):
+        """route WIRE auto|X,Y...
+        Lead a wire of the map through these corners, or let it find its own way again."""
+        self._editable()
+        if wire not in self.scene.wire_items:
+            raise Refused(f"There is no wire '{wire}'. `sim circuit` lists them.")
+        if not places:
+            raise Refused("Use: sim route WIRE auto, or sim route WIRE X,Y X,Y")
+        self.scene.lead_wire(wire, () if places == ("auto",) else _places(places))
+        return f"wire {wire} {' to '.join(map(self._wire_end, self.scene.wire_signatures[wire]))}{self._path(wire)}"
+
+    def do_align(self, line, first, *others):
+        """align row|column ID ID...
+        Put parts of the map level with the first one: their middles in one row, or in one column."""
+        self._editable()
+        if line not in ("row", "column") or not others:
+            raise Refused("Use: sim align row ID ID, or sim align column ID ID")
+
+        def middle(item):
+            return item.mapRectToScene(item.wire_body()).center()
+
+        target = middle(self._item(first))
+        for uid in others:
+            self._item(uid)
+        for uid in others:
+            away = target - middle(self._item(uid))
+            self._put(self._item(uid), self._item(uid).pos() + (QPointF(0, away.y()) if line == "row" else QPointF(away.x(), 0)))
+        return "\n".join(self._where(uid) for uid in (first, *others))
+
+    # ── the schematic ────────────────────────────────────────────────────────
+    def _diagram(self):
+        if not self._items():
+            raise Refused("The map is empty.")
+        return CircuitSchematic(self.scene, self.scene.nets(), self.scene.schematic_layout)
+
+    def _names_of_pins(self, diagram):
+        """How the commands name the pins that the schematic draws."""
+        names = {}
+        for uid, item in self._items().items():
+            for pad in item.pads():
+                names.setdefault(self._schematic_pin(uid, pad), f"{uid}.{pad.name}")
+        return {key: names.get(key, diagram.pins[key][1]) for key in diagram.pins}
+
+    def _schematic_pin(self, uid, pad):
+        if uid in self.scene.boards and pad.name.startswith("ICSP"):
+            return MCU, board_pin(uid, pad.name)
+        return self.scene._to_engine((uid, pad.name))
+
+    def _wired_pin(self, diagram, text):
+        key = self._schematic_pin(text.partition(".")[0], self._pin(text)[1])
+        if key not in diagram.pin_nets:
+            raise Refused(f"{text} has no wire in the schematic.")
+        return key
+
+    def _symbol(self, diagram, uid):
+        self._item(uid)
+        if (symbol := diagram.symbol(uid)) is None:
+            raise Refused(f"{uid} is not in the schematic. Breadboards and wireless parts are left out of it.")
+        return symbol
+
+    def _described(self, diagram, uids=None):
+        """The symbols and nets of the schematic as text, all of them or those around some parts."""
+        names, lines = self._names_of_pins(diagram), []
+        for symbol in diagram.symbols:
+            if uids is None or symbol.uid in uids:
+                box = symbol.rect
+                pins = [f"{names[pin.key].partition('.')[2]} at {diagram.pins[pin.key][0][0]:g},{diagram.pins[pin.key][0][1]:g}"
+                        for pin in symbol.pins if pin.key in diagram.pin_nets]
+                lines.append(f"{symbol.uid} {symbol.title} at {symbol.position.x():g},{symbol.position.y():g}"
+                             + (f", turned {symbol.rotation}°" if symbol.rotation else "")
+                             + (", mirrored" if symbol.mirror < 0 else "")
+                             + f" (covers x {box.left():g} to {box.right():g}, y {box.top():g} to {box.bottom():g})"
+                             + (f", wired pins {', '.join(pins)}" if pins else ", no wires"))
+        nets = diagram.trees if uids is None else diagram._touching(uids)
+        for net, tree in diagram.trees.items():
+            if net in nets:
+                lines.append(f"net {diagram.names[net]} starts at {names[tree.root]}")
+                lines += [f"  wire of {names[link.pin]}: {_places_text(link.points)}" + (" (placed by hand)" if link.manual else "")
+                          for link in tree.links]
+        problems = diagram.problems()
+        return "\n".join(lines + ([f"to improve: {'. '.join(problems[:20])}."] if problems else ["Nothing overlaps or crosses."]))
+
+    def do_schematic(self, action="", *words):
+        """schematic [ACTION...]
+        See every symbol, net, wire corner, overlap and crossing of the schematic, or arrange it.
+          schematic move ID X Y                    put the middle of a symbol there
+          schematic turn ID [90|180|270]           turn it clockwise
+          schematic mirror ID                      flip it
+          schematic align row|column ID ID...      put symbols level with the first one
+          schematic route ID.PIN auto|X,Y...       lead the wire of a pin through these corners, or automatically
+          schematic rewire ID.PIN ID.PIN           move the wires of one pin to another, which changes the circuit
+          schematic arrange                        lay everything out automatically again
+        Only `rewire` changes the map. The others also work while the circuit runs, and `sim undo` takes them back."""
+        diagram, window = self._diagram(), self.window
+        uids = None
+        if action == "move" and len(words) == 3:
+            symbol = self._symbol(diagram, words[0])
+            uids = (symbol.uid,)
+            diagram.aligned(symbol.uid, QPointF(*(_number(word, -20000, 20000, "position") for word in words[1:])))
+            diagram.settle(uids, clear=True)
+        elif action == "turn" and len(words) in (1, 2) and words[1:] in ((), ("90",), ("180",), ("270",)):
+            uids = (self._symbol(diagram, words[0]).uid,)
+            diagram.turn(words[0], rotation=int((*words, "90")[1]))
+        elif action == "mirror" and len(words) == 1:
+            uids = (self._symbol(diagram, words[0]).uid,)
+            diagram.turn(words[0], mirror=True)
+        elif action == "align" and len(words) > 2 and words[0] in ("row", "column"):
+            first, *others = (self._symbol(diagram, uid) for uid in words[1:])
+            for symbol in others:
+                symbol.position = (QPointF(symbol.position.x(), first.position.y()) if words[0] == "row"
+                                   else QPointF(first.position.x(), symbol.position.y()))
+            uids = words[1:]
+            diagram.settle(uids, clear=True)
+        elif action == "route" and len(words) > 1:
+            pin = self._wired_pin(diagram, words[0])
+            if words[1:] == ("auto",):
+                diagram.reroute(diagram.pin_nets[pin])
+            elif not diagram.lead(pin, _places(words[1:])):
+                raise Refused(f"The other wires of this net run to {words[0]}. Route those: `sim schematic` lists them.")
+            uids = (words[0].partition(".")[0],)
+        elif action == "rewire" and len(words) == 2:
+            self._editable()
+            source = self._wired_pin(diagram, words[0])
+            target = self._schematic_pin(words[1].partition(".")[0], self._pin(words[1])[1])
+            window._schematic_arranged(diagram)  # the other wires stay where they are
+            if not self.scene.rewire(source, target):
+                raise Refused("This pin stands in a breadboard. Use `sim plug` or `sim move`." if self.scene.plugged(source)
+                              else "These two pins are joined already.")
+            window._history_timer.start(0)
+            window._refresh_schematic()
+            return self._described(self._diagram(), {word.partition(".")[0] for word in words})
+        elif action == "arrange" and not words:
+            window._auto_arrange()
+            return self._described(self._diagram())
+        elif action:
+            raise Refused("Use: sim " + inspect.getdoc(self.do_schematic))
+        if uids is not None:
+            window._schematic_arranged(diagram)
+            window._refresh_schematic()
+        return self._described(diagram, uids)
+
     def _parsed(self, part, values):
         """Property values as the property window would give them."""
         props, parsed = part.prop_defs(), {}
@@ -486,6 +648,8 @@ class Commands:
         Save the circuit and every sketch, as Ctrl+S does."""
         if not self.window._save_project():
             raise Refused("The project could not be saved.")
+        if self.window._saved_folder is None:
+            return "This is a Ghost Sketch in a temporary folder. Ask the person to press Ctrl+S, which asks for its name and place."
         return f"Saved {self.window._folder.circuit}"
 
     # ── sketches ─────────────────────────────────────────────────────────────
@@ -646,18 +810,16 @@ class Commands:
         return f"{button} is released."
 
     def do_phone(self, phone, action="", *words):
-        """phone ID scan | open ADDRESS | read UUID | write UUID TEXT | listen UUID | leave
-        Use a Bluetooth phone: find the boards around it, connect to one, and use the values that it offers."""
+        """phone ID [open ADDRESS | read UUID | write UUID TEXT | listen UUID | leave]
+        Use a Bluetooth phone: see every board with Bluetooth, connect to one, and use the values that it offers."""
         if (part := self._part(phone)).KIND != "ble-phone":
             raise Refused(f"{phone} is a {part.LABEL}, not a phone.")
         values = {one.uuid.casefold(): one for one in part.view.characteristics}
         value = values.get(words[0].casefold()) if words else None
-        if action == "scan":
-            part.ask("scan")
-        elif action == "open" and words:
+        if action == "open" and words:
             part.ask("open", words[0].upper())
         elif action == "leave":
-            part.ask(*(("scan", False) if part.view.state == "scanning" else ("hang_up",)))
+            part.ask("hang_up")
         elif action in ("read", "write", "listen") and words:
             if value is None:
                 raise Refused(f"The phone sees no value {words[0]}. It sees {', '.join(values) or 'none'}.")
@@ -666,7 +828,7 @@ class Commands:
             else:
                 part.ask(*(("read", value.handle) if action == "read" else ("listen_to", value.handle, True)))
         elif action:
-            raise Refused("Use: sim phone ID scan | open ADDRESS | read UUID | write UUID TEXT | listen UUID | leave")
+            raise Refused("Use: sim phone ID [open ADDRESS | read UUID | write UUID TEXT | listen UUID | leave]")
         busy = "connecting" if action == "open" else ""
         yield from self._until(lambda: True, 1.5)
         yield from self._until(lambda: part.view.state != busy, 8)
@@ -675,7 +837,7 @@ class Commands:
         if view.state == "connected":
             lines += [f"  {one.uuid} {uuid_name(one.uuid)}: {value_text(one.value) or 'not read yet'}" for one in view.characteristics]
         else:
-            lines += [f"  {address} {name or 'without a name'} {signal} dBm" for address, name, signal in view.found]
+            lines += [f"  {address or 'cannot be connected to'} {name}, {detail}" for name, detail, address in part.nearby()]
         return "\n".join(lines)
 
     # ── serial ───────────────────────────────────────────────────────────────
@@ -720,7 +882,7 @@ class Commands:
                                 lambda painter, area, target: self.scene.render(painter, target, area))
         elif what == "schematic":
             colors = drawing_theme(theme.Theme.active_theme)
-            diagram = CircuitSchematic(self.scene, self.scene.nets(), self.scene.schematic_layout)
+            diagram = self._diagram()
             font = self.window._schematic_canvas.viewport.font()
 
             def paint(painter, area, target):

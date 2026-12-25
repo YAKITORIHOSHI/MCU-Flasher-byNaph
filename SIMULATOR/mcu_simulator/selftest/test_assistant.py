@@ -5,6 +5,7 @@ import json
 import os
 import subprocess
 import sys
+import threading
 import time
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -22,6 +23,7 @@ from PySide6.QtWidgets import QApplication, QMessageBox, QWidget
 from gui import theme
 from gui.assistant import SIM, SOURCE, AssistantPage
 from gui.assistant_terminal import CHANGES, install, read_look
+from gui.board_sketches import recent_projects
 from gui.main_window import MainWindow
 from gui.projects import SaveProject, new_project
 from gui.windows_assistant import WindowsAssistant
@@ -69,13 +71,58 @@ def start(root, *words):
 
 
 def answer(app, process, seconds=120):
-    end = time.monotonic() + seconds
-    while process.poll() is None:
+    said, end = [], time.monotonic() + seconds
+    reader = threading.Thread(target=lambda: said.extend(process.communicate()), daemon=True)
+    reader.start()  # a pipe on Windows holds 4 KB, and `sim help` is longer
+    while reader.is_alive():
         assert time.monotonic() < end, process.args
         app.processEvents()
         time.sleep(.005)
-    out, error = process.communicate()
+    out, error = said
     return process.returncode, (out or error).strip()
+
+
+def check_ghost(app, folder, window, page, panel) -> Path:
+    """The assistant works in a project that is not saved yet. Saving moves the work, and leaving it removes it."""
+    ghost = window._folder.root
+    assert ghost.is_relative_to(Path(folder) / "cache") and panel.calls[-1] == (ghost.name, False), page._message.text()
+    assert window._saved_folder is None and not window._unsaved() and "Ghost Sketch" in window.windowTitle()
+    board = answer(app, start(ghost, "add", "board:uno"))[1].split()[0]
+    source = next((ghost / "sketches").glob("*/*.ino"))
+    source.write_text(SKETCH, encoding="utf-8")
+    assert "did not save" in answer(app, start(ghost, "status"))[1] and "Ctrl+S" in answer(app, start(ghost, "save"))[1]
+    assert window._programs[board].sketch.files.sketch().text == SKETCH and window._unsaved()
+    assert str(ghost) not in recent_projects()
+
+    (ghost / "plan.md").write_text("Blink first", encoding="utf-8")
+    panel.running = True
+    with patch.object(SaveProject, "ask", return_value=(str(folder), "First")) as ask:
+        assert window._choose_save_project() and ask.call_args.kwargs == {"moves_assistant": True}
+    first = Path(folder) / "First"
+    assert not ghost.exists() and panel.calls[-1] == ("First", True) and not window._unsaved()
+    assert (first / "First.mcusim").is_file() and (first / "plan.md").is_file() and recent_projects()[0] == str(first)
+    assert window._programs[board].sketch.files.folder.root == first / source.parent.relative_to(ghost)
+    assert (first / source.relative_to(ghost)).read_text(encoding="utf-8") == SKETCH
+
+    def new():
+        window._replace_project(new_project())
+        assert window._folder is None, "A project gets a ghost folder when the AI tab opens"
+        window.tabs.setCurrentWidget(page)
+        app.processEvents()
+        return window._folder.root
+
+    ghost = new()
+    assert ghost.is_dir() and not window._unsaved()
+    (ghost / "plan.md").write_text("Blink first", encoding="utf-8")
+    assert window._unsaved(), "What the assistant wrote is not dropped without a question"
+    other = new()
+    assert not ghost.exists() and other.is_dir()
+    panel.running = False
+    page._restart = False
+    with patch.object(SaveProject, "ask", return_value=(str(folder), "Lamp")):
+        assert window._choose_save_project()
+    print("An assistant works in a ghost sketch, and the work moves when it is saved")
+    return Path(folder) / "Lamp"
 
 
 def check_session(app, folder) -> None:
@@ -85,11 +132,7 @@ def check_session(app, folder) -> None:
     window.show()
     window.tabs.setCurrentWidget(page)
     app.processEvents()
-    assert not page._save.isHidden() and page._channel is None, "An unsaved project asks to be saved first"
-    with patch.object(SaveProject, "ask", return_value=(str(folder), "Lamp")):
-        page._save.click()
-    app.processEvents()
-    root = Path(folder) / "Lamp"
+    root = check_ghost(app, folder, window, page, panel)
     assert page._pages.currentWidget() is panel and panel.calls[-1] == ("Lamp", False), page._message.text()
 
     def sim(*words, ok=True):
@@ -135,6 +178,38 @@ def check_session(app, folder) -> None:
         sim("undo")
         assert len(window.scene.wire_items) == wires
 
+        # It sees how the schematic and the map are drawn, and arranges both. No part and no wire goes away.
+        kept = dict(window.scene.wire_signatures)
+        drawn = sim("schematic")
+        assert f"wire of {lamp}." in drawn and f"{resistor} R" in drawn and bread not in drawn.split("\nnet")[0], drawn
+        assert " at 700,210" in sim("schematic", "move", lamp, "701", "212") and window.scene.schematic_layout is not None
+        assert "turned 90°" in sim("schematic", "turn", lamp) and "mirrored" in sim("schematic", "mirror", lamp)
+        rows = sim("schematic", "align", "row", lamp, resistor).splitlines()[:2]
+        assert len({row.partition(" at ")[2].partition(",")[2].partition(" ")[0].strip(",") for row in rows}) == 1, rows
+        assert "360,400" in (led := sim("schematic", "route", f"{resistor}.2", "360,400", "500,400")) and "by hand" in led, led
+        across = sim("schematic", "route", f"{resistor}.2", "2000,40", "-60,40")
+        assert "cross at" in across, across
+        assert "by hand" not in sim("schematic", "route", f"{resistor}.2", "auto")
+        window._canvas_tabs.setCurrentWidget(window._schematic_tab)
+        drawing = window._schematic_canvas.viewport
+        sim("schematic", "move", lamp, "700", "420")
+        assert drawing.scene.symbol(lamp).position.y() == 420, "The person sees it at once"
+        window._canvas_tabs.setCurrentWidget(window.view)
+        assert window.scene.wire_signatures == kept
+        assert f"{board}.12" in sim("schematic", "rewire", f"{board}.13", f"{board}.12") and window.scene.wire_signatures != kept
+        sim("schematic", "rewire", f"{board}.12", f"{board}.13")
+        assert "is not in the schematic" in sim("schematic", "turn", bread, ok=False)
+        assert "schematic align" in sim("schematic", "paint", ok=False)
+        sim("schematic", "arrange")
+        assert window.scene.schematic_layout is None
+        wire = next(uid for uid, ends in window.scene.wire_signatures.items() if (lamp, "K") in ends)
+        assert "1200,500" in sim("route", wire, "1200,500") and "by hand" in sim("circuit")
+        assert "by hand" not in sim("route", wire, "auto") and "not a place" in sim("route", wire, "12", ok=False)
+        sim("align", "column", lamp, pull)
+        spots = [item.mapRectToScene(item.wire_body()).center().x() for item in
+                 (window.scene.part_items[uid] for uid in (lamp, pull))]
+        assert abs(spots[0] - spots[1]) <= 8, spots
+
         # The code is edited in its file, as in MCU Flasher.
         source.write_text("void setup() { oops }\nvoid loop() {}\n", encoding="utf-8")
         assert "oops" in sim("upload", board, ok=False) and "oops" in window.sketch_panel.editor.toPlainText()
@@ -150,7 +225,7 @@ def check_session(app, folder) -> None:
         assert "held down" in reading and "pin 13 to" in reading and "HIGH" in reading, reading
         assert "5.00 V" in reading or "4.9" in reading, reading  # the multimeter
         assert "mode=OFF" in sim("set", meter, "mode=off") and "short" in sim("set", router, "password=short") + sim("inspect", router)
-        assert "scanning" in sim("phone", phone, "scan") and "idle" in sim("phone", phone, "leave")
+        assert "scanning" in sim("phone", phone) and "scanning" in sim("phone", phone, "leave")
         assert "sees no value" in sim("phone", phone, "read", "0x2A19", ok=False) and "not a phone" in sim("phone", lamp, ok=False)
         sim("release", button)
         sim("press", button, "0.3")
@@ -197,17 +272,21 @@ def check_session(app, folder) -> None:
             app.processEvents()
         window._replace_project(new_project())
         assert "closed this project" in answer(app, late)[1] and page._channel is None
+        window.tabs.setCurrentWidget(page)
+        app.processEvents()
+        ghost = page._channel.root
+        assert ghost.is_dir()
     finally:
         with patch.object(QMessageBox, "question", return_value=QMessageBox.StandardButton.Discard):
             window.close()
-    assert panel.calls[-1] == "shutdown"
+    assert panel.calls[-1] == "shutdown" and not ghost.exists()
     print("The sim command builds, runs and reads a circuit from another program")
 
 
 def check_instructions(folder) -> None:
     root = Path(folder) / "Lantern"
     skills = sorted(path.parent.name for path in (SOURCE / "skills").glob("*/SKILL.md"))
-    assert skills == ["mcu-simulator", "simulator-circuit", "simulator-sketch"]
+    assert skills == ["mcu-simulator", "simulator-circuit", "simulator-schematic", "simulator-sketch"]
     for place in (".agents", ".claude"):
         for name in skills:
             text = (root / place / "skills" / name / "SKILL.md").read_text(encoding="utf-8")
@@ -303,7 +382,8 @@ def main() -> int:
         QSettings.setPath(QSettings.Format.IniFormat, QSettings.Scope.UserScope, home)
         app = QApplication([])
         theme.apply_application_theme(app)
-        with patch("gui.assistant.unavailable", return_value=""):  # this needs no part of MCU Flasher on Windows
+        with (patch("gui.assistant.unavailable", return_value=""),  # this needs no part of MCU Flasher on Windows
+              patch("gui.sketch_project.app_cache_dir", return_value=Path(folder) / "cache")):
             check_session(app, Path(folder))
         check_instructions(folder)
         check_no_window(folder)

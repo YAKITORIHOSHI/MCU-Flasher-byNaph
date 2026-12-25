@@ -1,4 +1,4 @@
-"""MCU Flasher beside MCU Simulator: whose save it was, the Simulate button, and which window opens."""
+"""MCU Flasher beside MCU Simulator: whose save it was, and which window has the sketch."""
 from __future__ import annotations
 
 import os
@@ -7,7 +7,6 @@ import tempfile
 import time
 import unittest
 from pathlib import Path
-from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -20,7 +19,6 @@ from main import web_bridge
 from main.core import simulator_link as link
 from main.core.ai_review import AIEditWatcher, AIReviewManager, flush_review_journals
 from main.core.constants import PROJECT_BUILD_CACHE_DIR
-from main.qt.toolbar import PrimaryToolbar
 
 APP = QApplication.instance() or QApplication([])
 
@@ -102,49 +100,14 @@ class SimulatorLinkChecks(unittest.TestCase):
         link.note_saves(fresh, {"Fresh.ino": "x"})
         self.assertEqual(list(fresh.iterdir()), [])
 
-    def test_simulate_shows_the_open_window_or_starts_one(self):
-        window = Mock(wraps=QWidget())
-        started = []
-        with patch.object(link.subprocess, "Popen", lambda command, **options: started.append((command, options))), \
-                patch.dict(os.environ, {"MCU_FLASHER_APP_ROOT": "x"}):
-            self.assertEqual(link.open_in_simulator(self.project), link.unsupported())
-            host = QWidget()
-            server = link.listen_for_flasher(host, self.project)
-            host.raise_, host.activateWindow = window.raise_, window.activateWindow
-            self.assertEqual(link.open_in_simulator(self.project), "")
-            self.wait(lambda: window.activateWindow.called)
-            server.close()
-            self.assertFalse(link.find_simulator(self.project))
-        if not link.unsupported():
-            (command, options), = started
-            self.assertEqual(command[-1], str(self.project))
-            self.assertTrue(Path(command[-2 if os.name != "nt" else 0]).is_file())
-            self.assertNotIn("MCU_FLASHER_APP_ROOT", options["env"])
-
-    def test_the_button_saves_first_and_follows_the_sketch(self):
-        backend = SimpleNamespace(is_busy=False, active_operation=None, _current_op_phase=None, current_board="", current_port="",
-                                  is_micropython=False, is_ghost_sketch=False, open_in_simulator=Mock(), sketch_dir_path=self.project)
-        toolbar = PrimaryToolbar(backend)
-        self.addCleanup(toolbar.deleteLater)
-        workspace = SimpleNamespace(_editor_panel=Mock(), _ghost_sketch=Mock())
-        with patch.object(toolbar, "_workspace", return_value=workspace), \
-                patch("main.qt.toolbar.unsupported", return_value=""):
-            toolbar._update_action_button_states()
-            self.assertTrue(toolbar.btn_simulate.isEnabled())
-            toolbar.btn_simulate.click()
-            backend.open_in_simulator.assert_not_called()
-            workspace._editor_panel.trigger_save_all.call_args.kwargs["callback"]()
-            backend.open_in_simulator.assert_called_once_with()
-            backend.is_ghost_sketch = True
-            toolbar.btn_simulate.click()
-            self.assertIs(workspace._ghost_sketch.request_save.call_args.kwargs["callback"], backend.open_in_simulator)
-            backend.is_micropython = True
-            toolbar._update_action_button_states()
-            self.assertFalse(toolbar.btn_simulate.isEnabled())
-            self.assertIn("Standard Arduino", toolbar.btn_simulate.toolTip())
-            backend.is_micropython, backend.is_busy = False, True
-            toolbar._update_action_button_states()
-            self.assertFalse(toolbar.btn_simulate.isEnabled())
+    def test_an_open_simulator_window_is_found_and_brought_to_the_front(self):
+        host, window = QWidget(), Mock()
+        server = link.listen_for_flasher(host, self.project)
+        host.raise_, host.activateWindow = window.raise_, window.activateWindow
+        self.assertTrue(link.find_simulator(self.project, show=True))
+        self.wait(lambda: window.activateWindow.called)
+        server.close()
+        self.assertFalse(link.find_simulator(self.project))
 
     def test_a_sketch_open_in_the_simulator_is_not_renamed(self):
         api = self.workspace()

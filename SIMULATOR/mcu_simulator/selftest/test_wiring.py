@@ -21,7 +21,7 @@ from PySide6.QtCore import QRect, QEvent, QPoint, QPointF, QRectF, QSettings, Qt
 from PySide6.QtGui import QColor, QContextMenuEvent, QIcon, QImage, QMouseEvent, QPainter, QWheelEvent
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import (
-    QApplication, QDoubleSpinBox, QGraphicsSceneContextMenuEvent, QLabel, QLineEdit, QMessageBox, QPushButton,
+    QApplication, QComboBox, QDoubleSpinBox, QGraphicsSceneContextMenuEvent, QLabel, QLineEdit, QMessageBox, QPushButton,
     QStyleOptionGraphicsItem,
 )
 
@@ -1870,10 +1870,40 @@ def check_panel_tabs(app) -> None:
             time.sleep(.005)  # the engine's thread lets the button go
         assert button.pos() != spot and not button.part.state()["pressed"] and window._sketch_pages.isVisible(), (
             button.pos(), spot, button.part.state(), servo.sceneBoundingRect(), button.sceneBoundingRect())
+        card = window._part_card
+        click(led, body(led))
+        assert window._sketch_pages.isVisible() and not inspector.isVisible(), "A click on a part leaves the pages alone"
+        assert card.isVisible() and card.part is led.part and outlined() == [led.part.id]
+        assert window.view.hasFocus(), "The canvas must keep its shortcuts"
+        corner = window.view.viewport().rect().topRight()
+        assert (corner - card.geometry().topRight()).manhattanLength() < 40, card.geometry()
+        color = card.findChild(QComboBox)
+        color.setCurrentText("green")
+        color.activated.emit(color.currentIndex())
+        assert led.part.props["color"] == "green"
+        for item in (servo, led):
+            item.setSelected(True)
+        assert not card.isVisible(), "Several parts have no card"
+        scene.clearSelection()
+        click(resistor, body(resistor))
+        ohms = card.findChild(QDoubleSpinBox)
+        assert card.isVisible() and ohms.value() == resistor.part.props["ohms"]
+        ohms.setValue(470)
+        assert resistor.part.props["ohms"] == 470
+        window._update_circuit_editing(editable=False)
+        click(led, body(led))
+        assert card.isVisible() and card.part is led.part, "The card also shows a part of a running circuit"
+        card.refresh(editable=False)
+        assert not card.findChild(QComboBox).isEnabled(), "A run locks the values of a part"
+        window._update_circuit_editing(editable=True)
+        click(resistor, body(resistor))
+        card.close_button.click()
+        assert not card.isVisible() and resistor.isSelected()
+        scene.clearSelection()
+        window._open_page(inspector)
         click(led, body(led))
         assert inspector.isVisible() and outlined() == [led.part.id] and on_show(led.part.id)
-        assert window.view.hasFocus(), "The canvas must keep its shortcuts"
-        window._open_page(window.palette)
+        window._open_page(inspector)
         click(loose, body(loose))
         assert inspector.isVisible() and outlined() == [loose.part.id] and on_show(loose.part.id)
 
@@ -1882,7 +1912,7 @@ def check_panel_tabs(app) -> None:
         assert scene.wire((second, 19), (button.part.id, "P")) and scene.wire((second, 18), (loose.part.id, "S"))
         assert groups() == {"Wired to this board": [button.part.id, loose.part.id]}, groups()
         assert scene.wire((second, "GND"), (MCU, "GND1"))
-        window._open_page(window._serial_pages)
+        window._open_page(inspector)
         click(button, body(button))
         assert window._active_board == second and inspector.isVisible(), "A shared part stays with the open board"
         click(led, body(led))
@@ -1919,7 +1949,7 @@ def check_panel_tabs(app) -> None:
         click(button, body(button))
         assert window._serial_pages.isVisible(), "Pressing a button must not hide the serial monitor"
         click(servo, body(servo))
-        assert inspector.isVisible() and outlined() == [servo.part.id]
+        assert window._serial_pages.isVisible() and card.part is servo.part and outlined() == [servo.part.id]
         window._open_page(window._serial_pages)
         click(scene.board, QPointF(180, 150))
         assert window._serial_pages.isVisible()
@@ -1931,9 +1961,9 @@ def check_panel_tabs(app) -> None:
             window._delete_part(uid)
         app.processEvents()
         assert window._no_board.isVisible() and not pages.isVisible() and not window._board_row.isVisible()
-        window._open_page(window.palette)
+        window._open_page(inspector)
         click(led, body(led))
-        assert inspector.isVisible() and on_show(led.part.id) and not window._board_panel.isVisible()
+        assert on_show(led.part.id) and not window._board_panel.isVisible()
         assert outlined() == [led.part.id] and groups() == {"Components": [*ids[1:], loose.part.id]}
         window._open_page(window._mcu_page)
         window._no_board.button.click()

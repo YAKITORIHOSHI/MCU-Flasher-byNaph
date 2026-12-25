@@ -10,6 +10,7 @@ from __future__ import annotations
 from functools import cache, lru_cache
 import json
 import math
+import time
 from pathlib import Path
 from xml.etree import ElementTree
 
@@ -22,8 +23,10 @@ from PySide6.QtSvg import QSvgRenderer
 
 from gui import theme
 from gui.damage_art import StressMarks
+from gui.wireless import value_text
 from gui.wire_routes import GRID, PITCH, project_on_segment, snap
 from sim.avr.machine import BOARD_PINS, I2C_PINS, SPI_PINS, UNO_3V3, UNO_GROUND, UNO_RESET, UNO_VCC, UNO_VIN
+from sim.bluetooth import uuid_name
 from sim.esp32 import ESP_BOARDS
 from sim.pinhub import MCU
 from sim.parts import create_part
@@ -967,6 +970,10 @@ class TftItem(PartItem):
         self._shown = None
         self._image = None
 
+    def refresh(self) -> None:
+        self.part.sample_picture(time.monotonic())
+        super().refresh()
+
     def _layout_pads(self) -> None:
         self._pads = [Pad(name, QPointF(35 + 15 * index, 10), info["label"])
                       for index, (name, info) in enumerate(self.part.terminals().items())]
@@ -1274,26 +1281,49 @@ class RouterItem(WirelessItem):
 
 
 class PhoneItem(WirelessItem):
-    WORDS = {"idle": "Bluetooth", "scanning": "Looking…", "connecting": "Connecting…", "connected": "Connected"}
+    """Its screen lists every Bluetooth device around, or the values of the one that it is connected to."""
+    ROWS, ROW, TOP = 6, 36, 88
 
     def draw_body(self, painter, rect):
         _draw_svg(painter, _component_svg("WIRELESS/phone.svg"), rect)
-        state = self.part.state()
-        connected = state["state"] == "connected"
-        center = QPointF(45, 58)
-        painter.setPen(Qt.PenStyle.NoPen)
-        painter.setBrush(QColor("#2f8cff" if state["state"] != "idle" else "#3f5a7a"))
-        painter.drawEllipse(center, 17, 17)
-        painter.setPen(QPen(QColor("#ffffff"), 2, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin))
-        painter.drawPolyline([center + QPointF(x, y) for x, y in ((-5, -5), (5, 5), (0, 10), (0, -10), (5, -5), (-5, 5))])
-        painter.setPen(QColor("#ffffff"))
+        view = self.part.view
+        if view.state == "scanning":
+            title = "Bluetooth"
+            rows = [(name, detail, bool(address)) for name, detail, address in self.part.nearby()]
+            status = "Devices nearby" if rows else "Add an ESP32 board"
+        else:
+            title = view.device
+            rows = [(uuid_name(one.uuid) or one.uuid, value_text(one.value) or "Not read yet", one.value is not None)
+                    for one in view.characteristics]
+            status = "Connecting…" if view.state == "connecting" else "Connected"
         font = QFont(painter.font())
-        for text, top, size in ((self.WORDS[state["state"]], 82, 9),
-                                (state["device"] if connected else f"{state['found']} found" if state["found"] else "", 97, 8)):
+
+        def write(text, x, y, size, ink, bold=False):
             font.setPixelSize(size)
+            font.setBold(bold)
             painter.setFont(font)
-            painter.drawText(QRectF(10, top, 70, 14), Qt.AlignmentFlag.AlignCenter,
-                             QFontMetricsF(font).elidedText(text, Qt.TextElideMode.ElideRight, 70))
+            painter.setPen(QColor(ink))
+            painter.drawText(QRectF(x, y, 160 - x, size + 6), Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter,
+                             QFontMetricsF(font).elidedText(text, Qt.TextElideMode.ElideRight, 160 - x))
+
+        center = QPointF(37, 58)
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(QColor("#2f8cff"))
+        painter.drawEllipse(center, 15, 15)
+        painter.setPen(QPen(QColor("#ffffff"), 1.8, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin))
+        painter.drawPolyline([center + QPointF(x, y) for x, y in ((-4, -4), (4, 4), (0, 8), (0, -8), (4, -4), (-4, 4))])
+        write(title, 60, 41, 13, "#ffffff", True)
+        write(status, 60, 59, 10, "#a9c4e4")
+        shown = rows if len(rows) <= self.ROWS else rows[:self.ROWS - 1]
+        for number, (name, detail, on) in enumerate(shown):
+            y = self.TOP + number * self.ROW
+            painter.setPen(Qt.PenStyle.NoPen)
+            painter.setBrush(QColor(255, 255, 255, 34 if on else 14))
+            painter.drawRoundedRect(QRectF(20, y, 139, self.ROW - 4), 7, 7)
+            write(name, 28, y + 1, 11, "#ffffff" if on else "#9fb0c3", True)
+            write(detail, 28, y + 15, 9, "#a9c4e4" if on else "#8296ad")
+        if len(shown) < len(rows):
+            write(f"and {len(rows) - len(shown)} more in Inspector", 28, self.TOP + len(shown) * self.ROW + 6, 10, "#a9c4e4")
 
 
 class ACSupplyItem(DCSupplyItem):
@@ -1340,13 +1370,13 @@ def _marked_pins(artwork, headers):
     return found
 
 
-RED, GREEN, BLUE, AMBER = "#ff3b30", "#2fd566", "#3d8bff", "#ffc359"
+RED, GREEN, BLUE = "#ff3b30", "#2fd566", "#3d8bff"
 DATA_RGB = 0x8b3dff  # BLUE as an RGB LED takes it, 0xGGRRBB
 # Each board's lamps: the lens (x, y, width, height) in the drawing's own units, and its colour when lit.
 # The RGB LED shows the colour that the sketch sends it.
 BOARD_LAMPS = {
     "uno": {"on": (2267.5, 630, 65, 36, RED), "l": (1059.5, 414, 65, 36, RED),
-            "tx": (1059.5, 643, 65, 36, AMBER), "rx": (1059.5, 729, 65, 36, AMBER)},
+            "tx": (1059.5, 643, 65, 36, RED), "rx": (1059.5, 729, 65, 36, RED)},
     "esp32": {"on": (207, 747, 18, 14, RED), "data": (263, 747, 18, 14, BLUE)},
     "esp32-devkit-v4": {"on": (135, 508.6, 4.3, 13.2, RED), "data": (164.4, 508.6, 4.3, 13.2, BLUE)},
     "esp32s3": {"on": (194.5, 473.2, 10.8, 19.7, RED), "tx": (223.2, 473.2, 10.8, 19.7, GREEN),

@@ -27,7 +27,7 @@ The canvas is an open map. This is an owner's rule, so never bring back a scroll
 What a person can count on:
 
 - A wire stays attached when its part moves, turns or is mirrored.
-- Bends placed by hand stay. Automatic wires find a new way around parts after a drop.
+- Bends placed by hand stay, also those of `gui/circuit_canvas.py::CircuitScene.lead_wire`. Automatic wires find a new way around parts after a drop.
 - A crossing is not a connection. It is drawn as a bridge, also between two wires of one net. A junction is a connection and has a dot.
 - Supply nets are red and ground nets are black unless the person picks a color. Signals and buttons never change a wire's color. Only the charge markers show what flows.
 - Charge markers follow the wire and show the PWM value. The person can hide them.
@@ -50,6 +50,7 @@ Routing is in `gui/wire_routes.py`. `gui/wire_routes.py::route_wire` finds the p
 - Moving, turning, mirroring and shifting lines change only the drawing. They work at any time, can be undone and are saved with the project.
 - Dragging a wire's end to another pin changes the real circuit through `gui/main_window.py::MainWindow._rewire_schematic`, and only while stopped.
 - **Nothing in the schematic deletes a part or a wire.** This is an owner's rule, so add no delete key or menu entry there.
+- An assistant arranges it with `sim schematic`. `gui/schematic_view.py::CircuitSchematic.lead` takes a wire through chosen corners, and `gui/schematic_view.py::CircuitSchematic.problems` names what overlaps or crosses.
 - Symbols come from the electronic symbol set in `../src/assets/simulator_models`. `gui/schematic_view.py::_device_symbol` picks the shape, and a part without one gets a box with its pins.
 - References such as R1 or D2 come from `gui/schematic_view.py::_REFERENCES`.
 - Print draws the page as vectors, through `gui/printout.py::save_pdf`.

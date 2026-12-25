@@ -326,6 +326,21 @@ class TerminalScrollChecks(unittest.TestCase):
             QTest.keyClick(target, key)
         self.wait_for(lambda: self.js('auditInput.join("")') == '\r\r', 'An ordinary Enter must submit once')
 
+    def test_webgl_draws_only_with_a_graphics_card(self):
+        self.load_renderer('linux')
+        source = (ROOT / 'src/editor/terminal_links.js').read_text(encoding='utf-8')
+        for card in (True, False):  # the source again, because it asks for the card once
+            drawn = self.js('''(card => {
+              let addons = 0;
+              HTMLCanvasElement.prototype.getContext = (kind, options) =>
+                card || !options?.failIfMajorPerformanceCaveat ? {getExtension: () => null} : null;
+              window.WebglAddon = {WebglAddon: class { constructor() { addons += 1; } onContextLoss() {} dispose() {} }};
+              ''' + source + '''
+              window.mcuTerminalEngine({options: {theme: {background: '#10151c'}}, loadAddon() {}, unicode: {}});
+              return addons;
+            })(''' + json.dumps(card) + ')')
+            self.assertEqual(drawn, int(card), 'WebGL on the processor is slower than the DOM renderer')
+
     def test_windows_enter_always_submits(self):
         self.check_enter_always_submits('windows')
 
