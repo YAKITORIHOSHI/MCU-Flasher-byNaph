@@ -100,7 +100,7 @@ def main(argv: list[str] | None = None) -> int:
         from gui.projects import open_project
         from main.core.simulator_link import find_simulator
         if find_simulator(path if path.is_dir() else path.parent, show=True):
-            return 0  # MCU Flasher's Simulate button, for a sketch that is open here already
+            return 0  # this sketch is open here already
         try:
             project = open_project(path)
         except (OSError, ValueError, RecursionError) as error:

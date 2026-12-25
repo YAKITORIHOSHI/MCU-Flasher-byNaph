@@ -12,12 +12,19 @@ This is a part of `simulator-user-rules`. The same goes here: only the owner can
 - **Asked:** 2026-12-22, a top tab MCU with a row of board tabs, where each board has its own sketch, serial and so on, and a tab Components: "This will hold and contain all components". On 2026-12-24: "Copy the AI on MCU Flasher MAIN and add it on together with Components and MCU TABS." On 2026-12-25: "Move the Inspector TAB together with MCU, AI, and Components."
 - **Where:** `gui/main_window.py::MainWindow._build_ui`, `gui/board_tabs.py::BoardTabs`, `gui/component_library.py::ComponentLibrary` and `gui/assistant.py::AssistantPage`.
 - **Guard:** `selftest/test_wiring.py::check_panel_tabs`.
-- **Ours:** clicking a part or a board on the canvas switches tabs, and dragging one does not.
+- **Ours:** clicking a board on the canvas opens its tab under MCU. Clicking a part, and dragging anything, leaves the tabs alone.
+
+### A chosen part shows its card on the map, and the Inspector stays where it is
+
+- **Asked:** 2026-12-25, "It was disturbing that the Inspector will get the focused when users clicked an component, please don't do that", with a picture of Tinkercad: "see that container display on the top showing the selected component info? That's more like it."
+- **Where:** `gui/part_card.py::PartCard` and `gui/main_window.py::MainWindow._selection_changed`.
+- **Guard:** `selftest/test_wiring.py::check_panel_tabs`.
+- **Ours:** the card floats at the top right of the map with the part's readings, controls and properties, and takes the left corner when the part lies under it. An Inspector that is open already scrolls to the part. Play clears the selection, so the card closes until the next click.
 
 ### The Inspector follows the chosen board and shows its parts
 
 - **Asked:** 2026-12-22, about the part Inspector under the library: "Why does the inspector on Components TAB?" Since 2026-12-25 it is a tab of its own.
-- **Where:** `gui/main_window.py::MainWindow._sync_inspector` fills it, `gui/inspector.py::boards_by_part` decides which parts belong to a board, and `gui/main_window.py::MainWindow._inspect` opens it after a click.
+- **Where:** `gui/main_window.py::MainWindow._sync_inspector` fills it, `gui/inspector.py::boards_by_part` decides which parts belong to a board, and `gui/main_window.py::MainWindow._inspect` lets an open one follow a click.
 - **Guard:** `selftest/test_wiring.py::check_panel_tabs`.
 - **Ours:** a part wired to several boards is listed under each. Wireless parts and parts without a board have headings of their own, and without any board it lists all parts.
 
@@ -59,7 +66,14 @@ This is a part of `simulator-user-rules`. The same goes here: only the owner can
 - **Asked:** 2026-12-24, "This AI must be able to edit codes just like on the MAIN and can do wiring and even place components - more on to that, it should have full access on compile and upload on simulator to monitor if the provided code by them were working as intended, it can read the inspector and serial monitor and even screenshot the whole simulator map and schematic as well. Lastly, add the skills needed so that AI will be aware on what are their permission and control across the project."
 - **Where:** `gui/assistant.py::AssistantPage` shows MCU Flasher's own assistant panel, `gui/assistant_commands.py::Commands` does what it asks for, and `assistant/AGENTS.md` with the skills beside it says what it may do. See `simulator-assistant`.
 - **Guard:** `selftest/test_assistant.py::check_session` and `selftest/test_assistant.py::check_instructions`.
-- **Ours:** it asks through a program named `sim` and works in a saved project only. It cannot open, rename or delete a project.
+- **Ours:** it asks through a program named `sim`. It cannot open, rename or delete a project.
+
+### The AI tab works on a Ghost Sketch
+
+- **Asked:** 2026-12-25, "Users should be able to use the AI TAB even if they are working on an ghost sketch."
+- **Where:** `gui/sketch_project.py::GhostFolder`, `gui/main_window.py::MainWindow._keep_in_ghost_folder` and `gui/sketch_project.py::GhostFolder.publish`.
+- **Guard:** `selftest/test_assistant.py::check_ghost`.
+- **Ours:** the unsaved project gets a folder in the app's cache when the AI tab opens. Saving moves the work into the chosen folder, and closing without saving removes it.
 
 ### The assistant's terminal belongs to the window
 
@@ -67,6 +81,13 @@ This is a part of `simulator-user-rules`. The same goes here: only the owner can
 - **Where:** `gui/windows_assistant.py::WindowsAssistant` and `gui/assistant_terminal.py::install`.
 - **Guard:** `selftest/test_assistant.py::check_windows_terminal`.
 - **Ours:** we read this as the look: this window's theme and glass, round edges, and a change of theme while it runs. On Linux it already was like this.
+
+### The assistant's terminal is as quick as VS Code's
+
+- **Asked:** 2026-12-25, "AI CLI on AI TAB was not properly optimized so please double check if it was good already?. Optimize the AI CLI for windows".
+- **Where:** `mcuTerminalEngine` in `../src/editor/terminal_links.js` chooses how it is drawn, and `../src/modules/dedicated_AI.py` carries the text.
+- **Guard:** `selftest/test_assistant.py::check_windows_terminal` and MCU Flasher's `../direct/verify_terminal_scroll.py`.
+- **Ours:** it is xterm.js, the engine of VS Code. WebGL draws it only on a PC with a graphics card. Without one, a busy dark screen went from about 7 to 60 pictures a second on the Windows test PC. A key shows after 2 to 3 ms.
 
 ### The Serial Monitor has a baud rate
 

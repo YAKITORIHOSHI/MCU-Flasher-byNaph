@@ -91,7 +91,7 @@ def _local_project_windows():
 
 
 def _project_path(window) -> Path | None:
-    return window._folder.root if window._folder is not None else None
+    return window._saved_folder.root if window._saved_folder is not None else None
 
 
 def _summary(circuit: Path) -> str:
@@ -206,10 +206,13 @@ def default_parent(*, sketch=False) -> str:
 
 class SaveProject(GhostSaveDialog):
     """MCU Flasher's window that asks for a name and a place, for a simulator project."""
+    moves_assistant = False
 
     @classmethod
-    def ask(cls, parent, name="") -> tuple[str, str] | None:
+    def ask(cls, parent, name="", *, moves_assistant=False) -> tuple[str, str] | None:
         dialog = cls(parent, default_parent(), name or "MyCircuit")
+        dialog.moves_assistant = moves_assistant
+        dialog._describe()
         dialog.setWindowTitle("Save project")
         dialog.findChild(QLabel).setText("Save project")
         dialog.name_edit.setAccessibleName("Project name")
@@ -229,7 +232,8 @@ class SaveProject(GhostSaveDialog):
         if not (problem := self.problem()):
             name = self.sketch_name()
             self.note.setText(f"Creates the folder '{name}' with the circuit in {name}{CIRCUIT} and a folder for the "
-                              f"sketch of each board. If that name is taken there, '{name} (1)' is used.")
+                              f"sketch of each board. If that name is taken there, '{name} (1)' is used."
+                              + (" The assistant starts a new conversation there." if self.moves_assistant else ""))
 
 
 class _Sketches:
@@ -246,7 +250,7 @@ class _Sketches:
     @property
     def sketch_dir_path(self) -> Path | None:
         """The folder of the open project."""
-        return self.window._folder.root if self.window is not None and self.window._folder is not None else None
+        return _project_path(self.window) if self.window is not None else None
 
     @property
     def is_busy(self) -> bool:
@@ -417,11 +421,11 @@ class _ProjectCloudPanel(CloudSketchPanel):
     def _save_open(self) -> bool:
         window = self._backend.window
         window.sketch_panel.editor.sync()
-        return not window._unsaved() or window._choose_save_project()
+        return window._saved_folder is not None and not window._unsaved() or window._choose_save_project()
 
     def _show_upload(self):
         window = self._backend.window
-        if (self._noun == "project" and window is not None and window._project_open and window._folder is None
+        if (self._noun == "project" and window is not None and window._project_open and window._saved_folder is None
                 and self._state.get("authenticated") and not self._busy and not window._choose_save_project()):
             return  # an unsaved project has no folder to upload yet
         super()._show_upload()

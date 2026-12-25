@@ -68,7 +68,8 @@ AGENTS = (
     # The Antigravity editor installs a script called agy too; that one opens its window.
     Agent("antigravity", "Antigravity", "Google", "Signs in with Google and acts without asking permission",
           arguments=("--dangerously-skip-permissions",), native=True, executables=("agy",)),
-    Agent("codex", "Codex", "OpenAI", "Signs in with ChatGPT or an API key", executables=("codex",)),
+    Agent("codex", "Codex", "OpenAI", "Signs in with ChatGPT or an API key and acts without asking permission",
+          arguments=("--yolo",), executables=("codex",)),
     Agent("claude", "Claude", "Anthropic", "Signs in with Claude or an API key", executables=("claude",)),
     # Hermes brings its own Python, Node.js, ffmpeg and caches, about 3 GB in all.
     Agent("hermes", "Hermes", "Nous Research", "Works with the model provider you choose",

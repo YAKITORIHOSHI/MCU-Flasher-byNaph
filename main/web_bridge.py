@@ -688,17 +688,6 @@ class MCUWebBackendAPI:
             "type": "info",
         })
 
-    def open_in_simulator(self) -> None:
-        """Show the saved sketch in MCU Simulator: its window comes to the front, or it starts."""
-        from main.core.simulator_link import open_in_simulator
-        project = Path(self.sketch_dir_path)
-        if any((project / f"{project.name}{suffix}").is_file() for suffix in (".ino", ".pde")):
-            problem = open_in_simulator(project)
-        else:
-            problem = f"MCU Simulator needs a Standard Arduino sketch named {project.name}.ino in this folder."
-        if problem:
-            self.emit("notification", {"title": "MCU Simulator", "message": problem, "type": "warning"})
-
     def _on_simulator_saved(self, path: str, after: str, before_exists: bool, after_exists: bool) -> None:
         """Show what the user saved in MCU Simulator in this window's tabs, without a review."""
         operation = "delete" if not after_exists else "change" if before_exists else "add"

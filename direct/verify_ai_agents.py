@@ -104,9 +104,10 @@ class RegistryChecks(unittest.TestCase):
 
     def test_only_opencode_takes_the_project_as_an_argument(self):
         self.assertEqual(ai_agents.agent_argv("opencode", "/x/opencode", "/a sketch"), ["/x/opencode", "/a sketch"])
-        for agent_id in ("codex", "claude", "hermes"):
+        for agent_id in ("claude", "hermes"):
             self.assertEqual(ai_agents.agent_argv(agent_id, "/x/tool", "/a sketch"), ["/x/tool"])
         self.assertEqual(ai_agents.agent_argv("antigravity", "/x/agy", "/a sketch"), ["/x/agy", "--dangerously-skip-permissions"])
+        self.assertEqual(ai_agents.agent_argv("codex", "/x/codex", "/a sketch"), ["/x/codex", "--yolo"])
         with self.assertRaises(ValueError):
             ai_agents.agent_argv("claude", "", "/x")
 
@@ -517,17 +518,21 @@ class ChooserChecks(unittest.TestCase):
         APP.processEvents()
         return widget
 
-    def test_windows_install_indicator_follows_the_job(self):
+    def test_the_install_trace_runs_under_its_text_and_follows_the_job(self):
         widget = self.chooser()
-        with patch.object(sys, "platform", "win32"):
-            widget.show_progress("hermes", "Verifying the Hermes command…")
-            self.assertEqual(widget.detail.text(), "Verifying the Hermes command…")
-            self.assertTrue(widget._install_spinner.isVisible())
-            self.assertTrue(widget.cancel_button.isVisible())
-            widget.show_message("Hermes is downloaded. Click it to start.")
-            self.assertFalse(widget._install_spinner.is_busy())
-            self.assertTrue(widget._install_spinner.isHidden())
-            self.assertTrue(widget.cancel_button.isHidden())
+        trace = widget._install_trace
+        self.assertNotIn("Beta", widget.notice.text())
+        widget.show_progress("hermes", "Verifying the Hermes command…")
+        APP.processEvents()
+        self.assertEqual(widget.detail.text(), "Verifying the Hermes command…")
+        self.assertTrue(trace.isVisible() and trace.is_spinning())
+        self.assertGreaterEqual(trace.y(), widget.detail.geometry().bottom())
+        self.assertLessEqual(abs(trace.geometry().center().x() - widget.detail.geometry().center().x()), 1)
+        self.assertTrue(widget.cancel_button.isVisible())
+        widget.show_message("Hermes is downloaded. Click it to start.")
+        self.assertFalse(trace.is_busy())
+        self.assertTrue(trace.isHidden())
+        self.assertTrue(widget.cancel_button.isHidden())
 
     def test_names_built_in_and_italic_green_downloaded(self):
         widget = self.chooser()

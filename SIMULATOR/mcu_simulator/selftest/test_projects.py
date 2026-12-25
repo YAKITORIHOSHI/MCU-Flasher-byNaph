@@ -190,7 +190,7 @@ def check_original_sketch(app, root: Path) -> None:
     text = lambda: window.sketch_panel.current_sketch().text
     answer = lambda take: patch.object(MainWindow, "_ask_version", return_value=take)
     try:
-        assert find_simulator(sketch), "The Simulate button of MCU Flasher finds this window"
+        assert find_simulator(sketch), "A second start with the same sketch finds this window"
         project = save_as(window, root, "Copying")
         copy = project / "sketches" / "Original"
         assert (copy / "data" / "logo.png").read_bytes() == b"\x89PNG\xff" and not (copy / "AGENTS.md").exists()

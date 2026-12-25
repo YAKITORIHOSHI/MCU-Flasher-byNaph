@@ -1,15 +1,13 @@
 """MCU Flasher and MCU Simulator working on one sketch folder.
 
-MCU Flasher opens the sketch in the Simulator or brings its window to the front. The Simulator
-notes the text it saves, so MCU Flasher shows it in its tabs instead of asking to review an AI edit.
+The Simulator notes the text it saves, so MCU Flasher shows it in its tabs instead of asking to
+review an AI edit. Each app can find the Simulator window that has a sketch open.
 """
 from __future__ import annotations
 
 import hashlib
 import json
 import os
-import platform
-import subprocess
 import sys
 from pathlib import Path
 
@@ -20,9 +18,6 @@ ROOT = Path(__file__).resolve().parents[2]
 ASSISTANT_FOLDER = ".mcu_simulator"
 _NOTE = "simulator_saves.json"
 _KEPT = 8  # texts remembered for each file: MCU Flasher can look only after several quick saves
-# Set by one app for itself; the other one starts with its own.
-_PRIVATE = ("PYTHONHOME", "PYTHONPATH", "QT_QUICK_BACKEND", "MCU_SIM_SITE", "MCU_FLASHER_WORKSPACE_RUNTIME",
-            "MCU_FLASHER_OFFLINE_RUNTIME", "MCU_FLASHER_APP_ROOT", "MCU_FLASHER_GUI_LOG", "PIP_NO_INDEX")
 
 
 # ── What the Simulator saved ─────────────────────────────────────────────────
@@ -66,15 +61,7 @@ def saved_by_simulator(project: Path, name: str, text: str | None) -> bool:
     return isinstance(saves, list) and ("" if text is None else _digest(text)) in saves
 
 
-# ── Opening the sketch in the Simulator ──────────────────────────────────────
-
-def unsupported() -> str:
-    """Why this computer cannot run the Simulator, or ""."""
-    machine = platform.machine().lower()
-    if sys.platform not in ("win32", "linux") or machine not in ("x86_64", "amd64"):
-        return "MCU Simulator runs on 64-bit AMD and Intel computers (AMD64) with Windows or Linux."
-    return "" if (ROOT / "SIMULATOR").is_dir() else "This copy of MCU Flasher came without its SIMULATOR folder."
-
+# ── Finding the Simulator's window ──────────────────────────────────────
 
 def _server_name(project: Path) -> str:
     folder = os.path.normcase(str(Path(project).resolve()))
@@ -122,28 +109,3 @@ def listen_for_flasher(window, project: Path):
         QLocalServer.removeServer(_server_name(project))  # left by a Simulator that was killed
         server.listen(_server_name(project))
     return server
-
-
-def simulator_command(project: Path) -> list[str]:
-    folder = ROOT / "SIMULATOR"
-    return [str(folder / "WINDOWS.exe"), str(project)] if sys.platform == "win32" else \
-        ["/bin/bash", str(folder / "run.sh"), str(project)]
-
-
-def _start(command: list[str]) -> str:
-    environment = {key: value for key, value in os.environ.items() if key not in _PRIVATE}
-    options = ({"creationflags": subprocess.CREATE_NO_WINDOW} if sys.platform == "win32"
-               else {"start_new_session": True})
-    try:
-        subprocess.Popen(command, cwd=ROOT, env=environment, stdin=subprocess.DEVNULL,
-                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, **options)
-    except OSError as error:
-        return str(error)
-    return ""
-
-
-def open_in_simulator(project: Path) -> str:
-    """Show the saved sketch in MCU Simulator. Returns why that did not work, or ""."""
-    if find_simulator(project, show=True):
-        return ""
-    return unsupported() or _start(simulator_command(project))

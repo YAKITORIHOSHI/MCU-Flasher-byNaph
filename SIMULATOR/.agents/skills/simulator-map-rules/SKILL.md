@@ -92,3 +92,10 @@ This is a part of `simulator-user-rules`. The same goes here: only the owner can
 - **Where:** `gui/schematic_editor.py::SchematicViewport`, `gui/schematic_view.py::CircuitSchematic` and `gui/main_window.py::MainWindow._rewire_schematic`.
 - **Guard:** `selftest/test_wiring.py::check_schematic_editing`.
 - **Ours:** rewiring needs a stopped simulation, moving does not. Undo works, and the arrangement is saved with the project.
+
+### The AI can see and rearrange the schematic and the map
+
+- **Asked:** 2026-12-25, "Add skills and authority for AI to rework the schematic wiring part, they should be able to see it and re-arrange the wirings and the components placement or alignment."
+- **Where:** `gui/assistant_commands.py::Commands.do_schematic`, `gui/assistant_commands.py::Commands.do_route`, `gui/assistant_commands.py::Commands.do_align` and the assistant's own skill in `assistant/skills/simulator-schematic`.
+- **Guard:** `selftest/test_assistant.py::check_session`.
+- **Ours:** it reads the drawing as text, with every overlap and crossing named, and looks at a picture. It cannot delete anything in the schematic either.

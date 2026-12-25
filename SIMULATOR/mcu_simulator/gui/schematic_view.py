@@ -12,8 +12,9 @@ from PySide6.QtGui import QColor, QFontMetricsF, QPainterPath, QPen, QTransform
 from PySide6.QtSvg import QSvgRenderer
 
 from gui.canvas_items import MODEL_ART
-from gui.schematic_routes import CHOICES, LEAD, Link, Tree, attach, blocked, dots, follow, join, on_tree, overlaps, shift
-from gui.wire_routes import project_on_segment, route_wire
+from gui.schematic_routes import (CHOICES, LEAD, Link, Tree, attach, blocked, dots, follow, join, on_tree, overlaps, shift,
+                                  trim)
+from gui.wire_routes import project_on_segment, route_via, route_wire
 from main.qt.sketch_tools.wiring_scene import Segment, _label, _trace_paths
 from sim.avr.machine import BOARD_PINS, UNO_3V3, UNO_GROUND, UNO_RESET, UNO_VCC, UNO_VIN
 from sim.parts.basic import BreadboardPart, ResistorPart
@@ -656,6 +657,55 @@ class CircuitSchematic:
         self.trees[net] = self._route(net)
         self.arranged = True
         self._finish()
+
+    def lead(self, pin, places):
+        """Lead the wire of a pin through ``places``. False when the pin has no wire of its own, because its net
+        starts there and every other pin runs to it."""
+        net = self.pin_nets[pin]
+        tree = self.trees[net]
+        if pin == tree.root and len(tree.links) == 1:  # one wire between two pins, told from its other end
+            pin, places = tree.links[0].pin, places[::-1]
+        index = next((index for index, link in enumerate(tree.links) if link.pin == pin), None)
+        if index is None:
+            return False
+        if index:
+            runs = tree.segments(index)
+            x, y = places[-1]
+            end = (min((project_on_segment(a, b, (x, y)) for a, b in runs), key=lambda spot: hypot(spot[0] - x, spot[1] - y)),)
+        else:
+            end = self._anchors[tree.root]
+        points = route_via(self._anchors[pin], end, places)
+        tree.links[index].points = trim(points, tree.segments(index)) if index else points
+        tree.links[index].manual = True
+        self._adapt(net, tree)
+        self.arranged = True
+        self._finish()
+        return True
+
+    def problems(self) -> list[str]:
+        """What makes the drawing hard to read: things that lie on each other, and wires that cross."""
+        found = []
+        areas = [(symbol.uid, symbol.rect, symbol.rect.united(symbol.title_rect())) for symbol in self.symbols]
+        for index, (uid, _, area) in enumerate(areas):
+            found += [f"{uid} and {other} overlap" for other, _, there in areas[index + 1:] if area.intersects(there)]
+        nets = [(net, [*tree.segments(), *(self._stubs[pin] for pin in self.nets[net])]) for net, tree in self.trees.items()]
+        for index, (net, runs) in enumerate(nets):
+            found += [f"a wire of {self.names[net]} runs over {uid}" for uid, body, _ in areas
+                      if any(blocked(a, b, [body.getCoords()]) for a, b in self.trees[net].segments())]
+            for other, there in nets[index + 1:]:
+                names = f"{self.names[net]} and {self.names[other]}"
+                if any(overlaps(pair, there) for pair in runs):
+                    found.append(f"wires of {names} lie on each other")
+                for a, b in runs:
+                    for c, d in there:
+                        if (a[0] == b[0]) != (c[0] == d[0]):
+                            (x, _), (_, y) = (a, c) if a[0] == b[0] else (c, a)
+                            if (min(a[0], b[0], c[0], d[0]) < x < max(a[0], b[0], c[0], d[0])
+                                    and min(a[1], b[1], c[1], d[1]) < y < max(a[1], b[1], c[1], d[1])
+                                    and blocked(a, b, [(x - 1, y - 1, x + 1, y + 1)])
+                                    and blocked(c, d, [(x - 1, y - 1, x + 1, y + 1)])):
+                                found.append(f"{names} cross at {x:g},{y:g}")
+        return found
 
     # ── saved arrangement ────────────────────────────────────────────────────
     def _reference(self, key):

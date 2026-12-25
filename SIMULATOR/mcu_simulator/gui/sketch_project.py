@@ -6,14 +6,17 @@ from pathlib import Path
 import os
 import re
 import shutil
+import tempfile
+import time
 
 from main.core.file_utils import WEB_EXTENSIONS, WEB_FOLDER, is_app_instruction_note, write_source_text
 from main.core import secret_keys
 from main.core.cloud_sketch_service import LINK_NAME
 from main.core.constants import PROJECT_BUILD_CACHE_DIR, is_application_codebase_dir
 from main.core.ghost_sketch import sketch_name_problem
-from main.core.simulator_link import note_saves
+from main.core.simulator_link import find_simulator, note_saves
 from main.core.sketch_project import arduino_entrypoints, defines_asm_main, defines_c_main
+from src.modules.platform_runtime import app_cache_dir
 
 ENTRY_EXTENSIONS = (".ino", ".pde")
 SOURCE_EXTENSIONS = (".c", ".cpp", ".S", ".h", ".hpp", ".hh", ".tpp", ".ipp", ".inc")
@@ -386,3 +389,42 @@ class ProjectFolder:
         """Whether something else, such as a file sync, replaced the circuit."""
         stamp = self._read_stamp()
         return stamp is not None and stamp != self._stamp
+
+
+class GhostFolder(ProjectFolder):
+    """Where the files of an unsaved project are while an assistant works on it: a folder in the app's own cache."""
+
+    @classmethod
+    def make(cls) -> "GhostFolder":
+        store = app_cache_dir() / "simulator-ghosts"
+        store.mkdir(parents=True, exist_ok=True)
+        for left in store.glob("ghost-*"):  # from a Simulator that was killed a week ago or more
+            if time.time() - left.stat().st_mtime > 7 * 86400 and not find_simulator(left / "GhostSketch"):
+                shutil.rmtree(left, ignore_errors=True)
+        return cls.create(Path(tempfile.mkdtemp(prefix="ghost-", dir=store)), "GhostSketch")
+
+    def changed(self) -> bool:
+        return False  # its circuit is only a copy of the open one
+
+    def has_notes(self) -> bool:
+        """Whether something is here that belongs to no board, such as a plan that the assistant wrote."""
+        own = {SKETCHES, "AGENTS.md", self.circuit.name}
+        return any(path.name not in own and not path.name.startswith(".") for path in self.root.iterdir())
+
+    def publish(self, parent: Path, name: str, folders) -> ProjectFolder:
+        """Copy the project to the place that the person chose, and move its open ``folders`` there."""
+        root = _free_folder(parent, name)
+        try:
+            shutil.copytree(self.root, root, symlinks=True)
+            circuit = (root / self.circuit.name).rename(root / f"{root.name}{CIRCUIT}")
+        except OSError:
+            shutil.rmtree(root, ignore_errors=True)
+            raise
+        for folder in folders:
+            folder.root = root / folder.root.relative_to(self.root)
+        project = ProjectFolder(circuit)
+        project.mark()
+        return project
+
+    def remove(self) -> None:
+        shutil.rmtree(self.root.parent, ignore_errors=True)

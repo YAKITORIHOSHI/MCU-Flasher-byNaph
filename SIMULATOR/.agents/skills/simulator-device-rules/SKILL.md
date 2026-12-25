@@ -1,0 +1,50 @@
+---
+name: simulator-device-rules
+description: The owner's own decisions about displays, WiFi and Bluetooth in MCU Simulator, such as the LCD, the TFT and its speed, the router and the phone, each with their words, the code and the test that holds it. Read before any change to those, and add new decisions about them here.
+---
+
+# What the owner decided about displays and the radio
+
+This is a part of `simulator-user-rules`. The same goes here: only the owner can change a rule, the newest word wins, and every rule has the same lines.
+
+### The LCD works with and without the I2C board
+
+- **Asked:** 2026-12-25, "Make the LCD work for both with or without I2C, see '.../src/assets/simulator_models/COMPONENTS/LCD' for the svg reference and rework it so it can be usable on the simulator."
+- **Where:** `sim/parts/displays.py::Hd44780Part` and `sim/parts/displays.py::I2cLcdPart`, drawn by `gui/canvas_items.py::LcdItem`.
+- **Guard:** `selftest/test_components.py::test_sketch` and `selftest/test_components.py::test_display_pins`.
+- **Ours:** the I2C board is a PCF8574 with the addresses 0x20 to 0x27 and 0x38 to 0x3F, with a backlight.
+
+### The GMT130-V1.0 display works, and its libraries come with setup
+
+- **Asked:** 2026-12-25, "add the 'GMT130-V1.0' with 'Driver IC: ST7789', and it only means that on this will now included on bootstrap download just like how ArduinoOTA includes on bootstrap for both main and lite flashers."
+- **Where:** `sim/parts/displays.py::TftPart`, `sim/engine.py::SimulatorEngine._spi_display`, and `../src/modules/default_board_folders.py::ensure_default_libraries` for the download.
+- **Guard:** `selftest/test_components.py::test_sketch` and `../direct/verify_default_board_folders.py`.
+- **Ours:** ST7789 AVR and Adafruit's ST7789 library with the two it needs, one release each. Resources can update them.
+
+### The TFT shows pictures in real time, with its refresh rate and FPS
+
+- **Asked:** 2026-12-25, "The GMT display refresh-rate were so slow, it should be real-time fast when used on ESP32-S3. Fix and it should work as intended, even on MCU this TFT also has a FPS and Refresh Rate."
+- **Where:** `esp32_link/link.c` sends many transfers in one frame, `sim/parts/displays.py::TftPart.spi_bytes` takes whole runs of pixels, and `sim/parts/displays.py::TftPart.fps` counts new pictures.
+- **Guard:** `selftest/test_components.py::test_display_speed` and `selftest/test_radio.py::main`.
+- **Ours:** the card shows the refresh rate that the sketch sets in the chip, 60 Hz at first, and how many different pictures reached the glass in the last second. The speed of a sketch is that of its library: one byte at a time is slow on a real board too.
+
+### An ESP32 has WiFi and Bluetooth
+
+- **Asked:** 2026-12-25, "I want to work on the ESP32 using the simulator to control a firebase database. Please think this through and decide what is the best route - this only means that we need a wifi component on our simulator and it should be configurable, along with that please add BLE too".
+- **Where:** `sim/parts/wireless.py::WifiRouterPart`, `sim/parts/wireless.py::BlePhonePart`, `sim/esp_link.py::Air`, `sim/network.py::Host`, `sim/bluetooth.py::Controller` and `esp32_link/link.c`. See `simulator-sketches`.
+- **Guard:** `selftest/test_radio.py::main` and `selftest/test_esp32.py::check_radio`.
+- **Ours:** the router's name, password, channel, signal, address and internet are properties, and change while it runs. A board without a router in range finds no network, as on a bench. The router passes the boards on to the internet of this computer, and never to this computer itself. I2C and SPI displays work on the ESP32 boards through the same link.
+
+### The Bluetooth phone is large and lists every Bluetooth device
+
+- **Asked:** 2026-12-25, "What does the BLUETOOTH PHONE does? Can you just make it display every bluetooth available on the screen? For example ESP32-S3 has a BLE therefore BLUETOOTH PHONE will list down it." And: "Resize the phone much larger."
+- **Where:** `sim/bluetooth.py::Phone`, `gui/canvas_items.py::PhoneItem` and `gui/wireless.py::PhoneCard`.
+- **Guard:** `selftest/test_radio.py::main` and `selftest/test_assistant.py::check_session`.
+- **Ours:** it searches all the time while the circuit runs and lists each device by name and signal, on its screen and on its card. A tap connects, to read, write and listen to the values, as a scanner app does.
+
+### The router's page button is there only when there is a page
+
+- **Asked:** 2026-12-25, about the router's card, "this open page does not do anything then do something or remove it."
+- **Where:** `sim/esp_link.py::Air._look_for_pages` knocks on port 80 of each board, and `gui/wireless.py::RouterCard` shows the button.
+- **Guard:** `selftest/test_radio.py::main` and `selftest/test_esp32.py::check_radio`.
+- **Ours:** it opens the page in the person's browser. A board without a web server has no button.

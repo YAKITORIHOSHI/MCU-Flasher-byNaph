@@ -65,6 +65,7 @@ class Status:
     address: str = ""  # where this computer reaches it
     access_point: str = ""  # its own network
     bluetooth: bool = False
+    page: bool = False  # whether a web server answers there
 
 
 class Network:
@@ -257,8 +258,12 @@ class Radio:
             answer = self.air.i2c(self.uid, sda, scl, address, data[6:], wanted)
             self.send(I2C, answer is None, answer or b"")
         elif kind == SPI:
-            sck, mosi, levels = struct.unpack("<bbQ", data[:10])
-            self.air.spi(self.uid, sck, mosi, levels, argument > 1, data[10:])
+            runs, at = [], 0
+            while at < len(data):
+                sck, mosi, length, levels = struct.unpack_from("<bbHQ", data, at)
+                runs.append((sck, mosi, levels, data[at + 12:at + 12 + length]))
+                at += 12 + length
+            self.air.spi(self.uid, argument > 1, runs)
         elif kind == SCAN:
             name = data[3:3 + data[2]].decode("utf-8", "replace")
             self.air.loop.later(.12 if data[0] else 1.2, self._scanned, data[0], data[1], name, self._joining)
@@ -324,15 +329,20 @@ class Radio:
 class Air:
     """Everything that the boards of one circuit reach by radio. ``status`` is for any thread to read."""
 
+    LOOK_SECONDS = 2  # between two looks for the web servers of the sketches
+
     def __init__(self, i2c=lambda *transfer: None, spi=lambda *transfer: None):
         self.i2c, self.spi = i2c, spi  # the buses of the boards, which the engine carries to the parts
         self.loop = Loop()
         self.radios, self.networks = {}, []
         self.ether = Ether(self.loop)
         self.phones = {}  # part: Phone
+        self.boards = {}  # board: its name, for each board with Bluetooth on the map
         self.status = {}  # board: Status, for each one whose sketch uses the radio
         self._routers = ()
         self._doors = {}  # (board, port): a socket of this computer that leads to it
+        self._pages = set()  # the boards with a web server
+        self.loop.call(self.loop.later, self.LOOK_SECONDS, self._look_for_pages)
 
     def radio(self, uid: str) -> Radio:
         """A radio for a board whose emulator is about to start."""
@@ -340,8 +350,9 @@ class Air:
         self.loop.call(self.radios.__setitem__, uid, radio)
         return radio
 
-    def sync(self, parts) -> None:
-        """Take the routers and phones from the parts of the circuit. It costs nothing when none of them changed."""
+    def sync(self, parts, boards) -> None:
+        """Take the routers, the phones and the boards of the circuit. It costs nothing when none of them changed."""
+        self.boards = boards
         self.set_routers(router for part in parts if part.KIND == "wifi-router" and (router := part.router()))
         self.set_phones([part.id for part in parts if part.KIND == "ble-phone"])
 
@@ -356,7 +367,7 @@ class Air:
         for uid in uids:
             if uid not in self.phones:
                 self.phones[uid] = phone = Phone(self.ether, uid)
-                self.loop.call(self.ether.devices.append, phone)
+                self.loop.call(phone.start)
 
     def _place(self, routers) -> None:
         wanted = {router.uid: router for router in routers}
@@ -380,18 +391,36 @@ class Air:
         self.status = {uid: Status(*((radio.network.router.ssid, radio.network.router.uid) if radio.network else ("", "")),
                                    self._address(radio) or "",
                                    radio.access_point.router.ssid if radio.access_point else "",
-                                   radio.device is not None)
+                                   radio.device is not None, uid in self._pages and self._place_of(radio) is not None)
                        for uid, radio in self.radios.items() if radio.buffers}
 
     @staticmethod
-    def _address(radio) -> str | None:
-        """The address at which this computer reaches a board."""
-        for network, mac in ((radio.network, radio.mac), (radio.access_point, radio.ap_mac)):
+    def _place_of(radio) -> tuple | None:
+        """Where this computer reaches a board: its host in the board's network, and the board's address."""
+        for network, mac in ((radio.network, radio.mac), (radio.access_point, radio.ap_mac)) if radio else ():
             if network and network.host:
                 for address, owner in network.host.known.items():
                     if owner == mac:
-                        return socket.inet_ntoa(address)
+                        return network.host, address
         return None
+
+    def _address(self, radio) -> str | None:
+        """The address at which this computer reaches a board."""
+        return socket.inet_ntoa(place[1]) if (place := self._place_of(radio)) else None
+
+    def _look_for_pages(self) -> None:
+        """Learn which boards have a web server, so that nobody is sent to a page that is not there.
+
+        shortcut: only port 80, where a browser looks. Add others when a sketch needs them."""
+        def heard(uid, served):
+            if served != (uid in self._pages):
+                (self._pages.add if served else self._pages.discard)(uid)
+                self.publish()
+
+        for uid, radio in self.radios.items():
+            if (place := self._place_of(radio)) and not place[0].busy(place[1]):
+                place[0].knock(place[1], 80, lambda served, uid=uid: heard(uid, served))
+        self.loop.later(self.LOOK_SECONDS, self._look_for_pages)
 
     def door(self, uid: str, port: int = 80) -> int:
         """A port of 127.0.0.1 that leads to a port of a board, for a browser on this computer."""
@@ -407,12 +436,10 @@ class Air:
     def _enter(self, server, uid, port) -> None:
         sock, _ = server.accept()
         sock.setblocking(False)
-        radio = self.radios.get(uid)
-        for network, mac in ((radio.network, radio.mac), (radio.access_point, radio.ap_mac)) if radio else ():
-            if network and network.host and (address := next((a for a, o in network.host.known.items() if o == mac), None)):
-                network.host.connect(sock, address, port)
-                return
-        sock.close()
+        if place := self._place_of(self.radios.get(uid)):
+            place[0].connect(sock, place[1], port)
+        else:
+            sock.close()
 
     def close(self) -> None:
         self.loop.close()

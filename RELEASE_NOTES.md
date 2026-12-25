@@ -325,9 +325,9 @@ them, see the [README](README.md).
   colors and animation on the first interactive frame. It shares the Project
   Terminal's scrollback, clipboard shortcuts, links and Ctrl+= / Ctrl+- zoom
   (Ctrl+0 resets). Resizing a terminal or the Assistant refits it once the size
-  settles, without flicker. Codex runs with `--no-daemon` for a sketch on a network share,
-  or after a failed start, and shows a `--no-daemon` badge. Both run VS Code's
-  terminal engine (xterm.js 6.1, drawn with WebGL where the graphics allow) and
+  settles, without flicker. Codex runs with `--yolo`, so it acts without asking you
+  first, and also with `--no-daemon` for a sketch on a network share or after a failed start, and shows a `--no-daemon` badge. Both run VS Code's
+  terminal engine (xterm.js 6.1, drawn with WebGL on a graphics card) and
   paint each redraw whole, so animations such as Claude Code's stay smooth. On
   Linux,
   Hermes and the tools it brings (about 3 GB) stay inside the app's `.ai-agents`
@@ -641,10 +641,11 @@ them, see the [README](README.md).
   kind included, run together and can talk over their TX and RX pins, at the baud rate that
   each sketch sets. A project
   is a folder with the circuit and one sketch project for each board, opened with the main
-  app's project window and code editor, and only what changed is compiled. **Simulate** in
-  the main app copies your sketch into a project, and the copy follows what you save there.
+  app's project window and code editor, and only what changed is compiled. A sketch of
+  the main app opens as a copy in a project, and the copy follows what you save there.
   The **AI** tab has the main app's assistants: they place and wire parts, edit the sketches,
-  compile, run, and read the Serial Monitor, the Inspector and pictures of the circuit.
+  compile, run, arrange the schematic, and read the Serial Monitor, the Inspector and
+  pictures of the circuit.
   Secret Keys work in both. Its own setup window installs updates and what it needs. Windows 10/11,
   Ubuntu, Linux Mint and Fedora, AMD64 only.
 - **Android app.** Edits Arduino and MicroPython sketches. It compiles Arduino

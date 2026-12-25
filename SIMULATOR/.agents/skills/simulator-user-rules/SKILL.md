@@ -20,7 +20,8 @@ Here are the rules about building, running and projects. The others have their o
 
 - `simulator-window-rules`: the tabs, the Inspector, the serial monitor, the editor, the AI tab and the look
 - `simulator-map-rules`: the map, boards, wires and the schematic
-- `simulator-circuit-rules`: parts, current, power, damage and the radio
+- `simulator-circuit-rules`: parts, current, power and damage
+- `simulator-device-rules`: displays, WiFi and Bluetooth
 - `simulator-app-rules`: systems, setup, speed and how to work on the app
 
 ## Play, compile and upload
@@ -89,10 +90,10 @@ Here are the rules about building, running and projects. The others have their o
 
 ### The simulator and MCU Flasher work together
 
-- **Asked:** 2026-12-23, "I want you to synchronize the MCU Flasher MAIN to MCU Flasher SIMULATOR. So the idea is when user was working on both simulator and flasher, the user may working on simulator to test the circuits and components and then flash it using the MAIN Flasher, so as much as possible we want them to work together on stable situation and functionality." Later that day: "Remove Flash Button from the Simulator, let the user open it from their end."
+- **Asked:** 2026-12-23, "I want you to synchronize the MCU Flasher MAIN to MCU Flasher SIMULATOR. So the idea is when user was working on both simulator and flasher, the user may working on simulator to test the circuits and components and then flash it using the MAIN Flasher, so as much as possible we want them to work together on stable situation and functionality." Later that day: "Remove Flash Button from the Simulator, let the user open it from their end." On 2026-12-25: "Remove the Simulate button on MCU Flasher MAIN or even on LITE if there is."
 - **Where:** `../main/core/simulator_link.py` holds what both apps share. Here it is `gui/main_window.py::MainWindow._check_folder` and `gui/sketch_project.py::SketchFolder.merge`.
 - **Guard:** `selftest/test_projects.py::check_flasher_link`, `selftest/test_projects.py::check_original_sketch`, and MCU Flasher's `../direct/verify_simulator_link.py`.
-- **Ours:** the **Simulate** button in MCU Flasher saves first, then shows the simulator's open window or starts it. The project gets a copy of the sketch, and the copy follows when MCU Flasher saves newer code. Play saves the code of every board, so MCU Flasher can open a board's folder and flash what was tested.
+- **Ours:** neither app has a button for the other. A sketch from the simulator's project window opens as a copy in a project, and the copy follows when MCU Flasher saves newer code. Play saves the code of every board, so MCU Flasher can open a board's folder and flash what was tested.
 
 ### Only Standard Arduino C++, for now
 

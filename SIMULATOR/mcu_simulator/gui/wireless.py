@@ -3,9 +3,9 @@
 from __future__ import annotations
 
 import re
-import webbrowser
 
-from PySide6.QtCore import Qt
+from PySide6.QtCore import Qt, QUrl
+from PySide6.QtGui import QDesktopServices
 from PySide6.QtWidgets import QHBoxLayout, QLabel, QLineEdit, QPushButton, QVBoxLayout, QWidget
 
 from gui import theme
@@ -14,7 +14,7 @@ from sim.bluetooth import INDICATE, NOTIFY, READ, WRITE, WRITE_FAST, uuid_name
 
 def open_board_page(air, uid) -> None:
     """Open what the board's web server shows in this computer's browser."""
-    webbrowser.open(f"http://127.0.0.1:{air.door(uid)}/")
+    QDesktopServices.openUrl(QUrl(f"http://127.0.0.1:{air.door(uid)}/"))
 
 
 def value_text(value: bytes | None) -> str:
@@ -68,7 +68,7 @@ class RouterCard(QWidget):
 
     def refresh(self) -> None:
         part, boards = self._part, self._part.boards()
-        shown = dict(part.props), {uid: one.address for uid, one in boards.items()}
+        shown = dict(part.props), {uid: (one.address, one.page) for uid, one in boards.items()}
         if shown == self._shown:
             return
         self._shown = shown
@@ -87,20 +87,20 @@ class RouterCard(QWidget):
             name = QLabel(f"{self._title(uid)}\n{one.address or 'Waiting for an address'}")
             name.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
             line.addWidget(name, 1)
-            page = QPushButton("Open page")
-            page.setToolTip("Open the web page of this board in your browser")
-            page.setEnabled(bool(one.address))
-            page.clicked.connect(lambda _on=False, uid=uid: open_board_page(part.air, uid))
-            line.addWidget(page)
+            if one.page:
+                page = QPushButton("Open page")
+                page.setToolTip("Open the web page of this board in your browser")
+                page.clicked.connect(lambda _on=False, uid=uid: open_board_page(part.air, uid))
+                line.addWidget(page)
             self._boards.addWidget(row)
 
 
 class PhoneCard(QWidget):
-    """A Bluetooth app: the devices around, and the values of the one it is connected to."""
+    """A Bluetooth app: every device around, and the values of the one it is connected to."""
 
     def __init__(self, part, parent=None):
         super().__init__(parent)
-        self._part, self._shown, self._fields = part, None, {}
+        self._part, self._shown, self._layout, self._fields = part, None, None, {}
         theme.no_background(self)
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
@@ -110,7 +110,7 @@ class PhoneCard(QWidget):
         self.status.setTextFormat(Qt.TextFormat.PlainText)
         self.status.setProperty("simRole", "muted")
         self.button = QPushButton()
-        self.button.clicked.connect(self._press)
+        self.button.clicked.connect(lambda: self._part.ask("hang_up"))
         layout.addWidget(self.button)
         layout.addWidget(self.status)
         self._rows = QVBoxLayout()
@@ -118,29 +118,27 @@ class PhoneCard(QWidget):
         layout.addLayout(self._rows)
         self.refresh()
 
-    def _press(self) -> None:
-        state = self._part.view.state
-        self._part.ask(*(("scan", state != "scanning") if state in ("idle", "scanning") else ("hang_up",)))
-
     def refresh(self) -> None:
-        view = self._part.view
-        if view is self._shown:
+        view, nearby = self._part.view, self._part.nearby()
+        if (view, nearby) == self._shown:
             return
-        before, self._shown = self._shown, view
-        self.button.setText({"idle": "Find devices", "scanning": "Stop", "connecting": "Cancel"}.get(view.state, "Disconnect"))
+        self._shown = view, nearby
+        self.button.setText("Cancel" if view.state == "connecting" else "Disconnect")
+        self.button.setVisible(view.state != "scanning")
         self.status.setText(view.message or {
-            "idle": "", "scanning": "Looking for devices…" if not view.found else "Choose a device to connect to it.",
+            "scanning": "Choose a device to connect to it." if view.found else
+            "A board shows up for connecting once its sketch starts Bluetooth and advertises." if nearby else
+            "No Bluetooth around. Add an ESP32 board.",
             "connecting": f"Connecting to {view.device}…"}.get(view.state, f"Connected to {view.device}"))
-        self.status.setVisible(bool(self.status.text()))
-        layout = view.state == "connected", view.found, tuple(one.handle for one in view.characteristics)
-        if before is None or layout != (before.state == "connected", before.found,
-                                        tuple(one.handle for one in before.characteristics)):
+        layout = tuple(one.handle for one in view.characteristics) if view.state == "connected" else nearby
+        if layout != self._layout:
+            self._layout = layout
             _clear(self._rows)
             self._fields = {}
             if view.state == "connected":
                 self._show_values(view)
             else:
-                self._show_devices(view)
+                self._show_devices(nearby)
         for one in view.characteristics:
             if one.handle in self._fields:
                 value, listen = self._fields[one.handle]
@@ -148,10 +146,11 @@ class PhoneCard(QWidget):
                 if listen is not None:
                     listen.setChecked(one.listening)
 
-    def _show_devices(self, view) -> None:
-        for address, name, signal in view.found:
-            button = QPushButton(f"{name or 'Unnamed device'}\n{address} · {signal} dBm")
-            button.setToolTip("Connect to this device")
+    def _show_devices(self, nearby) -> None:
+        for name, detail, address in nearby:
+            button = QPushButton("\n".join(filter(None, (name, detail, address))))
+            button.setEnabled(bool(address))
+            button.setToolTip("Connect to this device" if address else "The sketch of this board does not advertise now")
             button.clicked.connect(lambda _on=False, address=address: self._part.ask("open", address))
             self._rows.addWidget(button)
 

@@ -659,22 +659,34 @@ class SimulatorEngine:
         bus.stop()
         return bytes(answer)
 
-    def esp_spi(self, uid, sck, mosi, levels, clock_rests_high, data) -> None:
-        """Bytes that an ESP32 sent on its SPI, while its output pins had these ``levels``."""
-        term_net = self.hub.term_net
-        clock, line = (term_net.get((MCU, board_pin(uid, pin))) for pin in (sck, mosi))
-        if None in (clock, line) or not self.powered(uid):
+    def esp_spi(self, uid, clock_rests_high, runs) -> None:
+        """What an ESP32 sent on its SPI: runs of bytes, each with its two pins and the levels of all output pins."""
+        if not self.powered(uid):
             return
-        for part in self.parts.values():
-            if hasattr(part, "spi_byte") and term_net.get((part.id, "SCK")) == clock and term_net.get((part.id, "SDA")) == line:
+        displays, last = {}, {}
+        for sck, mosi, levels, data in runs:
+            if (sck, mosi) not in displays:
+                displays[sck, mosi] = self._esp_displays(uid, sck, mosi)
+            for part, lines in displays[sck, mosi]:
+                for name, key in lines:
+                    part.line(name, levels >> native_pin(key) & 1)
+                    last[key] = levels
+                part.spi_bytes(data, clock_rests_high)
+        for key, levels in last.items():  # the emulator reports its pins later than this
+            self.hub.mcu_update(key, mode="out", level=levels >> native_pin(key) & 1, pull=False,
+                                duty=None, freq=None, pwm_value=None)
+
+    def _esp_displays(self, uid, sck, mosi) -> list:
+        """The displays on two pins of a board, each with the pins of that board on the lines beside the bus."""
+        term_net, found = self.hub.term_net, []
+        clock, data = (term_net.get((MCU, board_pin(uid, pin))) for pin in (sck, mosi))
+        for part in self.parts.values() if None not in (clock, data) else ():
+            if hasattr(part, "spi_byte") and term_net.get((part.id, "SCK")) == clock and term_net.get((part.id, "SDA")) == data:
                 part.on_esp_bus = True
-                for name in part.SPI_LINES:  # the emulator reports its pins later than this
-                    for kind, key in tuple(self.hub.nets[term_net[part.id, name]].members) if (part.id, name) in term_net else ():
-                        if kind == MCU and self.board_of(key) == uid and isinstance(pin := native_pin(key), int):
-                            self.hub.mcu_update(key, mode="out", level=levels >> pin & 1, pull=False,
-                                                duty=None, freq=None, pwm_value=None)
-                for value in data:
-                    part.spi_byte(value, clock_rests_high)
+                found.append((part, [(name, key) for name in part.SPI_LINES if (part.id, name) in term_net
+                                     for kind, key in self.hub.nets[term_net[part.id, name]].members
+                                     if kind == MCU and self.board_of(key) == uid and isinstance(native_pin(key), int)]))
+        return found
 
     def _spi_display(self, uno):
         """What takes whole bytes from an Uno's SPI port: a display that nothing else shares the two wires with.

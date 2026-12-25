@@ -1,6 +1,6 @@
 ---
 name: simulator-circuit
-description: Place and wire parts in MCU Simulator with the `sim` command. Covers positions, breadboards and their holes, pin names, wire colors, power, pull-ups and pull-downs, resistors for LEDs, and reading the schematic. Use before adding, moving or wiring anything.
+description: Place and wire parts in MCU Simulator with the `sim` command. Covers positions, breadboards and their holes, pin names, wire colors, wire corners, aligned parts, power, pull-ups and pull-downs, and resistors for LEDs. Use before adding, moving or wiring anything.
 ---
 
 # Building a circuit
@@ -21,6 +21,7 @@ a kind for the first time, because pin names differ.
 - Turn a part so that its pins face the board. Give parts in a row the order of their pins on the board, so their wires do not cross.
 - Leave 80 or more where several wires run between two parts, and keep that lane free of other parts.
 - With three or more parts on one supply, use the rails of a breadboard: one wire from the board to each rail, and short ones from there.
+- `{sim} align row ID ID…` or `align column ID ID…` puts parts level with the first one.
 - Look at `{sim} screenshot circuit` afterwards. If wires crowd or share a line, move the parts further apart.
 
 ## Wires
@@ -29,6 +30,9 @@ a kind for the first time, because pin names differ.
 A wire finds its own way beside the others, and hops over one that it crosses without a connection. Keep its color for its meaning: red for power, black for GND, others for signals. A color never
 changes with the state of the circuit. The moving charges show that: power,
 ground and what a board writes move out to the parts, and what it reads moves in from them.
+
+`{sim} circuit` lists the corners of each wire. When one still goes a bad way after its parts stand well, lead it yourself:
+`{sim} route w003 600,40 600,300`. `{sim} route w003 auto` lets it find its own way again.
 
 ## Breadboards
 

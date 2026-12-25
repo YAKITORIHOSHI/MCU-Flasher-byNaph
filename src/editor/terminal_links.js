@@ -270,9 +270,25 @@
   window.mcuCopyTerminalText = copyToBrowserClipboard;
 
   /*
+   * WebGL without a graphics card runs on the processor (a PC without its driver, a
+   * virtual machine). It paints a busy screen at 7 to 15 pictures a second there,
+   * where the DOM renderer keeps 60.
+   */
+  let fastWebgl = null;
+  function hasFastWebgl() {
+    if (fastWebgl === null) {
+      const probe = document.createElement("canvas").getContext("webgl2", {failIfMajorPerformanceCaveat: true});
+      probe?.getExtension("WEBGL_lose_context")?.loseContext();
+      fastWebgl = Boolean(probe);
+    }
+    return fastWebgl;
+  }
+
+  /*
    * VS Code's terminal engine: Unicode 11 cell widths, drawn with WebGL while the
-   * GPU allows it. Without WebGL2, or once its context is lost, xterm keeps its DOM
-   * renderer, as VS Code does. Call after term.open(); needs allowProposedApi.
+   * GPU allows it. Without a graphics card for WebGL2, or once its context is lost,
+   * xterm keeps its DOM renderer, as VS Code does. Call after term.open(); needs
+   * allowProposedApi.
    */
   window.mcuTerminalEngine = function (term) {
     term.options.rescaleOverlappingGlyphs = true; // VS Code's default
@@ -282,7 +298,7 @@
     }
     let webgl = null;
     const useWebgl = () => {
-      if (webgl || !window.WebglAddon) return;
+      if (webgl || !window.WebglAddon || !hasFastWebgl()) return;
       try {
         const addon = new window.WebglAddon.WebglAddon();
         term.loadAddon(addon);

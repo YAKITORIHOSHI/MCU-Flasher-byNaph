@@ -28,13 +28,14 @@ from gui.drawer import Drawer
 from gui.esp_session import EspSession
 from gui.inspector import BoardPanel, NoBoard, boards_by_part
 from gui.panels import PartsPanel, PropertyDialog, SerialPanel
+from gui.part_card import PartCard
 from gui.parts_table import PartsTable
 from gui.pins_panel import PinsPanel, pin_connections
 from gui.printout import PrintDialog, exports_folder, free_name, save_pdf
 from gui.projects import GHOST, Project, ProjectPicker, SaveProject, cloud_service, new_project, open_project
 from gui.schematic_editor import HINT as SCHEMATIC_HINT, SchematicCanvas
 from gui.schematic_view import CircuitSchematic
-from gui.sketch_project import BoardSketch, ProjectFolder, Sketch
+from gui.sketch_project import BoardSketch, GhostFolder, ProjectFolder, Sketch
 from gui.uno_sketch import ArduinoSketchPanel, BuiltSketch, empty_sketch
 from gui.wire_routes import PITCH
 from gui.wireless import open_board_page
@@ -368,6 +369,7 @@ class MainWindow(QMainWindow):
         split.addWidget(self._canvas_tabs)
         split.setStretchFactor(0, 1)
         self._build_card = BuildCard(self._canvas_tabs, self.view)
+        self._part_card = PartCard(self.view)
         self._build_notice = BuildNotice(self)
         self._build_notice.opened.connect(self._open_build_console)
 
@@ -441,10 +443,12 @@ class MainWindow(QMainWindow):
 
         # ── scene + panel signals ────────────────────────────────────────────
         self._connect_scene()
-        self._inspector_page.interact.connect(self._interact)
-        self._inspector_page.hold.connect(self._hold_button)
-        self._inspector_page.prop_changed.connect(self._prop_changed)
-        self._inspector_page.property_requested.connect(self._edit_properties)
+        for panel in (self._inspector_page, self._part_card.panel):
+            panel.interact.connect(self._interact)
+            panel.hold.connect(self._hold_button)
+            panel.prop_changed.connect(self._prop_changed)
+            panel.property_requested.connect(self._edit_properties)
+        self._part_card.edited.connect(lambda uid, name, value: self._set_properties(uid, {name: value}))
 
         QShortcut(QKeySequence("F5"), self, self._toggle_run)
         QShortcut(QKeySequence("Ctrl+R"), self, self._reset)
@@ -649,20 +653,23 @@ class MainWindow(QMainWindow):
         self._open_page(self.palette)
 
     def _selection_changed(self) -> None:
-        """Outline the selected parts in the Inspector. Only a click on the canvas opens it."""
-        self._inspector_page.mark([item.part.id for item in self.scene.selectedItems() if isinstance(item, PartItem)])
+        """Outline the selected parts in the Inspector, and show a single one on the map's card."""
+        chosen = self.scene.selectedItems()
+        parts = [item.part for item in chosen if isinstance(item, PartItem)]
+        self._inspector_page.mark([part.id for part in parts])
+        part = parts[0] if len(chosen) == len(parts) == 1 else None
+        self._part_card.show_part(part, part is not None and self._can_edit_properties(part))
 
     def _inspect(self, uid) -> None:
-        """Open what was clicked on the canvas: a board's own tab, or a part in the Inspector."""
+        """Follow a click on the canvas: a board opens its own tab, and an open Inspector scrolls to a part."""
         if uid in self._programs:
             self._select_board(uid)
             if self.tabs.currentWidget() is not self._inspector_page:  # it follows the selected board as well
                 self._open_page(self._mcu_page)
-        elif uid in self.scene.part_items:
+        elif uid in self.scene.part_items and self._inspector_page.isVisible():
             boards = self._part_boards.get(uid, ())
             if boards and self._active_board not in boards:
                 self._select_board(boards[0])
-            self._open_page(self._inspector_page)
             if not self.scene.part_items[uid].isSelected():
                 self._inspector_page.mark((uid,))
             self._inspector_page.reveal(uid)
@@ -884,17 +891,43 @@ class MainWindow(QMainWindow):
         """Save. A project without a folder first gets a name and a place."""
         if not self._save_schematic_action.isEnabled():
             return False
-        if self._folder is None:
-            chosen = SaveProject.ask(self, "" if self._project_label == GHOST else self._project_label)
+        if self._saved_folder is None:
+            ghost = self._folder
+            chosen = SaveProject.ask(self, "" if self._project_label == GHOST else self._project_label,
+                                     moves_assistant=ghost is not None)
             if chosen is None:
                 return False
             try:
-                self._folder = ProjectFolder.create(Path(chosen[0]), chosen[1])
+                if ghost is None:
+                    self._folder = ProjectFolder.create(Path(chosen[0]), chosen[1])
+                else:
+                    self.assistant.leave(wait=True)
+                    self._folder = ghost.publish(Path(chosen[0]), chosen[1], [folder for program in self._programs.values()
+                                                 for folder in (program.sketch.files.folder, program.replaced) if folder])
+                    ghost.remove()
             except (OSError, ValueError, RuntimeError) as exc:
+                self.assistant.follow()
                 QMessageBox.warning(self, "Save Project", str(exc))
                 return False
             self._project_label = self._folder.root.name
         return self._save_project()
+
+    @property
+    def _saved_folder(self) -> ProjectFolder | None:
+        """Where the person saved the project, if they did."""
+        return None if isinstance(self._folder, GhostFolder) else self._folder
+
+    def _keep_in_ghost_folder(self) -> bool:
+        """Give an unsaved project files that an assistant can work in. It stays unsaved."""
+        self._folder = GhostFolder.make()
+        return self._save_project()
+
+    def _drop_ghost_folder(self) -> None:
+        """The person leaves the unsaved project that an assistant worked in."""
+        if isinstance(self._folder, GhostFolder):
+            self.assistant.leave(wait=True)
+            self._folder.remove()
+            self._folder = None
 
     def set_board_sketch(self, uid, source: BoardSketch) -> None:
         """Let a board run another sketch. What it runs now goes on until the next Play or upload."""
@@ -973,12 +1006,14 @@ class MainWindow(QMainWindow):
         with self.engine_thread.lock:
             sketches = {uid: program.sketch.current_sketch() for uid, program in self._programs.items()}
             data = schematic.snapshot(self.scene, sketches)
-        if self._folder is None:
+        if self._saved_folder is None:
             return data
         return schematic.in_folders(data, {uid: program.sketch.files.folder.root.name for uid, program
                                            in self._programs.items() if program.sketch.files.folder is not None})
 
     def _unsaved(self) -> bool:
+        if isinstance(self._folder, GhostFolder):
+            return self._circuit_snapshot() != self._saved_schematic or self._folder.has_notes()
         return self._project_open and (self._circuit_snapshot() != self._saved_schematic or any(
             files.folder is not None and files.folder.unsaved(files.sketch()) for files in self._sketch_files()))
 
@@ -1162,9 +1197,9 @@ class MainWindow(QMainWindow):
             self._schematic_canvas.set_scene(diagram, theme.Theme.active_theme)
             self._auto_arrange_btn.setEnabled(diagram.arranged)
 
-    def _schematic_arranged(self) -> None:
+    def _schematic_arranged(self, diagram=None) -> None:
         """Keep the hand-made arrangement with the circuit, so it is saved and can be undone."""
-        self.scene.schematic_layout = self._schematic_canvas.viewport.scene.layout()
+        self.scene.schematic_layout = (diagram or self._schematic_canvas.viewport.scene).layout()
         self._auto_arrange_btn.setEnabled(True)
         self._history_timer.start(0)
 
@@ -1297,8 +1332,9 @@ class MainWindow(QMainWindow):
             self._sync_links()
         self._folder.mark()
         board_sketches.drop_replaced(self)
-        board_sketches.remember_project(self._folder, self._sketch_files())
-        self._saved_schematic = data
+        if self._saved_folder is not None:
+            board_sketches.remember_project(self._folder, self._sketch_files())
+            self._saved_schematic = data
         self._update_window_title()
         self.assistant.follow()
         return True
@@ -1359,6 +1395,7 @@ class MainWindow(QMainWindow):
         self._retired_sketches.clear()
         self._active_board = None
         self._install_scene(scene)
+        self._drop_ghost_folder()
         self._folder = project.folder
         self._project_open = True
         self._project_label = project.label
@@ -1737,12 +1774,16 @@ class MainWindow(QMainWindow):
         if part is None or not self._can_edit_properties(part):
             return
         dlg = PropertyDialog(part, self, focus_property=focus_property)
-        if not dlg.exec() or not self._can_edit_properties(part):
+        if not dlg.exec() or self.engine.part(part_id) is not part:
+            return
+        self._set_properties(part_id, dlg.values, focus_property)
+
+    def _set_properties(self, part_id: str, values: dict, focus_property=None) -> None:
+        part = self.engine.part(part_id)
+        if part is None or not self._can_edit_properties(part):
             return
         with self.engine_thread.lock:
-            if self.engine.part(part_id) is not part:
-                return
-            for name, value in dlg.values.items():
+            for name, value in values.items():
                 part.set_prop(name, value)
             if isinstance(part, SUPPLIES):
                 self.engine.refresh_power()
@@ -2001,7 +2042,9 @@ class MainWindow(QMainWindow):
         try:
             cycles = self.engine.cpu_cycles()
             self.engine.measure()
-            self.engine.air.sync(self.engine.parts.values())
+            names = Counter(board.name for board in self.scene.boards.values())
+            self.engine.air.sync(self.engine.parts.values(), {uid: self._build_name(uid, names)
+                                                              for uid, board in self.scene.boards.items() if board.esp})
             uno_cycles = max((uno.machine.cpu.cycles for uno in self.engine.unos.values() if uno.machine), default=0)
             self.scene.refresh_stress(self.engine.alerts, self.engine.stress_exposure)
             self._refresh_damage_status()
@@ -2013,6 +2056,8 @@ class MainWindow(QMainWindow):
             elif self._inspector_page.isVisibleTo(self):
                 self._refresh_board_panel()
                 self._inspector_page.refresh()
+            if self._part_card.isVisible():
+                self._part_card.refresh(self._can_edit_properties(self._part_card.part))
         finally:
             lock.release()
 
@@ -2110,7 +2155,7 @@ class MainWindow(QMainWindow):
         joined = f"{status.network} · {status.address or 'waiting for an address'}" if status.network else ""
         own = f"Own network {status.access_point}" if status.access_point else ""
         return {"WiFi": "\n".join(filter(None, (joined, own))), "Bluetooth": "On" if status.bluetooth else "",
-                "page": bool(status.address)}
+                "page": status.page}
 
     # ── glass painting ───────────────────────────────────────────────────────
     def _glass_panes(self) -> list:
@@ -2148,6 +2193,7 @@ class MainWindow(QMainWindow):
         self._frame_timer.stop()
         self._history_timer.stop()
         self._cancel_builds()
+        self._drop_ghost_folder()
         self.assistant.shut_down()
         if self._resources is not None:
             self._resources.shut_down()

@@ -1,0 +1,130 @@
+"""The card on the map that shows the chosen part: what it does now, and its values to change."""
+
+from PySide6.QtCore import QEvent, QRectF, QSize, Qt, Signal
+from PySide6.QtWidgets import QComboBox, QFormLayout, QLineEdit, QPushButton, QToolButton, QVBoxLayout, QWidget
+
+from gui import theme
+from gui.build_status import _Glass, _ink
+from gui.panels import PartsPanel, property_editor, property_value
+from main.qt.icons import icon
+from sim.parts.wireless import WIRELESS
+
+# The Inspector's card has a control for these already.
+HAVE_CONTROLS = {"pressed", "percent", "lux", "temperature", "humidity", "distance", "mode"}
+WIDTH, EDGE = 300, 8
+
+
+class PartCard(_Glass, QWidget):
+    """Floats in the upper right corner of the map while one part is chosen, so a click never changes the pages
+    on the right. When the part itself is in that corner, the card takes the left one."""
+
+    edited = Signal(str, str, object)  # part, property, value
+
+    def __init__(self, view):
+        super().__init__(view)
+        self.setObjectName("sim-part-card")
+        self.setAccessibleName("Selected part")
+        self._lay_glass()
+        self._view, self.part, self._editors = view, None, {}
+        self.panel = PartsPanel(self)
+        page = QVBoxLayout(self)
+        page.setContentsMargins(0, 0, 0, 0)
+        page.addWidget(self.panel)
+        self.close_button = QToolButton(self)
+        self.close_button.setObjectName("sim-build-close")
+        self.close_button.setFixedSize(20, 20)
+        self.close_button.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.close_button.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.close_button.setToolTip("Close until the next part is chosen")
+        self.close_button.setAccessibleName("Close the card of the selected part")
+        self.close_button.clicked.connect(self.hide)
+        view.viewport().installEventFilter(self)
+        self.hide()
+
+    def show_part(self, part, editable=True) -> None:
+        """Show one part, or nothing."""
+        if part is self.part:
+            return
+        self.part, self._editors = part, {}
+        self.panel.sync([("", [part])] if part is not None else ())
+        self.setVisible(part is not None)
+        if part is None:
+            return
+        form = QFormLayout()
+        form.setContentsMargins(0, 2, 0, 0)
+        form.setRowWrapPolicy(QFormLayout.RowWrapPolicy.WrapLongRows)
+        form.setFieldGrowthPolicy(QFormLayout.FieldGrowthPolicy.AllNonFixedFieldsGrow)
+        for name, info in part.prop_defs().items() if not isinstance(part, WIRELESS) else ():
+            if name in HAVE_CONTROLS:
+                continue
+            editor = property_editor(info, part.props.get(name, info.default))
+            editor.setAccessibleName(info.label)
+            self._editors[name] = info, editor
+            change = lambda *_, name=name: self._changed(name)
+            if isinstance(editor, QComboBox):
+                editor.activated.connect(change)
+            elif isinstance(editor, QLineEdit):
+                editor.editingFinished.connect(change)
+            else:
+                editor.setKeyboardTracking(False)  # a number counts when it is complete
+                editor.valueChanged.connect(change)
+            form.addRow(info.label, editor)
+        card = self.panel.cards[part.id]
+        card.layout().insertLayout(0, form)
+        for button in card.findChildren(QPushButton):
+            if button.property("circuitEdit") and self._editors:
+                button.hide()  # the rows above do the same without a dialog
+        self.refresh(editable)
+        self._place()
+
+    def _changed(self, name) -> None:
+        info, editor = self._editors[name]
+        if (value := property_value(info, editor)) != self.part.props.get(name, info.default):
+            self.edited.emit(self.part.id, name, value)
+
+    def refresh(self, editable) -> None:
+        """Bring the readings up to date, and the values that changed somewhere else, such as on the part's own dial."""
+        if self.part is None or self.isHidden():
+            return
+        for name, (info, editor) in self._editors.items():
+            editor.setEnabled(editable)
+            editor.setToolTip("" if editable else "Stop the simulation to change this")
+            value = self.part.props.get(name, info.default)
+            if property_value(info, editor) != value and not editor.hasFocus():
+                editor.blockSignals(True)
+                if isinstance(editor, QComboBox):
+                    editor.setCurrentText(str(value))
+                elif isinstance(editor, QLineEdit):
+                    editor.setText(str(value))
+                else:
+                    editor.setValue(value)
+                editor.blockSignals(False)
+        self.panel.refresh()
+        if self.size() != self._room() or self._sheet.mode != theme.Theme.active_theme:
+            self._place()
+
+    def _room(self) -> QSize:
+        area = self._view.viewport().size() - QSize(2 * EDGE, 2 * EDGE)
+        return self.panel.content_size(min(WIDTH, area.width())).boundedTo(area)
+
+    def _place(self) -> None:
+        if self.part is None:
+            return
+        self.resize(self._room())
+        area = self._view.viewport().geometry()
+        right = area.right() - self.width() - EDGE + 1
+        self.move(right, area.top() + EDGE)
+        item = self._view.scene().part_items.get(self.part.id)
+        if item is not None and self._view.mapFromScene(item.mapToScene(QRectF(0, 0, *self.part.SIZE))).boundingRect(
+                ).translated(area.topLeft()).intersects(self.geometry()):
+            self.move(area.left() + EDGE, area.top() + EDGE)
+        self.close_button.move(self.width() - 28, 8)
+        self.close_button.setIcon(icon("close", _ink(theme.muted_color()), size=12))
+        self.close_button.raise_()
+        self._refresh_glass()
+        self.raise_()
+
+    def eventFilter(self, watched, event) -> bool:
+        if event.type() == QEvent.Type.Resize:
+            self._place()
+        return False

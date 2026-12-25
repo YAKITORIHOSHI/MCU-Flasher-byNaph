@@ -29,13 +29,14 @@ description: The window of MCU Simulator. Covers the layout, MCU, Components and
 | The cards of the router and the phone | `gui/wireless.py::RouterCard`, `gui/wireless.py::PhoneCard` |
 | Serial, Properties | `gui/panels.py` |
 | Part cards in the Inspector | `gui/panels.py::PartsPanel` |
+| The card of the chosen part, on the map | `gui/part_card.py::PartCard` |
 | Pins page | `gui/pins_panel.py::PinsPanel` |
 | How each build went, on the map's lower left, and the window after a failed one | `gui/build_status.py::BuildCard`, `gui/build_status.py::BuildNotice` |
 | Heat and scorch marks | `gui/damage_art.py::StressMarks` |
 | Sketch editor | `gui/code_editor.py::CodeEditor`, with Monaco on top from `gui/code_editor.py::MonacoHost` |
 | Sketch words and colors, for both editors | `gui/arduino_syntax.py::WORDS`, `gui/arduino_syntax.py::INKS` |
 
-Clicking a board opens its tab under MCU, or shows it in the Inspector when that is open. Clicking a part opens the Inspector with a board it is wired to, scrolls to its card and outlines it. See `gui/main_window.py::MainWindow._inspect`. Dragging or placing something never switches tabs, and neither does pressing a pushbutton while the simulation runs.
+Clicking a board opens its tab under MCU, or shows it in the Inspector when that is open. Clicking a part shows its card at the top right of the map, from `gui/main_window.py::MainWindow._selection_changed`, and never opens another tab. An Inspector that is open already scrolls to the part and outlines it. See `gui/main_window.py::MainWindow._inspect`. Dragging or placing something never switches tabs, and neither does pressing a pushbutton while the simulation runs.
 
 A part belongs to every board it reaches through wires, breadboards, resistors or other parts. A shared supply or ground alone only counts when nothing else connects the part. Wireless parts and parts without a board go under headings of their own, so no part is ever without a card.
 
@@ -57,7 +58,8 @@ The engine runs on its own thread.
 - `gui/circuit_canvas.py::CircuitView.paintEvent` draws while it holds the engine lock. Every part and wire that is drawn needs Python's own lock, and with a running engine each of them waits for it: 150 parts took 420 ms a frame that way and take 30 ms now. Keep the drawing inside the lock.
 - A circuit that cannot reach real time shares the time out: `gui/main_window.py::MainWindow._refresh_frame` skips frames until drawing took no more than a fifth of it, as `sim/engine.py::EngineThread.behind` and `gui/circuit_canvas.py::CircuitView.frame_seconds` say. A circuit that keeps up draws 60 times a second.
 - Qt asks an item for its bounding box many times in every frame. Keep that method cheap.
-- `gui/main_window.py::MainWindow._refresh_live` updates values, and only for the page that is showing.
+- Displays, servos and other moving parts are drawn again in every frame, the rest every 60 ms. `gui/circuit_canvas.py::CircuitScene` keeps the moving ones in `_animated_parts`.
+- `gui/main_window.py::MainWindow._refresh_live` updates values, and only for the page that is showing and the card on the map.
 - Add to these two instead of adding a new timer.
 
 ## Readouts stay still
