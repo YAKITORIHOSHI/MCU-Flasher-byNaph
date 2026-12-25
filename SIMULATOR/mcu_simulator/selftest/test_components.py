@@ -10,7 +10,6 @@ from __future__ import annotations
 import sys
 import time
 from itertools import product
-from itertools import count
 from math import exp
 from pathlib import Path
 
@@ -438,13 +437,14 @@ def test_supply_behind_parts():
     def rectified(ohms):
         parts = {"s": ("ac-supply", {"voltage": 6, "frequency": 60}), **{f"d{at}": ("diode-schottky", None) for at in range(4)},
                  "c": ("capacitor-electrolytic", {"capacitance": 3300}), "r": ("resistor", {"ohms": ohms, "watts": 2.0}),
-                 "z": ("diode-zener", {"voltage": 4.8}), "o": ("capacitor-electrolytic", {"capacitance": 470}), "t": ("tft-gmt130", None)}
+                 "z": ("diode-zener", {"voltage": 4.8}), "o": ("capacitor-electrolytic", {"capacitance": 470}), "t": ("tft-gmt130", None),
+                 "m": ("multimeter", None)}
         line, neutral, plus, vin, three = ("s", "V~"), ("s", "GND"), ("c", "+"), (MCU, "5V"), (MCU, "3V3")
         # The bridge's minus is the board's ground, and the AC supply has a ground of its own.
         engine = bench(parts, [(line, ("d0", "K")), (line, ("d1", "A")), (neutral, ("d2", "K")), (neutral, ("d3", "A")),
                                (("d0", "A"), G), (("d2", "A"), G), (("d1", "K"), plus), (("d3", "K"), plus), (("c", "-"), G),
                                *through("r", plus, vin), (("z", "K"), vin), (("z", "A"), G), (("o", "+"), vin), (("o", "-"), G),
-                               (three, ("t", "VCC")), (G, ("t", "GND"))], {MCU: "esp32s3"})
+                               (("m", "V"), vin), (("m", "COM"), G), (three, ("t", "VCC")), (G, ("t", "GND"))], {MCU: "esp32s3"})
         engine.set_usb_power(())
         return engine
 
@@ -460,12 +460,14 @@ def test_supply_behind_parts():
     good = rectified(33)
     settle(good, .5)
 
-    clock = count(0, 2_000_000)
+    clock = 0
 
-    def pump(engine, seconds):  # an ESP32 that runs moves the time on with its samples
-        for _ in range(round(seconds / .002)):
-            engine.apply_esp_gpio(next(clock), 0, 0, 0, 0, {})
-            engine.run_idle(.002)
+    def pump(engine, seconds, step=.002):  # an ESP32 that runs moves the time on with its samples
+        nonlocal clock
+        for _ in range(round(seconds / step)):
+            clock += round(step * 1e9)
+            engine.apply_esp_gpio(clock, 0, 0, 0, 0, {})
+            engine.run_idle(step)
 
     pump(good, .5)
     power, load = good.board_power[MCU], good.measure().part("r")
@@ -474,6 +476,12 @@ def test_supply_behind_parts():
     assert load.amps > .055, f"the board and its display are a load: {load}"
     each = [good.measure().part(f"d{at}") for at in range(4)]
     assert max(one.amps for one in each) - min(one.amps for one in each) < 2e-3 and not any(one.ac for one in each), each
+    # Turning a meter or pressing a button builds the paths anew, and the board does not notice, however slowly it reports.
+    for mode in ("A", "V", "W", "OFF"):
+        good.parts["m"].set_prop("mode", mode)
+        for _ in range(3):
+            pump(good, .03, .03)
+            assert good.powered(MCU) and good.board_power[MCU].volts > 4.7, (mode, good.board_power[MCU])
     good.parts["s"].set_prop("enabled", False)
     pump(good, 1)
     assert not good.powered(MCU) and not good.parts["t"].powered, good.board_power[MCU]

@@ -31,6 +31,7 @@ The hub keeps what it solved, because a sketch repeats the same states all the t
 - A board or module also runs from a net behind a diode, a rectifier, a regulator or a resistor. `sim/pinhub.py::PinHub.feed` tells the lowest voltage that such a net kept through its ripple, and `sim/engine.py::SimulatorEngine._feed` decides from it what runs.
 - What runs is a load on that net, as large as `sim/engine.py::SimulatorEngine._takes` says, so the voltage sags as on a bench. What is off or burned takes next to nothing.
 - Something that already runs keeps going down to `sim/power.py::KEEPS_RUNNING` of its lowest voltage, or a board would switch on and off with its own load.
+- A pressed button or a turned meter builds the nets anew. `sim/pinhub.py::PinHub._paths` carries the last reading of every path over, because a path without a reading counts as 0 V and would restart the board.
 - Before Play there is no voltage yet, and `sim/pinhub.py::PinHub.behind_supply` only tells that a supply is there.
 
 ## Volts, amperes and watts

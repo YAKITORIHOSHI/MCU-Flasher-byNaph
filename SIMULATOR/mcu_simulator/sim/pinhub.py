@@ -228,6 +228,7 @@ class PinHub:
         ``keep`` carries the levels over, for a running circuit in which only a button opened or closed.
         """
         before = {end: self.nets[nid] for end, nid in self.term_net.items()} if keep else {}
+        read = self._paths() if keep else {}
         self.wire_style_revision += 1
         endpoints = {end for wire in wires for end in wire}
         self.wired = frozenset(endpoints)
@@ -267,6 +268,9 @@ class PinHub:
                 net = self.nets[self.term_net[(pid, name)]]
                 net.subs.append((pid, name))
         self._wire_branches()
+        for name, branch in self._paths().items() if read else ():
+            if (old := read.get(name)) is not None:  # its last reading holds until the next
+                branch.flows, branch.seen = old.flows, old.seen
         self._find_references()
         for part in self._parts.values():
             if hasattr(part, "on_rewire"):
@@ -274,6 +278,11 @@ class PinHub:
         self.recompute_all()
         for end in joined:
             self._tell(end, self.nets[self.term_net[end]], self._now())
+
+    def _paths(self) -> dict:
+        """Every conducting path, under a name that stays the same when the nets are built anew."""
+        return {**{(pid, branch.index, branch.pins): branch for pid, branches in self.part_branches.items()
+                   for branch in branches}, **self.draws}
 
     def _wire_branches(self) -> None:
         """List what conducts between two nets, such as a resistor or an LED."""

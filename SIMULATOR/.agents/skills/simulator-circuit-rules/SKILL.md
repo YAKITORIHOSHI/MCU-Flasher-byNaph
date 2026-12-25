@@ -185,6 +185,7 @@ This is a part of `simulator-user-rules`. The map, the boards on it and the sche
 - **Where:** `sim/pinhub.py::PinHub.feed`, `sim/engine.py::SimulatorEngine._feed` and `sim/power.py::resolve_power`.
 - **Guard:** `selftest/test_components.py::test_supply_behind_parts` and `selftest/test_wiring.py::check_alternating_charges`.
 - **Ours:** the board loads the supply, so a resistor that is too large leaves it off, and the board says which voltage it gets.
+- **Also:** 2026-12-25, "Everytime I interact on other components such as Push Button or even Multimeter, the TFT blinks or throttle." The board behind the rectifier restarted at each click. The same test turns a meter and checks that it runs on.
 
 ### Resistors have a power rating
 
