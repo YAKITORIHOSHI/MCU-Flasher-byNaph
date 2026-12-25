@@ -19,6 +19,7 @@ from gui import board_sketches, theme
 from gui.canvas_items import BoardItem, BreadboardItem, PartItem, make_part_item
 from gui.component_library import CATEGORIES
 from gui.panels import PartsPanel
+from gui.chip_programming import NO_UNO, programmer, put_isp_sketch, steps
 from gui.pins_panel import pin_connections, pin_reading
 from gui.schematic_view import CircuitSchematic
 from gui.sketch_project import BoardSketch, Sketch
@@ -139,6 +140,13 @@ class Commands:
         if uid not in programs:
             raise Refused(f"There is no board '{uid or ''}'. The circuit has {', '.join(programs) or 'no boards'}.")
         return uid, programs[uid]
+
+    def _serial(self, board):
+        uid, program = self._program(board)
+        if program.sketch.attiny:
+            raise Refused("An ATtiny has no USB and no Serial Monitor. Wire its PB0 (TX) to the RX pin of another board "
+                          "whose sketch prints what it receives, and read that board.")
+        return uid, program
 
     def _pin(self, text):
         uid, dot, name = text.partition(".")
@@ -338,9 +346,9 @@ class Commands:
         if len(spots) not in (0, 2):
             raise Refused("Give both X and Y, or neither.")
         position = QPointF(*(_number(spot, -20000, 20000, "position") for spot in spots)) if spots else None
-        turn = _number(values.pop("turn", "0"), 0, 270, "turn")
-        if turn % 90:
-            raise Refused("A part turns by 0, 90, 180 or 270.")
+        turn = _number(values.pop("turn", "0"), 0, 315, "turn")
+        if turn % (90 if kind.startswith("breadboard") else 45):
+            raise Refused("A part turns in steps of 45, and a breadboard in steps of 90.")
         if kind.startswith("board:") and (values or turn):
             raise Refused("A board has no properties and does not turn.")
         if not self.window._can_place_component(kind):
@@ -390,12 +398,12 @@ class Commands:
         return self._where(pin.partition(".")[0])
 
     def do_turn(self, item, degrees="90"):
-        """turn ID [90|180|270]
-        Rotate a part clockwise."""
+        """turn ID [DEGREES]
+        Rotate a part clockwise, by 90 or another multiple of 45. A breadboard turns by multiples of 90."""
         self._editable()
         part = self._item(item)
-        if not isinstance(part, PartItem) or degrees not in ("90", "180", "270"):
-            raise Refused("Only parts turn, by 90, 180 or 270.")
+        if not isinstance(part, PartItem) or not degrees.isdecimal() or int(degrees) % part.TURN:
+            raise Refused("Only parts turn, in steps of 45, and a breadboard in steps of 90.")
         self.scene._rotate_part(part, -int(degrees) if part.mirrored else int(degrees))
         self._changed()
         return self._where(item)
@@ -709,6 +717,23 @@ class Commands:
         window._save_project()
         return self.do_sketch()
 
+    def do_isp(self, chip):
+        """isp CHIP
+        Put Arduino's ArduinoISP sketch on the Uno that programs this ATtiny, and list what an upload to the chip still needs."""
+        window, (uid, program) = self.window, self._program(chip)
+        if not program.sketch.attiny:
+            raise Refused(f"{uid} has USB and needs no programmer. Use: sim upload {uid}")
+        if programmer(window, uid) is None:
+            raise Refused(NO_UNO)
+        if window._project_action_busy():
+            raise Refused("Something is being built or started already. Use `sim wait`.")
+        put_isp_sketch(window, uid)
+        window._save_project()
+        if window._compiling:
+            yield from self._built([programmer(window, uid)])
+        return "\n".join([f"{'done   ' if done else 'missing'} {text}" for done, text in steps(window, uid)]
+                         + [f"When all are done: sim upload {uid}"])
+
     def do_log(self, board=None):
         """log [BOARD]
         The board's build output."""
@@ -737,11 +762,13 @@ class Commands:
 
     def do_upload(self, board=None):
         """upload [BOARD]
-        Compile the code of one board, or of all, and load it. A running board restarts on it."""
+        Compile the code of one board, or of all with USB, and load it. A running board restarts on it. An ATtiny gets its
+        program through an Uno, see `sim isp`."""
         window = self.window
         if window._project_action_busy():
             raise Refused("Something is being built or started already. Use `sim wait`.")
-        boards = [self._program(board)[0]] if board else list(window._programs)
+        boards = [self._program(board)[0]] if board else [
+            uid for uid, program in window._programs.items() if not program.sketch.attiny]
         if not boards:
             raise Refused("There is no board to upload to. Add one with `sim add board:uno`.")
         window._request_run(boards, upload=True)
@@ -860,7 +887,7 @@ class Commands:
     def do_serial(self, board=None, lines="40"):
         """serial [BOARD] [LINES]
         What a board's Serial Monitor shows, from its last lines."""
-        uid, program = self._program(board)
+        uid, program = self._serial(board)
         text = _tail(program.serial.view.toPlainText(), int(_number(lines, 1, 4000)), 12000)
         note = program.serial._note.text() if not program.serial._note.isHidden() else ""
         return "\n".join(filter(None, (f"{uid} at {program.serial.rate} baud", note, text or "(nothing received)")))
@@ -868,7 +895,7 @@ class Commands:
     def do_send(self, board, *text):
         r"""send BOARD TEXT
         Send text to a board's Serial port. \n, \r and \t in it become those characters."""
-        uid, program = self._program(board)
+        uid, program = self._serial(board)
         if not program.serial.send_button.isEnabled():
             raise Refused(f"{uid} is not running, so it cannot receive anything.")
         marks = {r"\n": "\n", r"\r": "\r", r"\t": "\t", r"\\": "\\"}
@@ -880,7 +907,7 @@ class Commands:
     def do_baud(self, board, rate):
         """baud BOARD RATE
         Choose the Serial Monitor's baud rate. It follows Serial.begin() until then."""
-        uid, program = self._program(board)
+        uid, program = self._serial(board)
         if rate not in map(str, MONITOR_BAUD_RATES):
             raise Refused(f"Choose one of {', '.join(map(str, MONITOR_BAUD_RATES))}.")
         program.serial.baud.setCurrentIndex(MONITOR_BAUD_RATES.index(int(rate)))

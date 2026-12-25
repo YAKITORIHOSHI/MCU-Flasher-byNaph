@@ -30,6 +30,19 @@ class DCSupply(Part):
         return {"V+": {"label": "Positive output", "rail": True},
                 "GND": {"label": "Negative output (ground)", "ground": True}}
 
+    # What `sim/power.py` asks every supply for, also a regulator of `analog.py`.
+    @property
+    def is_on(self) -> bool:
+        return self.props["enabled"]
+
+    @property
+    def setpoint(self) -> float:
+        return self.props["voltage"]
+
+    @property
+    def most_amps(self) -> float:
+        return self.props["current_limit"]
+
     def spec(self):
         return f"{self.props['voltage']:g} V"
 
@@ -81,6 +94,7 @@ class ACSupply(Part):
     frequency = PropDef("float", 60.0, "Frequency (Hz)", minimum=1, maximum=400, step=1)
     current_limit = PropDef("float", 2.0, "Current limit (A RMS)", minimum=0, maximum=10, step=.01)
     enabled = PropDef("bool", True, "Output enabled")
+    is_on = DCSupply.is_on
     SINE = tuple(sqrt(2) * sin(tau * (step + .5) / AC_PHASES) for step in range(AC_PHASES))
 
     def __init__(self, pid, props=None):
@@ -156,7 +170,7 @@ class ACSupply(Part):
             for step in steps:
                 self.hub.moment = round(cycles - (angle * AC_PHASES - step) * behind)
                 self.phase = step % AC_PHASES
-                self.hub.outputs_changed(self.id, ("V~",))
+                self.hub.swing(self)
         finally:
             self.hub.moment = None
         self._angle = angle % 1.0
@@ -178,8 +192,10 @@ class ICModel:
     pins: tuple[str, ...]
     operation: str
     channels: tuple = ()
-    supply: str = "VCC"
+    supply: str | None = "VCC"
     supply_range: tuple[float, float] = (2.0, 6.0)
+    ground: str = "GND"
+    most_amps: float | None = None  # what one output stands, where the chip drives more than a signal
 
     @property
     def kind(self):
@@ -235,6 +251,17 @@ MODELS = (
     ICModel("LEVEL_BIDIR_TXS0108E", "TXS0108E shifter",
             tuple("A1 VCCA A2 A3 A4 A5 A6 A7 A8 OE GND B8 B7 B6 B5 B4 B3 B2 VCCB B1".split()),
             "translator", supply="VCCA", supply_range=(1.4, 3.6)),
+    ICModel("FLIPFLOP_74HC73", "74HC73 JK flip-flop", tuple("/1CP /1R 1K VCC /2CP /2R 2J /2Q 2Q 2K GND 1Q /1Q 1J".split()), "jk"),
+    ICModel("FLIPFLOP_74HC74", "74HC74 D flip-flop", tuple("/1R 1D 1CP /1S 1Q /1Q GND /2Q 2Q /2S 2CP 2D /2R VCC".split()), "dff"),
+    ICModel("LATCH_74HC75", "74HC75 latch", tuple("/1Q 1D 2D E34 VCC 3D 4D /4Q 4Q 3Q /3Q GND E12 /2Q 2Q 1Q".split()), "transparent"),
+    ICModel("COUNTER_74HC93", "74HC93 counter", tuple("/CPB MR1 MR2 NC VCC NC NC QC QB GND QD QA NC /CPA".split()), "binary"),
+    ICModel("ADDER_74HC283", "74HC283 adder", tuple("S2 B2 A2 S1 A1 B1 CIN GND COUT S4 B4 A4 S3 A3 B3 VCC".split()), "adder"),
+    ICModel("COUNTER_74HC4017", "74HC4017 counter", tuple("Q5 Q1 Q0 Q2 Q6 Q7 Q3 GND Q8 Q4 Q9 CO /CE CP MR VCC".split()), "decade"),
+    ICModel("DECODER_CD4511", "CD4511 decoder", tuple("B C /LT /BL LE D A VSS e d c b a g f VDD".split()), "segments",
+            supply="VDD", supply_range=(3.0, 18.0), ground="VSS"),
+    ICModel("DRIVER_L293D", "L293D motor driver",
+            tuple("EN12 IN1 OUT1 GND GND OUT2 IN2 VCC2 EN34 IN3 OUT3 GND GND OUT4 IN4 VCC1".split()), "bridge",
+            supply="VCC1", supply_range=(4.5, 36.0), most_amps=.6),
 )
 
 _GATES = {"and": all, "nand": lambda bits: not all(bits), "or": any, "nor": lambda bits: not any(bits),
@@ -246,18 +273,33 @@ class LogicIC(Part):
         super().__init__(pid, props)
         self._outputs = {}
         self._values, self._vcc = {}, 0.0  # what the gates gave last, and their supply then
-        self._shift = self._latch = 0
-        self._clock = self._latch_clock = False
+        self._forget()
+
+    def _forget(self):
+        """What a chip knows is gone without its supply."""
+        self._shift = self._latch = self._count = 0
+        self._bits, self._clocks = {}, {}
 
     def terminal_name(self, pin):
-        label = self.MODEL.pins[pin - 1]
+        pins = self.MODEL.pins
+        label = pins[pin - 1]
         if label == self.MODEL.supply:
             return "VCC"
-        return label if label in ("GND", "VCCB") else str(pin)
+        if label == self.MODEL.ground and pins.index(label) == pin - 1:
+            return "GND"
+        return label if label in ("VCCB", "VCC2", "SDA", "SCL") else str(pin)
 
     def terminals(self):
         return {self.terminal_name(pin): {"label": f"{pin} · {label}"}
                 for pin, label in enumerate(self.MODEL.pins, 1) if label != "NC"}
+
+    def internal_connections(self):
+        first, *more = [pin for pin, label in enumerate(self.MODEL.pins, 1) if label == self.MODEL.ground] or [0]
+        return tuple((self.terminal_name(first), self.terminal_name(pin)) for pin in more)
+
+    def feeds(self, pin) -> str:
+        """The supply pin that an output gets its current from."""
+        return "VCC2" if self.MODEL.operation == "bridge" else "VCC"
 
     def pin_drive(self, pin):
         return self._outputs.get(pin, (None, None))
@@ -296,9 +338,18 @@ class LogicIC(Part):
         return any((self.id, str(out)) in self.hub.wired and (int(pin) in inputs or self.MODEL.operation == "buffer")
                    for out, inputs in gates.items())
 
+    def _rose(self, pin, level) -> bool:
+        """Whether a clock went from LOW to HIGH since the last look. The first look after power-on counts nothing."""
+        before, self._clocks[pin] = self._clocks.get(pin, level), level
+        return bool(level and not before)
+
+    def on_power_up(self):
+        """Everything around the chip has its level now. What it took for a clock on the way there does not count."""
+        self._forget()
+        self._evaluate()
+
     def on_clock_reset(self):
-        self._shift = self._latch = 0
-        self._clock = self._latch_clock = False
+        self._forget()
         if self.hub:
             self._evaluate()
 
@@ -317,19 +368,23 @@ class LogicIC(Part):
             # Above its rating a chip keeps switching until the stress model breaks it.
             values = self._levels(operation, min(vcc, high), changed)
         elif self._outputs:
-            self._shift = self._latch = 0
-            self._clock = self._latch_clock = False
+            self._forget()
         outputs = {}
         for pin, (level, volts) in values.items():
             name = self.terminal_name(pin)
             if isinstance(level, tuple):
                 level, pulses[name] = 1, level
             outputs[name] = int(level), volts
-        if outputs != self._outputs or pulses != self.pulses:
-            changed = [name for name in outputs.keys() | self._outputs.keys()
-                       if outputs.get(name) != self._outputs.get(name) or pulses.get(name) != self.pulses.get(name)]
-            self._outputs, self.pulses = outputs, pulses
-            self.hub.outputs_changed(self.id, changed)
+        self._give(outputs, pulses)
+
+    def _give(self, outputs, pulses=None, switches=None):
+        """Put new outputs on the nets, and turn the transistors of open outputs."""
+        pulses = pulses or {}
+        changed = [name for name in outputs.keys() | self._outputs.keys()
+                   if outputs.get(name) != self._outputs.get(name) or pulses.get(name) != self.pulses.get(name)]
+        self._outputs, self.pulses = outputs, pulses
+        if changed or switches:
+            self.hub.outputs_changed(self.id, changed, switches)
 
     def _gate(self, gate, inputs):
         """The gate's output as 0 or 1, or as (duty, frequency) while a PWM signal passes it."""
@@ -362,26 +417,83 @@ class LogicIC(Part):
             return {out: (self._gate(any, (pin,)), vcc) for pin, out in zip(inputs, outputs) if read(19) == 0}
         if operation == "translator":
             return self._translate(vcc)
+        if operation == "bridge":
+            # shortcut: LOW is 0 V. A real one stays 1.2 V above ground, which matters for a motor on a low voltage.
+            volts, found = max(0.0, self.hub.supply_voltage(self.id, "VCC2", implicit=False) - 1.4), {}
+            for enable, pin, out in ((1, 2, 3), (1, 7, 6), (9, 10, 11), (9, 15, 14)) if volts else ():
+                if self._net(enable).pwm or read(enable):
+                    found[out] = self._gate(all, (enable, pin)), volts
+            return found
         if operation == "shift-in":
-            clock = bool(read(2) or read(15))
+            clocked = self._rose(2, read(2) or read(15))
             if read(1) == 0:
                 self._shift = sum(int(bool(read(pin))) << bit for bit, pin in enumerate((11, 12, 13, 14, 3, 4, 5, 6)))
-            elif clock and not self._clock:
+            elif clocked:
                 self._shift = (self._shift << 1 | int(bool(read(10)))) & 255
-            self._clock = clock
             return {9: (self._shift >> 7, vcc), 7: (not self._shift >> 7, vcc)}
-        clock, latch = bool(read(11)), bool(read(12))
+        if operation != "shift-out":
+            return {pin: (level, vcc - .7 if operation == "segments" else vcc)
+                    for pin, level in getattr(self, f"_{operation}")(read).items()}
+        clocked = self._rose(11, read(11))
+        if self._rose(12, read(12)):
+            self._latch = self._shift  # with both clocks on one wire it takes what was there before
         if read(10) == 0:
             self._shift = 0
-        elif clock and not self._clock:
+        elif clocked:
             self._shift = (self._shift << 1 | int(bool(read(14)))) & 255
-        if latch and not self._latch_clock:
-            self._latch = self._shift
-        self._clock, self._latch_clock = clock, latch
         outputs = {9: (self._shift >> 7, vcc)}
         if read(13) == 0:
             outputs.update({pin: ((self._latch >> bit) & 1, vcc) for bit, pin in enumerate((15, *range(1, 8)))})
         return outputs
+
+    def _jk(self, read):
+        for clock, reset, j, k, q in (1, 2, 14, 3, 12), (5, 6, 7, 10, 9):
+            state = self._bits.get(q, 0)
+            if self._rose(clock, not read(clock)):
+                state = int(not read(k)) if state else read(j)
+            self._bits[q] = state if read(reset) else 0
+        return self._bits | {13: not self._bits[12], 8: not self._bits[9]}
+
+    def _dff(self, read):
+        found = {}
+        for data, clock, place, clear, q, inverted in (2, 3, 4, 1, 5, 6), (12, 11, 10, 13, 9, 8):
+            state = read(data) if self._rose(clock, read(clock)) else self._bits.get(q, 0)
+            self._bits[q] = state = 1 if not read(place) else state if read(clear) else 0
+            found |= {q: state, inverted: not read(clear) or not state}  # both are HIGH while both inputs hold it
+        return found
+
+    def _transparent(self, read):
+        for data, enable, q in (2, 13, 16), (3, 13, 15), (6, 4, 10), (7, 4, 9):
+            if read(enable) or q not in self._bits:
+                self._bits[q] = read(data) if read(enable) else 0
+        return self._bits | {inverted: not self._bits[q] for q, inverted in ((16, 1), (15, 14), (10, 11), (9, 8))}
+
+    def _binary(self, read):
+        """One bit and three bits, each with a clock of its own. A wire from QA to /CPB makes four of them."""
+        first, rest = self._bits.get("A", 0), self._bits.get("BCD", 0)
+        first ^= self._rose(14, not read(14))
+        rest = (rest + self._rose(1, not read(1))) % 8
+        if read(2) and read(3):
+            first = rest = 0
+        self._bits = {"A": first, "BCD": rest}
+        return {12: first, 9: rest & 1, 8: rest >> 1 & 1, 11: rest >> 2}
+
+    def _adder(self, read):
+        total = read(7) + sum(read(a) + read(b) << bit for bit, (a, b) in enumerate(((5, 6), (3, 2), (14, 15), (12, 11))))
+        return {pin: total >> bit & 1 for bit, pin in enumerate((4, 1, 13, 10, 9))}
+
+    def _decade(self, read):
+        self._count = 0 if read(15) else (self._count + self._rose(14, read(14) and not read(13))) % 10
+        return {pin: number == self._count for number, pin in enumerate((3, 2, 4, 7, 10, 1, 5, 6, 9, 11))} | {12: self._count < 5}
+
+    # The segments a to g of each digit. This chip leaves the tails of 6 and 9 out, and shows nothing above 9.
+    DIGITS = "1111110 0110000 1101101 1111001 0110011 1011011 0011111 1110000 1111111 1110011".split()
+
+    def _segments(self, read):
+        if not read(5):
+            self._count = sum(read(pin) << bit for bit, pin in enumerate((7, 1, 2, 6)))
+        shown = self.DIGITS[self._count] if read(4) and self._count < 10 else "0" * 7
+        return {pin: int(on) for pin, on in zip((13, 12, 11, 10, 9, 15, 14), shown if read(3) else "1" * 7)}
 
     def _translate(self, vcca):
         vccb = min(self.hub.supply_voltage(self.id, "VCCB", implicit=False), 5.5)

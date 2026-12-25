@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import base64
 import json
 import re
 from pathlib import Path
@@ -26,8 +27,11 @@ SKETCH_VERSION = 4
 PROJECT_VERSION = 5
 
 
-def snapshot(scene: CircuitScene, sketches) -> dict:
+def snapshot(scene: CircuitScene, sketches, chips=None) -> dict:
+    """Everything a project holds. ``chips`` has the program in the memory of each ATtiny."""
     data = circuit_snapshot(scene)
+    if chips:
+        data["programs"] = {uid: base64.b64encode(flash or b"").decode("ascii") for uid, flash in chips.items()}
     if isinstance(sketches, Sketch):
         sketches = {scene.board.uid: sketches} if scene.board is not None else {}
     if data["version"] == 2:
@@ -145,7 +149,7 @@ def _read_parts(scene: CircuitScene, rows) -> None:
             if prop is None or not _valid_property(prop, value):
                 raise ValueError(f"Invalid {part.LABEL} property: {name}")
         angle = row.get("rotation", 0)
-        if type(angle) is not int or angle not in (0, 90, 180, 270):
+        if type(angle) is not int or angle not in range(0, 360, 90 if kind.startswith("breadboard") else 45):
             raise ValueError("Invalid component rotation.")
         mirrored = row.get("mirrored", False)
         if type(mirrored) is not bool:
@@ -235,6 +239,7 @@ def read(path: Path) -> dict:
 def restore(data: dict) -> tuple[CircuitScene, Sketch | dict[str, Sketch | str | None]]:
     """The circuit and its sketches. A name stands for a sketch folder of the project, None for the sketch beside it."""
     scene = restore_circuit(data, limit=True)
+    scene.chip_programs = _chip_programs(data, scene)
     if data["version"] >= BOARDS_VERSION:
         rows = data.get("sketches")
         if not isinstance(rows, dict) or rows.keys() != scene.boards.keys() or not all(
@@ -251,6 +256,17 @@ def restore(data: dict) -> tuple[CircuitScene, Sketch | dict[str, Sketch | str |
         raise ValueError("The project is missing its sketch.")
     sketch = Sketch(data["sketch"], data.get("sketch_name", "Blink.ino"), data.get("sketch_files", {}))
     return scene, sketch
+
+
+def _chip_programs(data: dict, scene: CircuitScene) -> dict[str, bytes | None]:
+    """What each ATtiny has in its memory. None for one from before, which ran its sketch without an upload."""
+    try:
+        found = {uid: base64.b64decode(text, validate=True) for uid, text in data.get("programs", {}).items()}
+        if all(scene.boards[uid].chip and len(flash) <= scene.boards[uid].avr.FLASH_BYTES for uid, flash in found.items()):
+            return {uid: found.get(uid) for uid, board in scene.boards.items() if board.chip}
+    except (AttributeError, KeyError, TypeError, ValueError):
+        pass
+    raise ValueError("The project holds an invalid program for a chip.")
 
 
 def load(path: Path) -> tuple[CircuitScene, Sketch | dict[str, Sketch | str | None]]:

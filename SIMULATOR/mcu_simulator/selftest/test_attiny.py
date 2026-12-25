@@ -14,8 +14,10 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from sim.avr.attiny import AVR_BOARDS
+from sim.avr.machine import UNO_RESET
 from sim.engine import SimulatorEngine
 from sim.firmware import load_firmware
+from sim.isp import WIRES
 from sim.parts import create_part
 from sim.pinhub import MCU, board_pin
 from sim.power import ATTINYS
@@ -121,6 +123,45 @@ def check_spi() -> None:
     print("SPI reaches a display over PB1 and PB2")
 
 
+def check_programming() -> None:
+    """An Uno with Arduino's own ArduinoISP sketch writes a program into a blank chip, over the wires alone."""
+    image = bytes(load_firmware(SKETCHES / "tiny85.hex", 8192)[0]).rstrip(b"\xff")
+
+    def program(key="attiny85", sketch="arduinoisp", without=None, sent=image):
+        engine, said = SimulatorEngine(), []
+        engine.configure_boards({"uno": "uno", "tiny": key})
+        pin = lambda board, name: (MCU, board_pin(board, name))
+        engine.set_wires([(pin("uno", "5V"), pin("tiny", "5V")), (pin("uno", "GND"), pin("tiny", "GND")),
+                          *((pin("uno", pad), pin("tiny", UNO_RESET if leg is None else leg)) for _, pad, name, leg in WIRES
+                            if name != without)])
+        engine.on("chip_upload", lambda **news: said.append(news))
+        engine.load_firmware(str(SKETCHES / f"{sketch}.hex"), board_id="uno")
+        engine.start({"uno", "tiny"})
+        engine.program_chip("uno", "tiny", sent)
+        for _ in range(100):
+            engine.run_slice(100 * MS)
+            if said and (said[-1]["done"] or said[-1]["problem"]):
+                return engine, said[-1]["problem"]
+        raise AssertionError(said)
+
+    engine, problem = program()
+    tiny = engine.unos["tiny"]
+    assert not problem and tiny.flash.rstrip(b"\xff") == image and engine.runs("tiny") and tiny.loader is None, problem
+    engine.run_slice(120 * MS)
+    assert tiny.machine.pin_info(3)["mode"] == "out", "The chip runs its new program"
+    engine.set_usb_power(())
+    engine.set_usb_power({"uno"})
+    assert tiny.flash.rstrip(b"\xff") == image, "It keeps its program without power"
+    for name in ("RESET", "PB0", "PB1", "PB2"):
+        engine, problem = program(without=name)
+        assert "Nothing answers on the wires" in problem and not engine.unos["tiny"].flash, (name, problem)
+    engine, problem = program("attiny45", sent=image[:64])
+    assert not problem and engine.unos["tiny"].flash[:64] == image[:64], problem
+    engine, problem = program(sketch="io")
+    assert "ArduinoISP" in problem and not engine.unos["tiny"].flash, problem
+    print("An Uno with ArduinoISP programs the chip over RESET, PB0, PB1 and PB2, and says what is missing")
+
+
 def check_power() -> None:
     engine, machine = bench("tiny85", lambda pin: [], supply="3V3")
     engine.run_slice(120 * MS)
@@ -146,4 +187,5 @@ if __name__ == "__main__":
     check_nap()
     check_wire()
     check_spi()
+    check_programming()
     check_power()

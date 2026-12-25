@@ -73,6 +73,7 @@ A project can come from anyone. Every value is checked for type, range and size 
 - Each edit takes a snapshot through `gui/main_window.py::MainWindow._record_edit`. Anything that belongs to the circuit must be in that snapshot, or undo will lose it.
 - Deleting a board and undoing it brings its sketch back.
 - `gui/main_window.py::MainWindow._confirm_project_change` asks before unsaved work is lost.
+- `programs` holds the memory of each ATtiny, in base64, because a real chip keeps it without power. A project without it is from before, see `simulator-sketches`.
 - Damage, readings and running programs are never saved. A project always opens stopped and whole.
 
 ## Checks

@@ -21,7 +21,9 @@ from gui.assistant import AssistantPage
 from gui.board_tabs import BoardTabs
 from gui.build_status import BuildCard, BuildNotice
 from gui.canvas_items import DATA_RGB, BoardItem, PartItem
+from gui.chip_programming import ChipPage, ChipUploads, TargetRow, holds, programmer, put_isp_sketch
 from gui.circuit_canvas import CircuitScene, CircuitView
+from gui.map_surface import MapSurface, find_card
 from gui.component_library import ComponentLibrary
 from gui.drawer import Drawer
 from gui.esp_session import EspSession
@@ -69,7 +71,8 @@ class _BoardProgram:
     serial: SerialPanel
     esp: EspSession | None
     build: BuiltSketch | None = None
-    image: Path | None = None
+    image: Path | bytes | None = None  # what is loaded. For an ATtiny it is the program in its memory
+    inherited: bool = False  # an ATtiny from an older project, which gets its sketch without an upload on Play
     running_source: Sketch | None = None
     active: bool = False
     paused: bool = False
@@ -87,6 +90,8 @@ class EngineBridge(QObject):
     reset = Signal(str, str)
     power_changed = Signal()
     brownout = Signal(str)
+    chip_upload = Signal(str, str, str, bool)
+    programmed = Signal(str, bytes)
 
     def __init__(self, engine: SimulatorEngine, parent=None):
         super().__init__(parent)
@@ -99,6 +104,8 @@ class EngineBridge(QObject):
         engine.on("reset", lambda reason, board_id: self.reset.emit(board_id, reason or ""))
         engine.on("power_changed", self.power_changed.emit)
         engine.on("brownout", lambda board_id: self.brownout.emit(board_id))
+        engine.on("chip_upload", lambda board_id, line, problem, done: self.chip_upload.emit(board_id, line, problem, done))
+        engine.on("programmed", lambda board_id, flash: self.programmed.emit(board_id, flash))
 
     def _push_serial(self, byte: int, board_id: str) -> None:
         with self._lock:
@@ -147,6 +154,7 @@ class MainWindow(QMainWindow):
         self._part_boards = {}  # part id -> the boards whose Inspector shows it
         self._retired_sketches = {}
         self._active_board = None
+        self._targets = {}  # Uno -> the ATtiny whose sketch its Sketch and Build pages show
         self._uart_links, self._soft_lines, self._tx_pins = {}, {}, {}
         self._build_queue = deque()
         self._building = set()
@@ -209,8 +217,14 @@ class MainWindow(QMainWindow):
             QTimer.singleShot(0, self, lambda: self._load_firmware(initial_firmware))
 
     @property
+    def _sketch_board(self):
+        """Whose sketch the Sketch page shows: the open board's, or that of an ATtiny which this Uno programs."""
+        chip = self._targets.get(self._active_board)
+        return chip if chip in self._programs else self._active_board
+
+    @property
     def sketch_panel(self):
-        program = self._programs.get(self._active_board)
+        program = self._programs.get(self._sketch_board)
         return program.sketch if program is not None else self._no_sketch
 
     @property
@@ -288,6 +302,13 @@ class MainWindow(QMainWindow):
         self._charge_flow_check.setChecked(theme.saved_settings().value("charge_flow", True, bool))
         self._charge_flow_check.toggled.connect(self._set_charge_flow)
         bar.addWidget(self._charge_flow_check)
+
+        self._card_check = QCheckBox("GPU", bar)
+        self._card_check.setToolTip("Let the graphics card draw the map")
+        # "starting" is still there when the last try took the whole app down with it.
+        self._card_check.setChecked(theme.saved_settings().value("graphics_card", "on") == "on")
+        self._card_check.toggled.connect(self._use_graphics_card)
+        bar.addWidget(self._card_check)
 
         spacer = QWidget()
         spacer.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
@@ -394,6 +415,9 @@ class MainWindow(QMainWindow):
         self._no_board = NoBoard()
         self._no_board.add_board.connect(self._browse_boards)
         mcu_layout.addWidget(self._no_board, 1)
+        self._target_row = TargetRow()
+        self._target_row.chosen.connect(self._show_sketch)
+        mcu_layout.addWidget(self._target_row)
         self._board_pages = QTabWidget()
         self._board_pages.setObjectName("sim-board-pages")
         self._board_pages.setUsesScrollButtons(False)
@@ -410,15 +434,20 @@ class MainWindow(QMainWindow):
         self._build_pages = QStackedWidget()
         self._build_pages.addWidget(self._no_sketch.build_page)
         self.pins_panel = PinsPanel()
+        self._chip_page = ChipPage()
+        self._chip_page.isp_wanted.connect(lambda: put_isp_sketch(self, self._active_board))
+        self._chip_page.sketch_wanted.connect(lambda: self._show_sketch(self._active_board))
         self._board_panel = BoardPanel()
         self._inspector_page = PartsPanel(top=self._board_panel)
         self._inspector_page.board_title = lambda uid: self.scene.boards[uid].title if uid in self.scene.boards else uid
         self._board_panel.page.clicked.connect(lambda: open_board_page(self.engine.air, self._active_board))
-        for page, name in ((self._sketch_pages, "Sketch"), (self._build_pages, "Build"), (self._serial_pages, "Serial"),
+        for page, name in ((self._chip_page, "Program"), (self._sketch_pages, "Sketch"), (self._build_pages, "Build"), (self._serial_pages, "Serial"),
                            (self.pins_panel, "Pins")):
             self._board_pages.addTab(page, name)
         self._board_pages.setTabToolTip(self._board_pages.indexOf(self._build_pages), "Build Console of this board")
+        self._board_pages.setTabVisible(0, False)
         self._board_pages.currentChanged.connect(lambda _index: self._refresh_live())
+        self._board_pages.currentChanged.connect(lambda _index: self._show_targets())
 
         self.palette = ComponentLibrary()
         self.palette.picked.connect(self._pick_part)
@@ -434,8 +463,9 @@ class MainWindow(QMainWindow):
         split.setSizes([980, 480])
 
         from main.qt.combo_popup import install_combo_popup
-        self._speed_combo.ensurePolished()
-        install_combo_popup(self._speed_combo)
+        for combo in (self._speed_combo, self._target_row.combo):
+            combo.ensurePolished()
+            install_combo_popup(combo)
 
         # ── scene + panel signals ────────────────────────────────────────────
         self._connect_scene()
@@ -446,6 +476,8 @@ class MainWindow(QMainWindow):
             panel.property_requested.connect(self._edit_properties)
         self._part_card.edited.connect(lambda uid, name, value: self._set_properties(uid, {name: value}))
 
+        if self._card_check.isChecked():
+            self._use_graphics_card(True)  # before the window is on the screen, or Qt would have to make it anew
         QShortcut(QKeySequence("F5"), self, self._toggle_run)
         QShortcut(QKeySequence("Ctrl+R"), self, self._reset)
         QShortcut(QKeySequence.StandardKey.Print, self, self._print)
@@ -503,6 +535,7 @@ class MainWindow(QMainWindow):
                                   (self._canvas_tabs, self.view, "circuit"),
                                   (self._canvas_tabs, self._schematic_tab, "schematic"),
                                   (self._canvas_tabs, self._parts_table, "table"),
+                                  (self._board_pages, self._chip_page, "upload"),
                                   (self._board_pages, self._sketch_pages, "file"),
                                   (self._board_pages, self._build_pages, "compile"),
                                   (self._board_pages, self._serial_pages, "serial"),
@@ -519,6 +552,7 @@ class MainWindow(QMainWindow):
         self.bridge.reset.connect(self._on_watchdog_reset)
         self.bridge.power_changed.connect(self._queue_power_sync)
         self.bridge.brownout.connect(self._report_brownout)
+        self._chips = ChipUploads(self)
 
     def _uno_baud(self, uid, baud):
         if (program := self._programs.get(uid)) is not None:
@@ -529,7 +563,8 @@ class MainWindow(QMainWindow):
     def _close_program(self, uid, *, keep_source=False):
         program = self._programs.pop(uid)
         if keep_source:  # undo brings the board back with its code, which is still built
-            self._retired_sketches[uid] = program.key, program.sketch.files.board_sketch(), program.build
+            self._retired_sketches[uid] = (program.key, program.sketch.files.board_sketch(), program.build,
+                                           program.image if program.sketch.attiny else None)
         program.sketch.cancel()
         if program.esp is not None:
             program.esp.close()
@@ -553,7 +588,7 @@ class MainWindow(QMainWindow):
             if uid in self._programs:
                 continue
             sketch = ArduinoSketchPanel(board_key=board.board_key)
-            key, source, build = self._retired_sketches.pop(uid, (None, None, None))
+            key, source, build, flash = self._retired_sketches.pop(uid, (None, None, None, None))
             source = sources.get(uid) or source or BoardSketch(empty_sketch(board.board_key, {
                 *(Path(files.sketch().name).stem for files in self._sketch_files()),
                 *(self._folder.names() if self._folder is not None else ())}))
@@ -575,7 +610,7 @@ class MainWindow(QMainWindow):
             self._serial_pages.addWidget(serial)
             esp = EspSession(self, radio=lambda uid=uid: self.engine.air.radio(uid)) if board.esp else None
             self._programs[uid] = _BoardProgram(board.board_key, sketch, serial, esp,
-                                                build=build if key == board.board_key else None)
+                                                build=build if key == board.board_key else None, image=flash)
             self._programs[uid].compiled = "done" if self._programs[uid].build is not None else ""
             if esp is not None:
                 esp.changed.connect(self._update_controls)
@@ -610,6 +645,13 @@ class MainWindow(QMainWindow):
         self._build_pages.setCurrentWidget(self.sketch_panel.build_page)
         self._serial_pages.setCurrentWidget(self.serial_panel)
         board = self.scene.boards.get(uid)
+        chip, pages = board is not None and board.chip, self._board_pages
+        page = pages.currentWidget()
+        for widget in (self._chip_page, self._sketch_pages, self._build_pages, self._serial_pages):
+            pages.setTabVisible(pages.indexOf(widget), (widget is self._chip_page) == chip)
+        if page is not self.pins_panel and not pages.isTabVisible(pages.indexOf(page)):
+            pages.setCurrentWidget(self._chip_page if chip else self._sketch_pages)
+        self._show_targets()
         self.pins_panel.set_board(board and board.esp, board.avr if board else ATmega328P, empty=board is None)
         self._no_board.set_project_open(self._project_open)
         self._sync_inspector()
@@ -619,9 +661,35 @@ class MainWindow(QMainWindow):
                     self._board_tabs.setCurrentIndex(index)
                     self._board_row.reveal(index)
                     break
-        if edit and not self.assistant.working:  # its commands leave the person on the page that is open
+        if edit and chip and not self.assistant.working:
+            self._open_page(self._chip_page)
+        elif edit and not self.assistant.working:  # its commands leave the person on the page that is open
             self._open_page(self._sketch_pages)
             self.sketch_panel.editor.setFocus()
+
+    def _show_targets(self) -> None:
+        """The row above an Uno's sketch: the Uno itself, and every ATtiny on the map."""
+        uid, boards = self._active_board, self.scene.boards
+        chips = [chip for chip, board in boards.items() if board.chip and chip in self._programs]
+        shown = uid in boards and boards[uid].board_key == "uno" and bool(chips)
+        if shown:
+            names = Counter(board.name for board in boards.values())
+            self._target_row.show_targets(
+                [(uid, self._build_name(uid, names)), *((chip, f"{self._build_name(chip, names)}, programmed by this Uno")
+                                                        for chip in chips)], self._sketch_board)
+        self._target_row.setVisible(shown and self._board_pages.currentWidget() in (self._sketch_pages, self._build_pages))
+
+    def _show_sketch(self, uid) -> None:
+        """Open a board's sketch. An ATtiny has its sketch at the Uno that programs it."""
+        chip = self.scene.boards[uid].chip
+        if (home := programmer(self, uid) if chip else uid) is None:
+            self._select_board(uid, edit=True)
+            return
+        self._targets.pop(home, None)
+        if chip:
+            self._targets[home] = uid
+        page = self._board_pages.currentWidget()
+        self._select_board(home, edit=page is not self._build_pages)
 
     def _open_page(self, page) -> None:
         """Bring one of the right-hand pages to the front."""
@@ -632,13 +700,15 @@ class MainWindow(QMainWindow):
 
     def _open_build_console(self, uid) -> None:
         if uid in self._programs:
-            self._select_board(uid)
-            self._open_page(self._build_pages)
+            self._show_sketch(uid)
+            self._open_page(self._build_pages if self._board_pages.isTabVisible(self._board_pages.indexOf(self._build_pages))
+                            else self._chip_page)
 
     def _show_builds(self) -> None:
         """Bring the card on the map up to date. Boards of the same kind also show their number."""
         names = Counter(board.name for board in self.scene.boards.values())
-        self._build_card.show_builds([(uid, self._build_name(uid, names), program.compiled)
+        self._build_card.show_builds([(uid, self._build_name(uid, names), program.compiled or (
+            "" if not program.sketch.attiny else "programmed" if program.image or program.inherited else "blank"))
                                       for uid, program in self._programs.items() if uid in self.scene.boards])
 
     def _build_name(self, uid, names) -> str:
@@ -752,6 +822,7 @@ class MainWindow(QMainWindow):
             elif session.state in ("preparing", "starting"):
                 session.close()
                 self._reset_esp_circuit(uid)
+        self._chips.check()
         self._update_controls()
 
     def _update_controls(self) -> None:
@@ -790,7 +861,7 @@ class MainWindow(QMainWindow):
         else:
             self._frame_timer.stop()
         error = any(session.state == "error" for session in sessions)
-        self._set_status("compiling" if self._compiling else "starting" if preparing
+        self._set_status("uploading" if self._chips.current else "compiling" if self._compiling else "starting" if preparing
                          else "running" if executing or (running and (self.engine.damaged_boards or self.engine.browned_out
                                                                       or self.engine.esp_held))
                          else "waiting for power" if running else "paused" if paused
@@ -869,7 +940,7 @@ class MainWindow(QMainWindow):
             files = program.sketch.files
             for folder in filter(None, (files.folder, files.origin)):
                 if folder.root in Path(path).parents and files.show_file(Path(path).relative_to(folder.root).as_posix()):
-                    self._select_board(uid, edit=True)
+                    self._show_sketch(uid)
                     return
 
     def _open_resources(self) -> None:
@@ -946,8 +1017,8 @@ class MainWindow(QMainWindow):
         program.compiled = ""
         program.sketch.set_sketch(source.sketch, source.folder, source.origin)
         self._show_builds()
-        if uid == self._active_board:
-            self._select_board(uid)
+        if uid == self._sketch_board:
+            self._select_board(self._active_board)
         self._sync_links()
         self._update_window_title()
 
@@ -983,11 +1054,9 @@ class MainWindow(QMainWindow):
         folder = self.sketch_panel.files.folder
         if folder is None:
             return
-        with self.engine_thread.lock:
-            sketches = {uid: program.sketch.current_sketch() for uid, program in self._programs.items()}
-            data = schematic.snapshot(self.scene, sketches)
+        data = self._snapshot()
         try:
-            schematic.save(folder.circuit, schematic.link(data, self._active_board))
+            schematic.save(folder.circuit, schematic.link(data, self._sketch_board))
         except (OSError, ValueError) as exc:
             self._set_status("Circuit not uploaded", tooltip=str(exc))
 
@@ -1011,11 +1080,16 @@ class MainWindow(QMainWindow):
     def _sketch_files(self) -> list:
         return [program.sketch.files for program in self._programs.values()]
 
+    def _snapshot(self) -> dict:
+        programs = self._programs.items()
+        with self.engine_thread.lock:
+            return schematic.snapshot(self.scene, {uid: program.sketch.current_sketch() for uid, program in programs},
+                                      {uid: program.image for uid, program in programs
+                                       if program.sketch.attiny and not program.inherited})
+
     def _circuit_snapshot(self) -> dict:
         """Everything the .mcusim holds. Sketches with a folder are in their own files."""
-        with self.engine_thread.lock:
-            sketches = {uid: program.sketch.current_sketch() for uid, program in self._programs.items()}
-            data = schematic.snapshot(self.scene, sketches)
+        data = self._snapshot()
         if self._saved_folder is None:
             return data
         return schematic.in_folders(data, {uid: program.sketch.files.folder.root.name for uid, program
@@ -1421,6 +1495,10 @@ class MainWindow(QMainWindow):
         self.bridge.take_serial()
         self._perf.update(cycles=0, t=time.monotonic(), mhz=0.0)
         self._sync_programs(project.sketches)
+        for uid, program in self._programs.items():
+            if program.sketch.attiny:
+                program.image = scene.chip_programs.get(uid, b"")
+                program.inherited = program.image is None
         self._open_page(self._sketch_pages if scene.boards else self.palette)
         if project.active_file:
             self._show_project_file(project.active_file)
@@ -1444,7 +1522,7 @@ class MainWindow(QMainWindow):
 
     @property
     def _compiling(self) -> bool:
-        return bool(self._building or self._build_queue)
+        return bool(self._building or self._build_queue or self._chips.current)
 
     @staticmethod
     def _current_build(program):
@@ -1466,6 +1544,8 @@ class MainWindow(QMainWindow):
             program = self._programs[uid]
             if not upload:
                 program.sketch.refresh_key_digest()
+                if program.sketch.attiny and not program.inherited:
+                    continue  # the chip runs what is in its memory, until somebody uploads
             if upload or (program.running_source != program.sketch.current_code()
                           and self._current_build(program) is None):
                 self._build_queue.append(uid)
@@ -1496,6 +1576,7 @@ class MainWindow(QMainWindow):
     def _finish_run(self):
         targets, self._run_targets = self._run_targets, ()
         if self._failed_builds:
+            self._chips.waiting.clear()
             self._update_controls()
             if not self.assistant.working:  # it reads the console itself
                 names = Counter(board.name for board in self.scene.boards.values())
@@ -1504,6 +1585,8 @@ class MainWindow(QMainWindow):
             return
         for uid in targets:
             program = self._programs[uid]
+            if program.sketch.attiny and not self._uploading and not program.inherited:
+                continue
             program.sketch.refresh_key_digest()
             if ((self._uploading or program.running_source != program.sketch.current_code())
                     and self._current_build(program) is None):
@@ -1515,12 +1598,21 @@ class MainWindow(QMainWindow):
                 return
         if self._uploading:
             for uid in targets:
-                self._upload(uid)
+                if self._programs[uid].sketch.attiny:
+                    self._chips.waiting.append(uid)
+                else:
+                    self._upload(uid)
+            self._chips.begin()
             return
         for uid in targets:
             program = self._programs[uid]
             build = self._current_build(program)
-            if build is not None and build.path != program.image:
+            if program.sketch.attiny and not program.inherited:
+                with self.engine_thread.lock:
+                    if self.engine.unos[uid].flash.rstrip(b"\xff") != (program.image or b""):
+                        self.engine.set_flash(uid, program.image or b"")
+                program.active, program.paused = True, False
+            elif build is not None and build.path != program.image:
                 self._load_firmware(str(build.path), uid=uid, build=build)
             elif program.image is not None:
                 session = program.esp
@@ -1529,6 +1621,7 @@ class MainWindow(QMainWindow):
                 program.active = True
                 program.paused = False
         self._sync_board_power()
+        self._chips.begin(started=True)
 
     def _upload(self, uid):
         """Load a finished build the way a USB upload does. Only this board restarts."""
@@ -1596,6 +1689,8 @@ class MainWindow(QMainWindow):
             self._firmware_format = info["format"]
             self.bridge.drop_serial(uid)
             self._perf.update(cycles=self.engine.cpu_cycles(), t=time.monotonic(), mhz=0.0)
+        if program.sketch.attiny:
+            image, program.inherited = self.engine.unos[uid].flash.rstrip(b"\xff"), False
         program.image = image
         program.running_source = build.source if build else program.sketch.current_code()
         program.active = active
@@ -1627,6 +1722,7 @@ class MainWindow(QMainWindow):
     def _cancel_builds(self):
         for uid in self._building.union(self._build_queue) & self._programs.keys():
             self._programs[uid].compiled = "stopped"
+        self._chips.cancel()
         self._build_notice.hide()
         self._build_queue.clear()
         self._run_targets = ()
@@ -1682,6 +1778,37 @@ class MainWindow(QMainWindow):
         if enabled:
             self._refresh_live()
 
+    def _use_graphics_card(self, wanted: bool) -> None:
+        if QApplication.platformName() == "offscreen":
+            return  # a selftest has no screen that a card could draw on
+        settings = theme.saved_settings()
+        settings.setValue("graphics_card", "starting" if wanted else "off")
+        settings.sync()
+        self._card_check.setToolTip("Let the graphics card draw the map")
+        surface = None
+        if wanted:
+            try:
+                find_card()
+            except RuntimeError as error:
+                self._card_fails(str(error))
+                return
+            surface = MapSurface(self.view)
+            surface.works.connect(self._card_works)
+            surface.fails.connect(self._card_fails, Qt.ConnectionType.QueuedConnection)  # not while it draws
+        self.view.use_graphics_card(surface)
+
+    def _card_works(self, name: str) -> None:
+        theme.saved_settings().setValue("graphics_card", "on")
+        self._card_check.setToolTip(f"The map is drawn by {name}")
+
+    def _card_fails(self, why: str) -> None:
+        theme.saved_settings().setValue("graphics_card", "on")  # the next start looks again, maybe with another card
+        self.view.use_graphics_card(None)
+        self._card_check.blockSignals(True)
+        self._card_check.setChecked(False)
+        self._card_check.blockSignals(False)
+        self._card_check.setToolTip(f"The processor draws the map. {why}")
+
     def _theme_chosen(self, mode: str) -> None:
         app = QApplication.instance()
         if app is not None:
@@ -1701,7 +1828,7 @@ class MainWindow(QMainWindow):
         self.assistant.apply_theme(theme.Theme.active_theme)
         self.pins_panel.update()
         self.scene.update()
-        self.view.viewport().update()
+        self.view.redraw()
         self.update()
 
     def _new_part_id(self, kind: str) -> str:
@@ -1796,7 +1923,7 @@ class MainWindow(QMainWindow):
                 self.engine.refresh_power()
                 self.scene.part_items[part_id].show_setting(focus_property, linger=focus_property is not None)
         self._history_timer.start(0)
-        self.view.viewport().update()
+        self.view.redraw()
         self._refresh_live()
 
     def _can_edit_properties(self, part) -> bool:
@@ -1880,9 +2007,6 @@ class MainWindow(QMainWindow):
             usual = board.esp.uart_pins if board.esp else board.avr.UART_PINS
             for uart, pins in ((session.uarts if session else None) or ({0: usual} if usual else {})).items():
                 ports[uid, uart] = pins
-            if board.chip:
-                notes[uid].append("An ATtiny has no USB. Wire PB0, its TX, to the RX pin of another board, whose sketch passes the text on. "
-                                  "PB1 is its RX.")
         talkers = {port: net for port, (tx, _) in ports.items() if (net := net_of(port[0], tx)) is not None}
         self._tx_pins = {port: (MCU, board_pin(port[0], ports[port][0])) for port in talkers}
         listeners = {port: net_of(port[0], rx) for port, (_, rx) in ports.items() if rx is not None}
@@ -1995,7 +2119,7 @@ class MainWindow(QMainWindow):
 
     def _update_window_title(self) -> None:
         program = self._programs.get(self._active_board)
-        name = program.image.name if program and program.image else ""
+        name = program.image.name if program and isinstance(program.image, Path) else ""
         if self._project_open:
             name = f"{self._project_label} ({name})" if name else self._project_label
         title = f"MCU Simulator BETA — {name}" if name else "MCU Simulator BETA"
@@ -2064,7 +2188,9 @@ class MainWindow(QMainWindow):
             if not self._frame_timer.isActive():
                 self._refresh_canvas(cycles)
             self.scene.refresh_parts()
-            if self.pins_panel.isVisibleTo(self):
+            if self._chip_page.isVisibleTo(self) and self._active_board in self._programs:
+                self._chip_page.refresh(self, self._active_board)
+            elif self.pins_panel.isVisibleTo(self):
                 self._refresh_pins(self._programs.get(self._active_board))
             elif self._inspector_page.isVisibleTo(self):
                 self._refresh_board_panel()
@@ -2094,6 +2220,7 @@ class MainWindow(QMainWindow):
             elif program.esp and program.esp.gpio_ready:
                 infos = lambda pin: hub.mcu[board_pin(uid, pin)]
         return infos, ("" if infos else "Press Play to see live values" if not program.active
+                       else "This chip is empty" if board.chip and self.engine.powered(uid)
                        else "Starting" if self.engine.powered(uid) else "This board has no power")
 
     def _refresh_pins(self, program) -> None:
@@ -2138,7 +2265,9 @@ class MainWindow(QMainWindow):
         else:
             status = "Starting" if session and session.state in ("preparing", "starting") else "Running"
         source = program.running_source
-        if source is None:
+        if board.chip:
+            sketch = holds(self, uid)
+        elif source is None:
             sketch = "Nothing uploaded yet"
         else:
             changed = source != program.sketch.current_code()
@@ -2217,4 +2346,7 @@ class MainWindow(QMainWindow):
         self.engine_thread.stop()
         self.engine.air.close()
         self._power_timer.stop()
+        settings = theme.saved_settings()
+        if settings.value("graphics_card") == "starting":  # it never had to draw, so nothing went wrong
+            settings.setValue("graphics_card", "on")
         super().closeEvent(event)

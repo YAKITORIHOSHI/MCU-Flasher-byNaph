@@ -153,6 +153,16 @@ def check_session(app, folder) -> None:
         assert board in window._programs and window.tabs.currentWidget() is page
         assert source.relative_to(root).as_posix() in sim("status")
 
+        # An ATtiny has no serial port, and gets its program through the Uno. Putting ArduinoISP there keeps the Uno's own sketch.
+        chip = sim("add", "board:attiny85", "1500", "60").split()[0]
+        assert "RX pin of another board" in sim("serial", chip, ok=False) and "needs no programmer" in sim("isp", board, ok=False)
+        assert "missing Wire D10" in (list_ := sim("isp", chip)) and "done    ArduinoISP" in list_, list_
+        sim("wire", f"{board}.10", f"{chip}.RES")
+        assert "done    Wire D10 of the Uno to RESET" in sim("isp", chip)
+        sim("delete", chip)
+        assert f"sketches/Lamp runs on {board}" in sim("sketch", board, "new", "Lamp")
+        source = root / "sketches/Lamp/Lamp.ino"
+
         bread = sim("add", "breadboard-small", "700", "60").split()[0]
         button = sim("add", "button", "900", "420").split()[0]
         lamp = sim("add", "led", "1200", "60", "color=green").split()[0]
@@ -188,6 +198,8 @@ def check_session(app, folder) -> None:
         drawn = sim("schematic")
         assert f"wire of {lamp}." in drawn and f"{resistor} R" in drawn and bread not in drawn.split("\nnet")[0], drawn
         assert " at 700,210" in sim("schematic", "move", lamp, "701", "212") and window.scene.schematic_layout is not None
+        assert "turned 45°" in sim("turn", lamp, "45") and "turned 45°" not in sim("turn", lamp, "315")
+        assert "steps of 45" in sim("turn", lamp, "30", ok=False) and "steps of 90" in sim("turn", bread, "45", ok=False)
         assert "turned 90°" in sim("schematic", "turn", lamp) and "mirrored" in sim("schematic", "mirror", lamp)
         rows = sim("schematic", "align", "row", lamp, resistor).splitlines()[:2]
         assert len({row.partition(" at ")[2].partition(",")[2].partition(" ")[0].strip(",") for row in rows}) == 1, rows

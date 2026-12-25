@@ -17,7 +17,7 @@ class FirmwareError(ValueError):
 
 def load_ihex(text: str, flash_size: int) -> bytearray:
     """Parse Intel HEX text into a flash image of `flash_size` bytes."""
-    image = bytearray(flash_size)
+    image = bytearray(b"\xff" * flash_size)  # as an erased chip
     upper = 0  # upper 16 bits of the linear address
     wrote = False
     ended = False
@@ -88,7 +88,7 @@ def load_elf(data: bytes, flash_size: int) -> bytearray:
         raise FirmwareError(f"not an AVR ELF (machine {e_machine})")
     if e_phoff == 0 or e_phnum == 0:
         raise FirmwareError("ELF has no program headers")
-    image = bytearray(flash_size)
+    image = bytearray(b"\xff" * flash_size)  # as an erased chip
     wrote = False
     for i in range(e_phnum):
         off = e_phoff + i * e_phentsize
@@ -125,7 +125,7 @@ def load_firmware(path: str | Path, flash_size: int) -> tuple[bytearray, str]:
     if suffix == ".bin":
         if len(data) > flash_size:
             raise FirmwareError("binary larger than flash")
-        image = bytearray(flash_size)
+        image = bytearray(b"\xff" * flash_size)  # as an erased chip
         image[: len(data)] = data
         return image, "bin"
     # Unknown suffix: sniff the content.

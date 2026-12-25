@@ -77,6 +77,26 @@ built, tell them first.
 - `ic-74lvc245`, `ic-74hct245`: /OE (19) to GND. DIR (1) to VCC goes from A to B, and to GND from B to A. The 74LVC245 runs from 3.3 V and
   the 74HCT245 from 5 V.
 - `ic-74hc4050`: at 3.3 V it turns 5 V signals into 3.3 V.
+- `ic-ne555`, `ic-ne556`: 4.5 to 15 V, RESET to VCC, and 10 nF from CTRL to GND. As a clock: VCC, R1, DISCH, R2, THRES joined with TRIG, C,
+  GND. It gives 1.44 / ((R1 + 2 × R2) × C) Hz, with R1 of 1 kΩ or more. For one pulse: a 10 kΩ pull-up and a button to GND at TRIG, R from
+  VCC to THRES joined with DISCH, C to GND: 1.1 × R × C seconds. Its HIGH is 1.5 V below VCC. Keep it below 1 kHz, or the circuit runs slowly.
+- `ic-74hc73`, `ic-74hc74`: the resets /1R and /2R, and /1S and /2S on the 74HC74, to VCC. A clock button needs its 10 kΩ, and 100 nF against bouncing.
+- `ic-74hc75`: follows D while its enable (E12, E34) is HIGH and holds it after that.
+- `ic-74hc93`: join QA with /CPB to count to 16. MR1 and MR2 to GND, or to two outputs to start again earlier. It counts on the falling edge.
+- `ic-74hc283`: CIN to GND when no carry comes in.
+- `ic-74hc4017`: MR and /CE to GND. One output after the other is HIGH, so its LEDs may share one resistor at their cathodes. Q-number to
+  MR starts again there.
+- `ic-cd4511`: /LT and /BL to VCC, LE to GND. Each segment output has its own 330 Ω, for a display with a common cathode.
+- `ic-l293d`: 5 V on VCC1, the motor's supply on VCC2, all four GND pins together, and EN to VCC1 or a PWM pin. It loses about 2 V and has its
+  diodes inside.
+- `ic-lm741`: it cannot reach its supplies, by 1 to 2 V at either end, so give it 9 V or more. Feed back from OUT to IN− for an amplifier.
+- `ic-lm393`, `ic-lm339`: the outputs only pull down, so each one needs 10 kΩ to the supply of what reads it. A 100 kΩ from the output to IN+
+  stops it from flickering.
+- `ic-4n35`: 330 Ω at the LED side for 5 V, a 10 kΩ pull-up at C, and E to GND. The output is upside down. The two sides share no GND.
+- `ic-pcf8574`: A0 to A2 set the address 0x20 to 0x27. 4.7 kΩ from SDA and from SCL to VCC. A pin sinks 25 mA but gives almost nothing, so an LED
+  goes from VCC through 220 Ω to the pin, and LOW lights it. Write a 1 to a pin before you read it.
+- `lm7805`, `ld1117v33`: 7 to 25 V and 4.5 to 12 V at the input, 100 nF at input and output, and 10 µF at the output of the LD1117V33. What they lose
+  becomes heat: 9 V to 5 V at 0.5 A is 2 W, which needs a heat sink, and without one it rests when it gets too hot.
 - `ic-txs0108e`: 3.3 V on `VCC` (VCCA), 5 V on `VCCB`, and OE (10) to VCCA. It works in both directions.
 
 ## Supplies and meters
@@ -97,7 +117,8 @@ built, tell them first.
   With WiFi, `analogRead` works on 1 to 10 only.
 - `board:esp32c3`: avoid 2, 8 and 9, which decide how the chip starts, 18 and 19 (USB), and 20 and 21 (serial). `analogRead` works on 0 to 4.
 - `board:attiny85`, `board:attiny45`, `board:attiny25`: a bare chip without USB. VCC (`5V`) gets 2.7 to 5.5 V from a supply or from another board's
-  5V or 3V3 pin, with 100 nF to GND. Leave `RES` open or pull it up with 10 kΩ: it is no normal pin. PWM is on 0, 1 and 4, `analogRead` on A1 (pin 2),
+  5V or 3V3 pin, with 100 nF to GND. Leave `RES` open or pull it up with 10 kΩ: it is no normal pin, and only the Uno that programs the chip
+  uses it. That Uno drives pins 0, 1 and 2 during an upload, so what hangs there must bear it: an LED does, a strong driver does not. PWM is on 0, 1 and 4, `analogRead` on A1 (pin 2),
   A2 (pin 4) and A3 (pin 3), I2C on 0 (SDA) and 2 (SCL), SPI on 0 (in), 1 (out) and 2 (clock), and `Serial` on 0 (TX) and 1 (RX). I2C needs
   4.7 kΩ pull-ups when the module has none. They have 8, 4 and 2 KB for the program: a display library such as Adafruit's does not fit.
 

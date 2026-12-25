@@ -12,6 +12,7 @@ from math import copysign, sqrt
 
 from .circuit import LEAK_SIEMENS, invert
 from .parts.base import PoweredPart
+from .parts.analog import OptocouplerIC, Regulator
 from .parts.basic import BreadboardPart
 from .parts.integrated import SUPPLIES, ACSupply, LogicIC
 from .parts.meter import amount
@@ -142,13 +143,17 @@ class Currents:
                     self._push((uid, ground), (uid, line), part.amps)
             elif isinstance(part, PoweredPart) and (amps := self._module(part)[1]):
                 self._push((uid, "VCC"), (uid, "GND"), amps)
+                if isinstance(part, Regulator) and part.is_on:
+                    self._edges[uid] = self._row((uid, "GND")), self._row((uid, "V+"))
             elif part.KIND == "buzzer" and part.active:
                 self._push((uid, "S"), (uid, "GND"), BUZZER_AMPS[part.props["kind"]])
             if isinstance(part, LogicIC):
                 for pin, role in part.terminals().items():
                     level, _ = part.pin_drive(pin)
+                    if level is None and role.get("kind") == "analog" and part._analog_volts is not None:
+                        level = 1
                     if level is not None:
-                        self._edges[uid, pin] = self._row((uid, "VCC" if level else "GND")), self._row((uid, pin))
+                        self._edges[uid, pin] = self._row((uid, part.feeds(pin) if level else "GND")), self._row((uid, pin))
 
     def _module(self, part) -> tuple[float, float]:
         volts = self.hub.supply_voltage(part.id, implicit=False)
@@ -245,7 +250,7 @@ class Currents:
             return Reading(0.0, abs(amps), 0.0, ac)
         if isinstance(part, BreadboardPart) or part.KIND == "multimeter":
             return None
-        if waves := self._waves_of.get(uid):
+        if (waves := self._waves_of.get(uid)) and (not isinstance(part, LogicIC) or isinstance(part, OptocouplerIC)):
             shown = [(volts.shown(), amps.shown(), volts.mean(amps)) for _, volts, amps in waves]
             (volts, ac), _, _ = max(shown, key=lambda row: abs(row[0][0]))
             if part.STORES:  # it gives back what it took, so a whole cycle only costs what its own resistance loses

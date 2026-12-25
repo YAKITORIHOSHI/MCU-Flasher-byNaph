@@ -24,11 +24,12 @@ from gui.canvas_items import (UNO_ART, WOKWI_ART, BreadboardItem, CapacitorItem,
                               ServoItem, TftItem,
                               _breadboard_svg, _lcd_art, _servo_art, _wokwi_svg)
 from gui.circuit_canvas import CircuitScene
+from gui.chip_programming import holds, steps
 from gui.main_window import MainWindow
-from gui.projects import SaveProject, new_project
+from gui.projects import Project, SaveProject, new_project
 from gui.panels import IDLE, PropertyDialog
-from gui.sketch_project import Sketch, SketchFolder
-from gui.uno_sketch import _shared_arduino_inputs
+from gui.sketch_project import BoardSketch, Sketch, SketchFolder
+from gui.uno_sketch import EMPTY_SKETCH, _shared_arduino_inputs
 from direct.verify_secret_keys import Computer, FakeVault
 from main.core import secret_keys
 from main.qt.secret_keys_window import SecretKeysWindow
@@ -512,35 +513,80 @@ def run_fade(window) -> None:
 
 
 def check_attiny(window) -> None:
-    """A bare chip on a breadboard gets its own compiler, its own Servo library and its power from the Uno."""
-    scene, tiny, holder = window.scene, window.scene.add_board("attiny85"), window._add_part("breadboard")
-    window._sync_programs()
+    """A bare chip on a breadboard gets its program from the Uno, over the wires of an ArduinoISP programmer."""
+    scene, tiny, holder = window.scene, window._add_part("board:attiny85"), window._add_part("breadboard")
     board, holes = scene.boards[tiny], {pad.name: pad for pad in scene.part_items[holder].pads()}
+    pages, page = window._board_pages, window._chip_page
+    names = lambda: [pages.tabText(index) for index in range(pages.count()) if pages.isTabVisible(index)]
+    assert window._active_board == tiny and names() == ["Program", "Pins"] and page.isVisible(), names()
     top_left = next(pad for pad in board.pads() if pad.name == "5V")
     board.setPos(scene.part_items[holder].mapToScene(holes["E5"].pos) - top_left.pos)
     legs = {pin: hole for (uid, pin), (_, hole) in scene._find_joints() if uid == tiny}
     assert legs == {"5V": "E5", "2": "E6", "1": "E7", "0": "E8", "RES": "F5", "3": "F6", "4": "F7", "GND": "F8"}, legs
-    led = window._add_part("led")
-    for start, end in (((MCU, "5V"), (tiny, "5V")), ((MCU, "GND1"), (tiny, "GND")), ((tiny, "4"), (led, "A")),
-                       ((led, "K"), (MCU, "GND2")), ((tiny, "0"), (MCU, "0"))):
+    led, resistor = window._add_part("led"), window._add_part("resistor")
+    lit = lambda: window.engine.part(led).brightness > .5
+    for start, end in (((MCU, "5V"), (tiny, "5V")), ((MCU, "GND1"), (tiny, "GND")), ((tiny, "4"), (resistor, "1")),
+                       ((resistor, "2"), (led, "A")), ((led, "K"), (MCU, "GND2")), ((MCU, "10"), (tiny, "RES")), ((MCU, "11"), (tiny, "0")),
+                       ((MCU, "13"), (tiny, "2"))):
         assert scene.wire(start, end), (start, end)
-    window._programs[MCU].sketch.set_sketch(Sketch(
-        "void setup() { Serial.begin(9600); }\nvoid loop() { if (Serial.available()) Serial.write(Serial.read()); }\n", "Uno.ino"))
-    window._programs[tiny].sketch.set_sketch(Sketch("""#include <Servo.h>
+    until(window, lambda: [ok for ok, _ in steps(window, tiny)] == [True, False, True, True, False, True, True], 2)
+    before = window._programs[MCU].sketch.current_sketch().name
+    page.isp_button.click()
+    assert window._programs[MCU].sketch.current_sketch().name == "ArduinoISP.ino" != before
+    page.sketch_button.click()
+    assert window._active_board == MCU and names() == ["Sketch", "Build", "Serial", "Pins"]
+    row, panel, chip = window._target_row, window._programs[tiny].sketch, window._programs[tiny]
+    assert row.isVisible() and row.combo.currentData() == tiny and window.sketch_panel is panel and panel.isVisible()
+    panel.set_sketch(Sketch("""#include <Servo.h>
 Servo motor;
 void setup() { motor.attach(3); pinMode(4, OUTPUT); Serial.begin(9600); }
 void loop() { digitalWrite(4, !digitalRead(4)); Serial.println("tiny"); delay(200); }
 """, "ATtiny85.ino"))
-    window._play_btn.click()
-    panel = window._programs[tiny].sketch
-    until(window, lambda: "Compilation succeeded" in panel.console.toPlainText(), 40)
-    until(window, lambda: window.engine.powered(tiny), 5)
-    for level in (1, 0, 1):
-        until(window, lambda: window.engine.part(led).brightness == level, 6)
-    until(window, lambda: "tiny\n" in window._programs[MCU].serial.view.toPlainText(), 6)
-    assert not board.usb_enabled and "VCC" in board.power_note and not window._programs[tiny].serial.send_button.isEnabled()
+    panel.compile_button.click()  # nothing runs yet, so the Uno starts its sketch first
+    until(window, lambda: chip.compiled == "refused", 90)
+    assert "Nothing answers on the wires" in panel.console.toPlainText() and panel.console.isVisible(), panel.console.toPlainText()
+    assert not chip.image and "Empty" in holds(window, tiny)
     window._stop_btn.click()
-    print("An ATtiny85 on a breadboard compiled with ATTinyCore, blinked an LED and sent its text to the Uno")
+    assert scene.wire((MCU, "12"), (tiny, "1"))
+    panel.compile_button.click()
+    until(window, lambda: chip.compiled == "upload", 90)
+    window._pause_btn.click()
+    assert chip.compiled == "refused" and "The Uno stopped" in panel.console.toPlainText() and not window._compiling
+    panel.compile_button.click()  # the Uno goes on, and the upload starts from the beginning
+    until(window, lambda: chip.compiled == "programmed", 90)
+    text = panel.console.toPlainText()
+    assert "signature 1e930b" in text and "Verifying" in text and "ATtiny85.ino" in holds(window, tiny), text
+    for level in (True, False, True):
+        until(window, lambda: lit() == level, 6)
+    assert not board.usb_enabled and "VCC" in board.power_note
+    assert window._programs[MCU].serial.view.toPlainText() == "", "The answers of the programmer are for the upload"
+    window._stop_btn.click()
+
+    # The chip keeps its program, in the project file too. The Uno is free for another sketch then.
+    data = window._circuit_snapshot()
+    scene, _ = schematic.restore(data)
+    assert scene.chip_programs == {tiny: chip.image} and len(chip.image) > 500
+    old = {name: value for name, value in data.items() if name != "programs"}
+    assert schematic.restore(old)[0].chip_programs == {tiny: None}, "A project from before had no uploads"
+    window._replace_project(Project(scene, {uid: BoardSketch(Sketch(EMPTY_SKETCH, f"{uid}.ino")) for uid in scene.boards}, "Again"))
+    for start, end in (((MCU, "10"), (tiny, "RES")), ((MCU, "11"), (tiny, "0")), ((MCU, "12"), (tiny, "1")), ((MCU, "13"), (tiny, "2"))):
+        scene.remove_wire(next(uid for uid, ends in scene.wire_signatures.items() if {start, end} == set(ends)))
+    assert scene.wire((tiny, "0"), (MCU, "0"))
+    window._programs[MCU].sketch.set_sketch(Sketch(
+        "void setup() { Serial.begin(9600); }\nvoid loop() { if (Serial.available()) Serial.write(Serial.read()); }\n", "Uno.ino"))
+    window._play_btn.click()
+    until(window, lambda: "tiny\n" in window._programs[MCU].serial.view.toPlainText(), 60)
+    assert not window._programs[tiny].sketch.console.toPlainText(), "Play does not touch the chip"
+    window._stop_btn.click()
+
+    window._programs[tiny].inherited, window._programs[tiny].image = True, None  # as in a project from before
+    window._programs[tiny].sketch.set_sketch(Sketch(
+        "void setup() { pinMode(4, OUTPUT); }\nvoid loop() { digitalWrite(4, !digitalRead(4)); delay(300); }\n", "Old.ino"))
+    window._play_btn.click()
+    until(window, lit, 60)
+    assert window._programs[tiny].image and not window._programs[tiny].inherited
+    window._stop_btn.click()
+    print("An ATtiny85 on a breadboard was programmed by the Uno over four wires, kept its program and talked to the Uno")
 
 
 def check_servo(window) -> None:

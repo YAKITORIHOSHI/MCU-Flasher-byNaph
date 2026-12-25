@@ -20,8 +20,10 @@ from .firmware import load_firmware, FirmwareError
 from .light import LightOutput
 from .metering import Currents
 from .parts import Part
+from .parts.analog import Regulator
 from .parts.integrated import SUPPLIES, DCSupply, LogicIC
 from .pinhub import IDLE_SIEMENS, PinHub, I2CBus, MCU, board_pin, native_pin
+from .isp import BAUD, MISO, MOSI, SCK, ChipLoader, Upload
 from .power import (ATTINYS, BOARD_AMPS, KEEPS_RUNNING, SERVO_KINDS, BoardPower, input_limits, resolve_power,
                     supply_loads)
 from .soft_i2c import SoftI2C
@@ -58,6 +60,9 @@ class UnoState:
         self.reset_held = False
         self.reset_pin_low = False      # RES header pulled to GND or driven low
         self.reset_button_down = False  # on-board RESET button held on the canvas
+        self.flash = b""  # the program in an ATtiny, which stays there without power
+        self.loader: ChipLoader | None = None  # an ATtiny in reset, where a programmer can reach it
+        self.upload: Upload | None = None  # what the computer sends through an Uno to an ATtiny right now
 
 
 class SimulatorEngine:
@@ -103,6 +108,7 @@ class SimulatorEngine:
         self.hub._now = lambda: self.cpu_cycles() if self.hub.moment is None else self.hub.moment
         self.hub.on_mcu_input = self._on_hub_input
         self.hub.on_load_changed = self._refresh_supply_loads
+        self.hub.on_threshold = self._on_threshold
         self.hub.measure = self.measure
         self.parts: dict[str, object] = {}
         self.part_order: list[str] = []
@@ -200,6 +206,9 @@ class SimulatorEngine:
         self.set_wires(self.wires)
         if not live:
             self._reset_parts()
+        for part in self.parts.values() if live else ():
+            if isinstance(part, LogicIC):
+                part.on_power_up()
 
     def planned_power(self, usb_boards):
         """What each board would run from once the circuit is on, going by the wiring and the set voltages."""
@@ -218,7 +227,9 @@ class SimulatorEngine:
         self.hub.share_usb_ground(usb)
         live_boards = {uid: key for uid, key in self.board_keys.items() if uid not in self.damaged_boards}
         parts = self.parts.values()
-        supplies = {part.id: part for part in parts if isinstance(part, DCSupply)} if self.live else {}
+        supplies = {part.id: part for part in parts if isinstance(part, DCSupply) or isinstance(part, Regulator) and part.is_on
+                    } if self.live else {}
+        self.hub.turned = False
         if supplies:
             loads = supply_loads(live_boards, usb, self.hub, supplies, parts)
             for uid, supply in supplies.items():
@@ -326,6 +337,11 @@ class SimulatorEngine:
         volts = self.hub.logic_volts.get(uid, USB_VOLTS)
         return next((min(volts, rail.volts) for rail in self.usb_rails if uid in rail.boards), volts)
 
+    def _on_threshold(self, at) -> None:
+        """Let a part that waits for a voltage act on time, when that is before the next look at the capacitors."""
+        if at - self.cpu_cycles() <= self.CHUNK:
+            self.add_scheduled(None, at, self.hub.charge)
+
     def _advance_power(self):
         """Move the servo motors on and let the USB voltage follow what the parts draw."""
         cycles = self.cpu_cycles()
@@ -338,6 +354,8 @@ class SimulatorEngine:
         steps = min(25, int(elapsed / STEP))
         for _ in range(steps):
             self._power_step(elapsed / steps)
+        if self.hub.turned:  # a transistor or a regulator switched
+            self._refresh_supply_loads()
         if self.hub.draws:
             self._feed(elapsed)
 
@@ -530,6 +548,7 @@ class SimulatorEngine:
         except FirmwareError as exc:
             raise FirmwareError(str(exc)) from exc
         self._build_machine(uno, image, keep_clock=keep_clock)
+        uno.flash = bytes(image)
         uno.firmware_path = str(path)
         uno.firmware_format = fmt
         uno.started = start
@@ -543,6 +562,7 @@ class SimulatorEngine:
         self.reset(preserve_circuit=True, board_id=uno.uid)
         now = self.cpu_cycles()
         uno.machine = uno.firmware_path = uno.firmware_format = None
+        uno.flash = b""
         if not self._loaded():
             self._esp_cycles = now
         self.running = self.running and any(map(self._executes, self.unos.values()))
@@ -565,7 +585,7 @@ class SimulatorEngine:
         uno.machine = machine
         uno.light.clear()
         if machine.usart is not None:
-            machine.usart.on_byte_tx = lambda byte: self.emit("serial_tx", byte=byte, board_id=uno.uid)
+            machine.usart.on_byte_tx = lambda byte: self._to_usb(uno, byte)
             machine.usart.on_config = lambda baud: baud and self.emit("baud", baud=baud, board_id=uno.uid)
         machine.attach_volts(lambda pin: self.hub.pin_voltage(board_pin(uno.uid, pin)), lambda: self._uno_volts(uno.uid))
         for timer in machine.timers:
@@ -839,6 +859,8 @@ class SimulatorEngine:
         if machine is None or not self.powered(uno.uid):
             return
         for num in chip.PINS if pins is None else pins:
+            if num == MISO and uno.loader is not None and uno.loader.enabled:
+                continue  # it answers the programmer
             info = machine.pin_info(num)
             duty, level = info["duty"], info["level"]
             if duty is not None and duty <= 0.0:
@@ -862,6 +884,11 @@ class SimulatorEngine:
         if pin == UNO_RESET:
             uno.reset_pin_low = not level
             self._update_reset_hold(uno)
+            if self.board_keys[uno.uid] in ATTINYS:
+                self._reset_chip(uno, not level)
+        elif uno.loader is not None:
+            if pin == SCK and self.powered(uno.uid):
+                uno.loader.clock(int(bool(level)), int(bool(self.hub.mcu_input_level(board_pin(uno.uid, MOSI)))))
         elif isinstance(pin, int) and (machine := uno.machine) is not None and pin not in uno.quiet:
             level = level and all(lines.answer or pin != lines.pins[0] for lines in uno.i2c)
             if self._step != self.LINKED_STEP or machine.cpu is self._cpu:
@@ -869,6 +896,89 @@ class SimulatorEngine:
             else:  # The clocks of two Unos are up to one turn apart. A fixed delay keeps the time between edges exact.
                 self.at_uno_cycle(uno.uid, self.cpu_cycles() + self.LINKED_STEP,
                                   lambda: machine.set_external_input(pin, bool(level)))
+
+    # ── programming an ATtiny through an Uno ─────────────────────────────────
+    def _reset_chip(self, uno, low) -> None:
+        """A programmer reaches an ATtiny while its RESET is low, and the chip starts its new program when that goes up."""
+        miso = board_pin(uno.uid, MISO)
+        if low and uno.loader is None:
+            uno.loader = ChipLoader(self.board_keys[uno.uid], uno.flash.ljust(uno.chip.FLASH_BYTES, b"\xff"),
+                                    lambda bit: self.hub.mcu_update(miso, mode="out", level=bit, pull=False, duty=None,
+                                                                    freq=None, pwm_value=None))
+        elif low:
+            uno.loader.start_over()
+        elif uno.loader is not None:
+            uno.loader.start_over()
+            self.hub.mcu_update(miso, mode="in", level=0)
+            self.post(lambda: self._start_chip(uno))
+
+    def _start_chip(self, uno) -> None:
+        if uno.reset_pin_low or uno.loader is None:
+            return
+        loader, uno.loader = uno.loader, None
+        if loader.changed:
+            self.set_flash(uno.uid, bytes(loader.flash))
+            self.emit("programmed", board_id=uno.uid, flash=uno.flash)
+        self._refresh_mcu_pin_states(uno)
+
+    def set_flash(self, uid, flash: bytes) -> None:
+        """Let an ATtiny hold this program, or none. The rest of a running circuit goes on."""
+        uno = self.unos[uid]
+        if not flash.strip(b"\xff"):
+            self.unload_firmware(uid)
+            return
+        uno.flash = flash
+        self._build_machine(uno, bytearray(flash.ljust(uno.chip.FLASH_BYTES, b"\xff")), keep_clock=True)
+        self.running = any(map(self._executes, self.unos.values()))
+
+    def program_chip(self, programmer, chip, flash: bytes) -> None:
+        """Send a program over an Uno's USB to the ArduinoISP sketch there, which writes it into an ATtiny."""
+        uno = self.unos.get(programmer)
+        if uno is None or uno.machine is None or not self.runs(programmer):
+            self.emit("chip_upload", board_id=chip, line="", problem="The programmer is not running.", done=False)
+            return
+        tell = lambda line="", problem="", done=False: self.emit("chip_upload", board_id=chip, line=line, problem=problem, done=done)
+        # Bytes at another baud rate than the sketch's arrive as something else, so the sketch does not know them.
+        in_step = lambda: abs(uno.machine.usart.baud / BAUD - 1) < .03
+        uno.upload = Upload(self.board_keys[chip], self.unos[chip].chip.chip_name, flash,
+                            lambda data: in_step() and self.feed_serial(data, programmer), tell)
+        self._watch_upload(uno, uno.upload, tell)
+
+    def _watch_upload(self, uno, upload, tell) -> None:
+        """Give up when the sketch on the Uno does not answer a command within a second."""
+        asked = upload.asked
+
+        def look():
+            if uno.upload is upload:
+                if upload.asked == asked:
+                    upload.silent()
+                if not self._ended(uno, tell):
+                    self._watch_upload(uno, upload, tell)
+        self.at_uno_cycle(uno.uid, self.cpu_cycles() + self.freq, look)
+
+    def _ended(self, uno, tell) -> bool:
+        if not (uno.upload.done or uno.upload.failed):
+            return False
+        upload, uno.upload = uno.upload, None
+        if upload.lost:
+            self.post(lambda: self.reset(preserve_circuit=True, board_id=uno.uid))
+        tell(problem=upload.failed, done=upload.done and not upload.failed)
+        return True
+
+    def drop_upload(self, uid) -> None:
+        """End an upload in the middle. The sketch still waits for the rest of a command, and holds the chip in reset."""
+        if (uno := self.unos.get(uid)) is not None and uno.upload is not None:
+            uno.upload = None
+            self.reset(preserve_circuit=True, board_id=uid)
+
+    def _to_usb(self, uno, byte) -> None:
+        """A byte that an Uno sends to the computer: for the Serial Monitor, or for the upload that has the port now."""
+        if uno.upload is None:
+            self.emit("serial_tx", byte=byte, board_id=uno.uid)
+            return
+        uno.upload.feed(bytes((byte,)))
+        if uno.upload.done or uno.upload.failed:
+            self._ended(uno, uno.upload.tell)
 
     def _on_timer_output(self, uno, timer, channel: str) -> None:
         output = timer.pin_a if channel == "a" else timer.pin_b

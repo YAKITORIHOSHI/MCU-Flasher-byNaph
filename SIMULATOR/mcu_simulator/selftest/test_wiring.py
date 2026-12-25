@@ -9,7 +9,7 @@ import subprocess
 import sys
 import threading
 import time
-from itertools import combinations
+from itertools import combinations, product
 from math import cos, radians, sin
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -349,12 +349,15 @@ def check_terminal_alignment() -> None:
         scene.add_part(create_part(kind, kind), QPointF(623, 97))
         item = scene.part_items[kind]
         item.moveBy(7, 6)
-        for angle in (0, 90, 180, 270):
+        for angle, mirrored in product(range(0, 360, item.TURN), (False, True)):
             item.setRotation(angle)
-            for pad in item.pads():
-                end = scene._terminal_point((kind, pad.name))
+            item.set_mirrored(mirrored)
+            ends = [scene._terminal_point((kind, pad.name)) for pad in item.pads()]
+            assert len(set(ends)) == len(ends), (kind, angle, "two pins in one place")
+            for pad, end in zip(item.pads(), ends):
                 assert all(value % GRID == 0 for value in end), (kind, angle, pad.name, end)
                 assert item.pad_at(item.mapFromScene(QPointF(*end))) is pad, (kind, pad.name)
+                assert item.boundingRect().contains(pad.pos), (kind, angle, pad.name, "is drawn outside its room")
 
     scene = CircuitScene()
     scene.add_part(create_part("dc-supply", "supply"), QPointF(570, 90), 90, True)
@@ -946,8 +949,9 @@ def check_whole_wires() -> None:
             wire = chance.choice(list(scene.wire_items)) if scene.wire_items else None
             point = QPointF(chance.randrange(0, 1400, 10), chance.randrange(0, 900, 10))
             if action == "add" and len(scene.part_items) < 9:
-                scene.add_part(create_part(chance.choice(kinds), f"p{step}"), point, chance.choice((0, 90, 180, 270)),
-                               chance.random() < .5)
+                kind = chance.choice(kinds)
+                turns = (0, 90, 180, 270) if kind.startswith("breadboard") else range(0, 360, 45)
+                scene.add_part(create_part(kind, f"p{step}"), point, chance.choice(turns), chance.random() < .5)
             elif action == "wire":
                 scene.wire(*chance.sample(ends, 2), free=chance.random() < .5,
                            waypoints=[point.toTuple()] if chance.random() < .3 else ())
@@ -961,7 +965,7 @@ def check_whole_wires() -> None:
             elif action == "move":
                 scene.board.setPos(point)
             elif action == "turn" and part:
-                scene._rotate_part(scene.part_items[part], 90)
+                scene._rotate_part(scene.part_items[part], scene.part_items[part].TURN)
                 scene.part_items[part].set_mirrored(chance.random() < .5)
             elif action == "bend" and wire:
                 route = scene._routes[wire]
@@ -1601,13 +1605,13 @@ def check_placement(app) -> None:
         (item,) = scene.part_items.values()
         assert scene._placement is None and item.part is window.engine.part(item.part.id)
         assert scene.selectedItems() == [item]
-        assert item.rotation() == 90 and item.mirrored
+        assert item.rotation() == 45 and item.mirrored
         assert item.mapToScene(item.transformOriginPoint()) == scene.snap(view.mapToScene(point))
         QTest.keyClick(view, Qt.Key.Key_Z, Qt.KeyboardModifier.ControlModifier)
         assert schematic.circuit_snapshot(window.scene) == baseline and not window.engine.parts
         QTest.keyClick(view, Qt.Key.Key_Y, Qt.KeyboardModifier.ControlModifier)
         (replayed,) = window.scene.part_items.values()
-        assert replayed.rotation() == 90 and replayed.mirrored
+        assert replayed.rotation() == 45 and replayed.mirrored
         click_component_card(window, "servo")
         window._update_circuit_editing(editable=False)
         assert window.scene._placement is None and not window.scene.editable
@@ -1617,14 +1621,18 @@ def check_placement(app) -> None:
 
 def check_component_library(app) -> None:
     from gui.component_library import CATEGORIES, FILTERS
+    from sim.parts.analog import ANALOG_MODELS
     from sim.parts.integrated import MODELS
 
     window = ghost_window()
     try:
         window._open_page(window.palette)
-        window.palette.show_category("IC")
+        chips = ["Logic gates", "Digital ICs", "Timer ICs", "Analog and driver ICs"]
+        assert sorted(kind for name in chips for kind in CATEGORIES[name]) == sorted(model.kind for model in (*MODELS, *ANALOG_MODELS))
+        assert CATEGORIES["Timer ICs"] == ("ic-ne555", "ic-ne556") and {"lm7805", "ld1117v33"} < set(CATEGORIES["Power"])
+        window.palette.show_category("Logic gates")
         heading, *cards = window.palette._rows()
-        assert heading.text() == "IC" and not heading.flags() and len(cards) == len(MODELS)
+        assert heading.text() == "Logic gates" and not heading.flags() and len(cards) == len(CATEGORIES["Logic gates"]) > 12
         assert all(card.sizeHint() == cards[0].sizeHint() and not card.icon().isNull() for card in cards)
         listed = [kind for names in CATEGORIES.values() for kind in names]
         assert sorted(name for names in FILTERS.values() for name in names) == sorted(CATEGORIES)
@@ -2010,7 +2018,8 @@ def check_panel_tabs(app) -> None:
         tabs, pages = window.tabs, window._board_pages
         assert [tabs.tabText(index) for index in range(tabs.count())] == ["MCU", "Inspector", "Components", "AI"]
         assert tabs.widget(1) is window._inspector_page and tabs.widget(2) is window.palette
-        assert [pages.tabText(index) for index in range(pages.count())] == ["Sketch", "Build", "Serial", "Pins"]
+        assert [pages.tabText(index) for index in range(pages.count()) if pages.isTabVisible(index)] == [
+            "Sketch", "Build", "Serial", "Pins"]  # an ATtiny has a Program page instead
         assert window._sketch_pages.isVisible() and window._board_row.isVisible() and window._board_tabs.count() == 1
         inspector = window._inspector_page
         card = window._build_card
@@ -2728,6 +2737,59 @@ def check_plugged_parts(app) -> None:
         close_fixture(window)
 
 
+def check_slanted_parts(app) -> None:
+    """R turns a part by 45°. Its pins stay on the wiring grid, its leads reach a breadboard's holes, and it is saved so."""
+    window = ghost_window()
+    scene, view = window.scene, window.view
+    try:
+        board = window._add_part("breadboard", QPointF(600, 300))
+        led = window._add_part("led", QPointF(700, 60))
+        chip = window._add_part("ic-ne555", QPointF(860, 60))
+        supply = window._add_part("dc-supply", QPointF(100, 100))
+        wire = scene.wire((supply, "V+"), (led, "A"))
+        view.setFocus()
+
+        def press(uid, *keys):
+            scene.clearSelection()
+            scene.part_items[uid].setSelected(True)
+            for modifier in keys:
+                QTest.keyClick(view, Qt.Key.Key_R, modifier)
+            QTest.qWait(35)
+            return scene.part_items[uid].rotation()
+
+        plain, shift = Qt.KeyboardModifier.NoModifier, Qt.KeyboardModifier.ShiftModifier
+        assert press(led, plain) == 45 and press(led, shift, shift) == 315 and press(led, plain, plain) == 45
+        assert press(chip, plain) == 45 and press(board, plain) == 90 and press(board, shift) == 0
+        route = scene._routes[wire]
+        assert route[-1] == scene._terminal_point((led, "A")), "The wire lost the slanted pin"
+        assert all(a[0] == b[0] or a[1] == b[1] for a, b in zip(route, route[1:])), route
+
+        item = scene.part_items[led]
+        hole = scene.part_items[board].mapToScene(scene.part_items[board].pad_named("C5").pos)
+        near = item.pos() + hole + QPointF(4, -3) - QPointF(*scene._terminal_point((led, "A")))
+        item.setPos(scene._onto_holes(item, near))
+        scene._route_wires()
+        places = {pin[1]: to[1] for pin, to in scene._joints}
+        assert places["A"] == "C5" and places["K"][1:] in ("4", "6"), places
+        item = scene.part_items[chip]
+        item.setPos(scene.part_items[board].pos() + QPointF(150, 60))
+        scene._route_wires()
+        assert not [pin for pin, _ in scene._joints if pin[0] == chip], "An IC stands slanted in a breadboard"
+
+        data = schematic.circuit_snapshot(scene)
+        again = schematic.restore_circuit(data)
+        assert schematic.circuit_snapshot(again) == data and set(again._joints) == set(scene._joints)
+        for wrong in ({**data, "parts": [{**row, "rotation": 30} for row in data["parts"]]},
+                      {**data, "parts": [{**row, "rotation": 45} for row in data["parts"] if row["id"] == board]}):
+            try:
+                schematic.restore_circuit({**wrong, "wires": []})
+            except ValueError:
+                continue
+            raise AssertionError("A project with a turn that no part has was opened")
+    finally:
+        close_fixture(window)
+
+
 def check_button_flow(app) -> None:
     """Pressing a button turns the charge on its signal wires, and never the color of any wire."""
     window = ghost_window()
@@ -3053,7 +3115,8 @@ def check_drawing_and_engine_take_turns(app) -> None:
             real(painter, rect)
 
         with patch.object(scene, "drawForeground", draw_foreground):
-            view.viewport().repaint()
+            scene.update()
+            app.processEvents()
         assert free and not any(free), "The engine may run while a frame is drawn"
         assert view.frame_seconds > 0
 
@@ -3065,6 +3128,89 @@ def check_drawing_and_engine_take_turns(app) -> None:
                 window._refresh_frame()
                 assert refresh.call_count == frames, (behind, since)
     finally:
+        close_fixture(window)
+
+
+def check_kept_picture(app) -> None:
+    """The view keeps a picture of the map without its charges. After every edit it is the one that a fresh start draws."""
+    window = ghost_window()
+    try:
+        view, scene, engine = window.view, window.scene, window.engine
+        drawn = []
+
+        def same(step):
+            app.processEvents()
+            view.viewport().repaint()
+            kept, kept_areas = view.picture.copy(), view.draw_picture()
+            assert not kept_areas, (step, kept_areas)
+            view._pictured = None
+            view.draw_picture()
+            line = kept.bytesPerLine()
+            before, after = bytes(kept.constBits()), bytes(view.picture.constBits())
+            for y in range(0, len(before), line):
+                if (one := before[y:y + line]) != (other := after[y:y + line]):
+                    # Smoothed drawings round a little differently at the edge of a piece, which nobody can see.
+                    worst = max(abs(a - b) for a, b in zip(one, other))
+                    assert worst < 24, (step, y // line, worst)
+
+        same("the first look")
+        led, resistor, chip, supply = (window._add_part(kind, QPointF(x, y)) for kind, x, y in (
+            ("led", 420, -80), ("resistor", 520, 40), ("ic-74hc08", 460, 140), ("dc-supply", 560, 260)))
+        view.frame_board()
+        same("parts")
+        wires = [scene.wire(*ends) for ends in (((MCU, 9), (led, "A")), ((led, "K"), (resistor, "1")), ((resistor, "2"), (MCU, "GND1")))]
+        assert all(wires)
+        same("wires")
+        real = view.render
+        with patch.object(view, "render", lambda painter, target, source: (drawn.append(source), real(painter, target, source))):
+            scene.part_items[led].moveBy(30, 15)
+            same("a moved part")
+        whole = view.viewport().rect()
+        assert drawn[-1] == whole and all(area.width() * area.height() < .5 * whole.width() * whole.height() for area in drawn[:-1]), drawn
+        scene.part_items[chip].setSelected(True)
+        same("a selection")
+        scene.rotate_selected() if hasattr(scene, "rotate_selected") else scene.part_items[chip].setRotation(90)
+        same("a turned part")
+        spot = view.mapFromScene(scene.part_items[resistor].mapToScene(scene.part_items[resistor].pads()[0].pos))
+        QTest.mouseMove(view.viewport(), spot)
+        same("a pin under the pointer")
+        QTest.mouseMove(view.viewport(), QPoint(3, 3))
+        same("a pointer that left")
+        engine.set_live(True)
+        engine.hub.mcu_update(9, mode="out", level=1)
+        for item in scene.part_items.values():
+            item.refresh()
+        scene.refresh_wires(engine.hub, .5)
+        same("a lit LED")
+        scene.refresh_stress({led: ("Burning · Overcurrent", "detail", False), resistor: ("Burned", "detail", True)}, {led: .7})
+        same("warnings")
+        scene.refresh_stress({led: ("Warm", "detail", False)}, {led: .2})
+        same("another warning")
+        scene.refresh_stress({}, {})
+        same("no more warnings")
+        view.zoom(2)
+        same("a closer look")
+        view._pan_by(QPoint(37, -21))
+        same("another place")
+        with patch.object(QMessageBox, "question", return_value=QMessageBox.StandardButton.Yes):
+            scene.delete_selected() if hasattr(scene, "delete_selected") else None
+        same("a deleted part")
+        window._theme_chosen("default")
+        same("the dark look")
+        window._theme_chosen("light")
+        window.resize(window.width() - 90, window.height() - 60)
+        same("a smaller window")
+
+        # The charges are not in it, and they alone never draw it again.
+        scene.refresh_wires(engine.hub, .7)
+        with patch.object(view, "render") as render:
+            app.processEvents()
+            shown = view.viewport().grab().toImage()
+            assert not render.called
+        flowing = next(wire for wire in scene.wire_items.values() if wire._flow is not None)
+        assert flowing._flow[0] in "+−" and shown.convertToFormat(view.picture.format()) != view.picture
+    finally:
+        window._theme_chosen("light")
         close_fixture(window)
 
 
@@ -3223,6 +3369,7 @@ CHECKS = (
     check_whole_pictures,
     check_breadboard_pitch,
     check_plugged_parts,
+    check_slanted_parts,
     check_button_flow,
     check_flow_direction,
     check_data_charges,
@@ -3231,6 +3378,7 @@ CHECKS = (
     check_multimeter,
     check_printed_parts,
     check_drawing_and_engine_take_turns,
+    check_kept_picture,
     check_serial_lines,
     check_older_sizes,
 )

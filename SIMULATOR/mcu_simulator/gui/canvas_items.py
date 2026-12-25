@@ -32,6 +32,7 @@ from sim.esp32 import ESP_BOARDS
 from sim.pinhub import MCU
 from sim.power import ATTINYS
 from sim.parts import create_part
+from sim.parts.analog import REGULATORS
 from sim.parts.basic import BreadboardPart
 from sim.parts.diodes import DIODES
 from sim.parts.integrated import ACSupply, DCSupply, LogicIC
@@ -273,6 +274,8 @@ class PartItem(StressMarks, QGraphicsObject):
     """Base class: owns the engine part, draws body + pads, handles wiring."""
 
     PLUGS = True  # its pins fit the holes of a breadboard
+    TURN = 45  # degrees that one press of R turns it
+    DRAWS_LEGS = False  # draw_body() leads its legs to where the pins are
     LOOKS = ("cols", "rows", "horn", "watts")  # the properties that change its outline
 
     def __init__(self, part, parent=None):
@@ -288,6 +291,7 @@ class PartItem(StressMarks, QGraphicsObject):
         self.mirrored = False
         self._hit = None  # its look, and the area it covers with it
         self._layout_pads()
+        self._straight = [pad.pos for pad in self._pads]  # where the drawing has its pins
         center = self.wire_body().center()
         self.setTransformOriginPoint(snap(center.x()), snap(center.y()))
         self.setZValue(5)
@@ -366,6 +370,24 @@ class PartItem(StressMarks, QGraphicsObject):
         spots = on_pitch(_art_point(key, box, pins[names.get(name, name)]) for name in terminals)
         self._pads = [Pad(name, spot, info.get("label", name)) for spot, (name, info) in zip(spots, terminals.items())]
 
+    def fits_holes(self) -> bool:
+        """Whether its pins can stand in a breadboard, the way it is turned now."""
+        return self.PLUGS and (not self.rotation() % 90 or len(self._pads) == 2)
+
+    def _bend_legs(self) -> None:
+        """Turned by 45°, the pins would lie between the lanes of the wires. So each one moves to the next place for a wire.
+
+        The two leads of a resistor or an LED bend to the holes of a breadboard. A stiff row of pins does not fit there.
+        """
+        for pad, spot in zip(self._pads, self._straight):
+            pad.pos = spot
+        if self.rotation() % 90 and self._pads:
+            spots = [self.mapToScene(spot) - self.pos() for spot in self._straight]
+            bent = on_pitch(spots) if len(spots) == 2 else [QPointF(snap(spot.x()), snap(spot.y())) for spot in spots]
+            for pad, spot in zip(self._pads, bent):
+                pad.pos = self.mapFromScene(self.pos() + spot)
+        self._hit = None
+
     def art_key(self) -> str:
         return self.part.KIND
 
@@ -374,12 +396,12 @@ class PartItem(StressMarks, QGraphicsObject):
         """What messages, the schematic and the parts list call it. The map itself shows no names."""
         return self.part.LABEL
 
-    def _upright_transform(self, anchor: QPointF) -> QTransform:
+    def _upright_transform(self, anchor: QPointF, tilt: float = 0.0) -> QTransform:
         # The orthogonal part transform can be inverted by transposing its axes.
         orientation = self.sceneTransform()
         inverse = QTransform(orientation.m11(), orientation.m21(),
                              orientation.m12(), orientation.m22(), 0, 0)
-        return QTransform.fromTranslate(-anchor.x(), -anchor.y()) * inverse * QTransform.fromTranslate(
+        return QTransform.fromTranslate(-anchor.x(), -anchor.y()) * QTransform().rotate(tilt) * inverse * QTransform.fromTranslate(
             anchor.x(), anchor.y())
 
     def _draw_label(self, painter: QPainter, area: QRectF, text: str,
@@ -391,6 +413,11 @@ class PartItem(StressMarks, QGraphicsObject):
 
     def _upright_display(self, painter: QPainter, area: QRectF) -> QRectF:
         center = area.center()
+        if self.rotation() % 90:  # it lies slanted in its frame, never upside down
+            row = self.sceneTransform().map(QPointF(1, 0)) - self.sceneTransform().map(QPointF(0, 0))
+            tilt = (math.degrees(math.atan2(row.y(), row.x())) + 90) % 180 - 90
+            painter.setTransform(self._upright_transform(center, tilt), combine=True)
+            return area
         painter.setTransform(self._upright_transform(center), combine=True)
         if self.rotation() % 180:
             scale = min(area.width(), area.height()) / max(area.width(), area.height())
@@ -413,6 +440,10 @@ class PartItem(StressMarks, QGraphicsObject):
     def paint(self, painter: QPainter, option, widget=None) -> None:
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
         w, h = self.part.SIZE
+        if self.rotation() % 90 and not self.DRAWS_LEGS:
+            painter.setPen(QPen(QColor("#8d9296"), 2.4, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
+            for pad, spot in zip(self._pads, self._straight):
+                painter.drawLine(spot, pad.pos)
         self.draw_body(painter, QRectF(0, 0, w, h))
         self.paint_stress(painter, self.stress_area())
         _outline_chosen(self, painter, self.body()[1])
@@ -451,6 +482,8 @@ class PartItem(StressMarks, QGraphicsObject):
                       QGraphicsItem.GraphicsItemChange.ItemTransformHasChanged):
             if change == QGraphicsItem.GraphicsItemChange.ItemPositionHasChanged:
                 self.part.canvas_position = (self.pos().x(), self.pos().y())
+            else:
+                self._bend_legs()
             if hasattr(self.scene(), "schedule_wire_layout"):
                 self.scene().schedule_wire_layout(self)
         return super().itemChange(change, value)
@@ -473,6 +506,8 @@ def _light_glow(painter, center: QPointF, color: QColor, radius: float, brightne
 
 
 class LedItem(PartItem):
+    DRAWS_LEGS = True
+
     def _layout_pads(self) -> None:
         super()._layout_pads()
         for pad in self._pads:  # below the drawing, whose legs draw_body() makes longer
@@ -530,6 +565,7 @@ class LedItem(PartItem):
 
 
 class RgbLedItem(PartItem):
+    DRAWS_LEGS = True
     BOX = QRectF(0, 0, 59, 101.65)  # as large as a single LED: its drawing ends in empty space
     PIN_X = {"R": 10, "COM": 25, "G": 40, "B": 55}
 
@@ -653,6 +689,7 @@ def _breadboard_svg(kind: str) -> tuple[QSvgRenderer, dict[str, QPointF]]:
 
 class BreadboardItem(PartItem):
     PLUGS = False
+    TURN = 90  # shortcut: slanted holes would leave the wiring grid, give them places of their own if anybody asks
     LEGACY_ROWS = ("T+", "T-", *"ABCDEFGHIJ", "B+", "B-")
 
     def __init__(self, part, parent=None):
@@ -869,6 +906,7 @@ class ModuleItem(PartItem):
         "dht11": ("SENSORS/dht11.svg", (15, 125), ("VCC", "DATA", "NC", "GND")),
         "hcsr04": ("SENSORS/hc-sr04.svg", (105, 140), ("VCC", "TRIG", "ECHO", "GND")),
         "oled": ("OLED/ssd1306-0.96.svg", (60, 10), ("GND", "VCC", "SCL", "SDA")),
+        **{part.KIND: (f"INTEGRATED-CIRCUITS/{part.ART}.svg", (15, 105), tuple(pin for pin, _ in part.PINS)) for part in REGULATORS},
     }
 
     def _layout_pads(self) -> None:
@@ -950,6 +988,8 @@ class LcdItem(PartItem):
         if self._pin_layout != self.part.SIZE:
             self.prepareGeometryChange()
             self._layout_pads()
+            self._straight = [pad.pos for pad in self._pads]
+            self._bend_legs()
             if self.scene() is not None:
                 self.scene().schedule_wire_layout(self)
         super().refresh()
@@ -1055,6 +1095,7 @@ PART_ITEM_CLASSES = {
     "dht22": PartItem,
     "hcsr04": ModuleItem,
     "oled": OledItem,
+    **{part.KIND: ModuleItem for part in REGULATORS},
     "lcd": LcdItem,
     "lcd-i2c": LcdItem,
 }
@@ -1657,6 +1698,9 @@ class BoardItem(StressMarks, QGraphicsObject):
         """An ESP32 board and an ATtiny have pins that fit a breadboard. An Uno has sockets."""
         return self.board_key != "uno"
 
+    def fits_holes(self) -> bool:
+        return self.PLUGS
+
     def body(self) -> tuple[QPainterPath, QPainterPath]:
         """What the drawn board covers: the area that a click takes hold of, and its outline."""
         return _board_silhouette(self.board_key)
@@ -2067,14 +2111,14 @@ class WireItem(QGraphicsItem):
                     start += length
         return self._pieces
 
-    def set_flow(self, marker, elapsed: float) -> None:
+    def set_flow(self, marker, elapsed: float) -> bool:
+        """Move the charges on. True when they have to be drawn again, which `CircuitScene.charges_moved` tells the view."""
         flow = None
         if marker is not None and not self.style.get("short"):
             label, direction = marker
             flow = label, elapsed * self.CHARGE_SPEED * direction, direction
-        if flow != self._flow:
-            self._flow = flow
-            self.update()
+        moved, self._flow = flow != self._flow, flow
+        return moved
 
     def paint_flow(self, painter: QPainter, visible: QRectF, scale: float = 1.0) -> None:
         room = self._path_length - 2 * self.MARKER_MARGIN

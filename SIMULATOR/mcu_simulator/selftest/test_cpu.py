@@ -569,7 +569,7 @@ def test_firmware_loaders():
     ihex = ":020000000C945E\n:00000001FF\n"
     img = load_ihex(ihex, 32768)
     check("ihex loads word", img[0] == 0x0C and img[1] == 0x94, f"{img[0]:#04x} {img[1]:#04x}")
-    check("ihex keeps checksum bytes out of flash", len(img) == 32768 and img[2] == 0)
+    check("ihex keeps checksum bytes out of flash", len(img) == 32768 and img[2] == 0xFF)  # as in an erased chip
     # tiny elf: header + 1 PT_LOAD with 4 bytes
     import struct
     ehsize, phentsize, phnum = 52, 32, 1

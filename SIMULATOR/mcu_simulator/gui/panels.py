@@ -21,6 +21,7 @@ from sim.parts.base import TEXT_LIMIT, choice_text
 from sim.parts.basic import BreadboardPart
 from sim.parts.capacitors import CAPACITORS
 from sim.parts.diodes import DiodePart
+from sim.parts.analog import Regulator
 from sim.parts.integrated import SUPPLIES
 from sim.parts.meter import MultimeterPart
 from sim.parts.wireless import WIRELESS, WifiRouterPart
@@ -570,6 +571,13 @@ class PartsPanel(QWidget):
         elif isinstance(part, BreadboardPart):
             def update(p=part, s=status):
                 s.setText(p.wiring_hint())
+        elif isinstance(part, Regulator):
+            def update(p=part, s=status):
+                state = p.state()
+                s.setText(IDLE if not p.live else "Too hot. It rests until it has cooled down." if p.resting else
+                          "Connect IN to a higher voltage, and GND" if not p.is_on else
+                          f"{supply_reading(state['volts'], 'V')} · {supply_reading(state['amps'], 'A')} · {state['celsius']:.0f} °C"
+                          + ("" if p.output_voltage >= p.VOLTS else f"\nThe input is too low for {p.VOLTS:g} V"))
         elif kind == "ldr":
             def update(p=part, s=status):
                 s.setText(f"light {float(p.state().get('lux', 0.0)):.0f}%")
