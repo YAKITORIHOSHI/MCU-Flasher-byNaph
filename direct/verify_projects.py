@@ -278,6 +278,56 @@ class ProjectChecks(unittest.TestCase):
                 dialog.deleteLater()
                 APP.processEvents()
 
+    def test_selector_has_round_corners_and_keeps_what_its_title_bar_did(self):
+        from PySide6.QtCore import QEvent, QPointF
+        from PySide6.QtGui import QHoverEvent, QWindow
+        from PySide6.QtTest import QTest
+        dialog = ProjectDialog()
+        try:
+            dialog.show()
+            APP.processEvents()
+            self.assertTrue(dialog.windowFlags() & Qt.WindowType.FramelessWindowHint)
+            image = dialog.grab().toImage()
+            for x in (0, image.width() - 1):
+                for y in (0, image.height() - 1):
+                    self.assertEqual(image.pixelColor(x, y).alpha(), 0, "a round corner shows what is behind it")
+            self.assertEqual(image.pixelColor(image.rect().center()).alpha(), 255)
+            header, right = dialog._header_card.geometry().center(), dialog.width() - 1
+            top, middle, side = Qt.Edge.TopEdge, dialog.height() // 2, Qt.Edge.RightEdge
+            with patch.object(QWindow, "startSystemMove") as move, \
+                 patch.object(QWindow, "startSystemResize", return_value=True) as resize:
+                QTest.mousePress(dialog._title_lbl, Qt.MouseButton.LeftButton)
+                move.assert_called_once_with()
+                resize.assert_not_called()
+                for point, edges, cursor in ((QPoint(right, middle), side, Qt.CursorShape.SizeHorCursor),
+                                             (QPoint(right - 7, 7), top | side, Qt.CursorShape.SizeBDiagCursor)):
+                    APP.sendEvent(dialog, QHoverEvent(QEvent.Type.HoverMove, QPointF(point),
+                                                      QPointF(dialog.mapToGlobal(point)), QPointF(header)))
+                    self.assertEqual(dialog.cursor().shape(), cursor)
+                    QTest.mousePress(dialog, Qt.MouseButton.LeftButton, pos=point)
+                    resize.assert_called_with(edges)
+                APP.sendEvent(dialog, QHoverEvent(QEvent.Type.HoverMove, QPointF(header),
+                                                  QPointF(dialog.mapToGlobal(header)), QPointF(point)))
+                self.assertEqual(dialog.cursor().shape(), Qt.CursorShape.ArrowCursor)
+                move.assert_called_once_with()
+            # A desktop without a compositor paints transparent corners black: the window is cut instead.
+            dialog.hide()
+            with patch("main.qt.frameless.blends_windows", return_value=False):
+                dialog.show()
+            dialog.resize(dialog.width() + 40, dialog.height())
+            APP.processEvents()
+            self.assertEqual(dialog.mask().boundingRect(), dialog.rect())
+            self.assertFalse(dialog.mask().contains(QPoint(1, 1)))
+            self.assertTrue(dialog.mask().contains(dialog.rect().center()))
+            self.assertFalse(dialog._btn_close.autoDefault())
+            dialog._btn_close.click()
+            self.assertFalse(dialog.isVisible())
+            self.assertEqual(dialog.result(), QDialog.DialogCode.Rejected)
+        finally:
+            dialog.close()
+            dialog.deleteLater()
+            APP.processEvents()
+
     def test_existing_project_preview_lists_root_files_and_highlights_setup_loop_main(self):
         project = self.folder / "WebConnect-GarbyController"
         project.mkdir()

@@ -389,6 +389,8 @@ def check_picker(app, root: Path) -> None:
     shown = [picker._tabs.tabText(i) for i in range(picker._tabs.count())]
     assert isinstance(picker, ProjectDialog) and shown == ["Existing", "New", "Recent", "Open windows", "Cloud"], shown
     assert picker._language_combo.count() == 1 and "BETA" in picker._title_lbl.text()
+    assert picker.windowFlags() & Qt.WindowType.FramelessWindowHint
+    assert picker.grab().toImage().pixelColor(0, 0).alpha() == 0 and picker._btn_close.isVisible()
     for folder in (python, plain_c):
         picker._open_path_edit.setText(str(folder))
         picker._open_existing()

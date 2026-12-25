@@ -141,7 +141,7 @@ impl eframe::App for RestoreWindow<'_> {
                 egui::Frame::new()
                     .fill(PAPER)
                     .stroke(Stroke::new(2.0_f32, INK))
-                    .corner_radius(22)
+                    .corner_radius(crate::ui::FRAMELESS_RADIUS)
                     .inner_margin(12),
             )
             .show(ctx, |ui| {

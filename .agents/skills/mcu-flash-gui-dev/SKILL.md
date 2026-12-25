@@ -1024,6 +1024,13 @@ corners at the end of `paintEvent` and moves the window with the pointer; Main, 
 background is not drawn on a translucent top-level window, so paint it. Escape never hides a running setup, and a
 failed one shows **Close**. Verify `verify_ubuntu_bootstrap_window.py`.
 
+**The project selector looks the same** (owner, December 25: "for ALL APP (LITE, MAIN, & SIMULATOR) make the window
+undecorated and have it on rounded [edge]. Just like the bootstrap"): `ProjectDialog`, which the Simulator's
+`ProjectPicker` inherits, calls `remove_frame(self, resizable=True)`, so its edges still resize it (`edges_at`), and
+**Close** at the bottom right stands in for the title bar's. On X11 without a compositor `frameless.py` cuts the window
+itself (`blends_windows`), because transparent corners would be black there. In Lite the selector is a panel inside the
+main window: `frameless_picker_window` in `LITE-MODE/src/ui.rs`. Verify `verify_projects.py`.
+
 **A missing program comes back** (owner, December 23): every start calls `app_update.restore_missing_programs`, which
 compares the folder with `PROGRAM_FILES` and downloads this copy's own recorded commit in a detached process, adding
 absent files only (`RESTORES_A_DAY`, never in a Git checkout or with updates off; log `restore-programs.log`).
