@@ -111,7 +111,7 @@ def opencode_argv(executable, project) -> list[str]:
 
 
 class OpenCodeRestartPolicy:
-    """Permit fresh /exit sessions while bounding unexpected child restarts."""
+    """Start a crashed assistant again, but not one that keeps crashing."""
 
     def __init__(self, max_restarts: int = 2, window_seconds: float = 60.0):
         self.max_restarts = int(max_restarts)
@@ -120,10 +120,8 @@ class OpenCodeRestartPolicy:
             raise ValueError("Restart limits must be nonnegative with a positive window.")
         self._unexpected: deque[float] = deque(maxlen=self.max_restarts)
 
-    def allow_restart(self, *, intentional: bool = False, now: float | None = None) -> bool:
+    def allow_restart(self, *, now: float | None = None) -> bool:
         """Authorize only a new empty session; never retain or replay CLI input."""
-        if intentional:
-            return True
         moment = time.monotonic() if now is None else float(now)
         while self._unexpected and moment - self._unexpected[0] >= self.window_seconds:
             self._unexpected.popleft()

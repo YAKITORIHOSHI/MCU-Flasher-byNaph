@@ -55,6 +55,7 @@ class FakePty(QObject):
         self.cwd, self.argv = cwd, argv
         self.start = Mock(return_value=True)
         self.close, self.write, self.resize, self.consumed = Mock(), Mock(), Mock(), Mock()
+        self.finished_cleanly = False
         self.instances.append(self)
 
 
@@ -250,7 +251,10 @@ class DedicatedAssistantChecks(unittest.TestCase):
         session.write(session._generation, "/quit\r")
         self.assertTrue(session._intentional_exit)
         child.ended.emit("exited")
-        self.assertIn("fresh Claude session", panel._load_sub.text())
+        self.assertEqual(panel._state, "choose")
+        panel.start_agent("claude")
+        self.wait_for(lambda: panel._session is not None)
+        session = panel._session
         destination = self.root / "next project"
         destination.mkdir()
         panel.reset_for_project(str(destination))
@@ -409,30 +413,35 @@ class DedicatedAssistantChecks(unittest.TestCase):
         self.assertEqual(panel._state, "active")
         self.assertIs(panel._stack.currentWidget(), view)
 
-    def test_fresh_session_returns_to_the_cover(self):
-        panel = self.started_panel()
-        session = panel._session
-        session.report_interface_ready(session._generation, "interface")
-        self.assertEqual(panel._state, "active")
-        session.write(session._generation, "/exit\r")
-        session._child.ended.emit("exited")
-        self.assertEqual(panel._state, "loading")
-        self.assertIs(panel._stack.currentWidget(), panel._loader)
-        session._restart_timer.stop()
-        session._spawn()
-        self.assertEqual(panel._state, "loading")
-        session._child.output.emit("\x1b[?1049h")
-        self.assertEqual(panel._load_sub.text(), "Loading your workspace…")
+    def test_exit_ends_the_session_and_offers_the_list_again(self):
+        for how in ("/exit", "clean end"):
+            with self.subTest(how=how):
+                panel = self.started_panel()
+                session, view, child = panel._session, panel._view, panel._session._child
+                session.report_interface_ready(session._generation, "interface")
+                self.assertEqual(panel._state, "active")
+                child.finished_cleanly = how == "clean end"
+                if how == "/exit":
+                    session.write(session._generation, "/exit\r")
+                    child.write.assert_called_with("/exit\r")
+                child.ended.emit("exited")
+                self.assertEqual(panel._state, "choose")
+                self.assertIs(panel._stack.currentWidget(), panel._chooser)
+                self.assertIsNone(panel._session)
+                self.assertIsNone(panel._view)
+                child.close.assert_called_once()
+                self.assertTrue(session._closed and not session._restart_timer.isActive(), "Nothing may start again")
+                panel.start_agent("opencode")
+                self.wait_for(lambda: panel._session is not None)
+                self.assertIsNot(panel._session, session)
 
-    def test_exit_restarts_a_fresh_pty_with_no_input_replay_and_stale_acks_ignored(self):
+    def test_a_crash_restarts_a_fresh_pty_with_no_input_replay_and_stale_acks_ignored(self):
         session = self.session()
         first, epoch = session._child, session._generation
         payload = "\x1b[?1;2c\x1b[200~Ω😀漢字\n\x1b[201~\r"
         session.write(epoch, payload)
         first.write.assert_called_once_with(payload)
-        session.write(epoch, "/exit\r")
-        self.assertTrue(session._intentional_exit)
-        first.ended.emit("exited")
+        first.ended.emit("crashed")
         session._restart_timer.stop()
         session._spawn()
         second = session._child
@@ -455,7 +464,7 @@ class DedicatedAssistantChecks(unittest.TestCase):
         session._exit_requested_at -= 11
         with patch.object(session._policy, "allow_restart", return_value=False) as policy:
             session._child.ended.emit("crashed later")
-        policy.assert_called_once_with(intentional=False)
+        policy.assert_called_once_with()
 
     def test_a_refused_session_database_is_set_aside_and_opencode_starts_again(self):
         import sqlite3
@@ -547,7 +556,7 @@ def draw(*_):
     frame += "Project: native project fixture\r\n"
     frame += f"View: {cols} columns x {rows} rows\r\n\r\n"
     frame += "Unicode: Ω / 漢字 / 😀\r\n\r\n"
-    frame += "Hide keeps this session alive. /exit starts a fresh session.\r\n"
+    frame += "Hide keeps this session alive. /exit ends it.\r\n"
     frame += "No authenticated assistant or hardware is running.\r\n\r\n> "
     os.write(1, frame.encode("utf-8"))
 signal.signal(signal.SIGWINCH, draw)
@@ -720,16 +729,19 @@ while True:
             APP.processEvents()
             QTest.keyClicks(view.focusProxy() or view, "/exit")
             QTest.keyClick(view.focusProxy() or view, Qt.Key.Key_Return)
-            wait_for(lambda: session._generation > epoch and panel._state == "active", "fresh session after renderer /exit")
-            second = session._child
-            assert panel._view is view and second is not first and first.process is None
+            wait_for(lambda: panel._state == "choose", "the assistant list after renderer /exit")
+            assert panel._view is None and session._closed and first.process is None and first.finished_cleanly
+            assert not session._restart_timer.isActive()
+            panel.start_agent("opencode")
+            wait_for(lambda: panel._state == "active", "a new session from the list")
+            second = panel._session._child
             starts = [event for event in events() if event["kind"] == "start"]
             assert len(starts) == 2 and starts[-1]["argv"] == [str(project)]
             assert payload.encode("utf-8") not in input_bytes(starts[-1]["pid"])
             assert b"/exit" not in input_bytes(starts[-1]["pid"])
             panel._stop_ai()
-            assert second.process is None and not session._restart_timer.isActive()
-            print("Native WebEngine/PTY: literal project, renderer readiness, capability replies, Unicode/paste, protected close, hide/reveal, three palettes, fresh /exit and shutdown: OK")
+            assert second.process is None
+            print("Native WebEngine/PTY: literal project, renderer readiness, capability replies, Unicode/paste, protected close, hide/reveal, three palettes, /exit to the list and shutdown: OK")
         finally:
             panel._stop_ai()
             panel.close()

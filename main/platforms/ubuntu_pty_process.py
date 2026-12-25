@@ -73,6 +73,13 @@ class NativePtyProcess:
     def isalive(self):
         return self._record_status(self._handle.poll()) is None
 
+    def finished_cleanly(self, within=.2):
+        """Whether the program ended by itself without an error. Its terminal closes a moment before its status is known."""
+        try:
+            return self._record_status(self._handle.wait(timeout=within)) == 0
+        except subprocess.TimeoutExpired:
+            return False
+
     def close(self, force=True):
         if self.closed:
             return

@@ -442,9 +442,6 @@ class WindowsPageChecks(PageFixture):
         wait_for(lambda: self.sent("startup_painted"), "The workspace never received the first frame")
         self.assertEqual(self.sent("startup_painted"), [{"type": "startup_painted", "generation": 0}])
         self.assertEqual(self.sent("interface_ready"), [])
-        self.feed("\x1b]7337;restart\x07", "\x1b[2J\x1b[H\x1b[?2004h▪ Starting another session")
-        wait_for(lambda: len(self.sent("startup_painted")) == 2, "The restarted terminal did not report its frame")
-        self.assertEqual(self.sent("startup_painted")[-1]["generation"], 1)
 
     def test_cover_hides_cmd_output_until_the_interface_paints(self):
         self.load_page()
@@ -529,23 +526,6 @@ class WindowsPageChecks(PageFixture):
         self.assertEqual(self.sent("input")[-1]["data"], "\x1b[200~Ω😀漢字\x1b[201~")
         self.assertEqual(self.sent("open_link"), [{"type": "open_link", "url": "https://example.org/docs"}])
         self.assertGreater(sum(item["chars"] for item in self.sent("ack")), 50)
-
-    def test_exit_covers_the_ending_session_until_the_next_one_paints(self):
-        self.load_page()
-        self.feed("\x1b[?1049h\x1b[?1003h", interface_frame())
-        wait_for(lambda: not self.covered(), "The first session must lift the cover")
-        self.feed("\x1b]7337;restart\x07")
-        self.assertTrue(self.covered())
-        self.assertIn("fresh", self.js("document.getElementById('startup-status').textContent"))
-        self.assertEqual(self.js("AssistantReadiness.paintedCells(fixtureTerminal)"), 0)
-        self.assertNotIn("7337", self.js("document.body.innerText"), "The control sequence must not be displayed")
-        self.feed("\x1b[?1049h\x1b[?1003h", blank_frame())
-        self.linger(.6)
-        self.assertTrue(self.covered())
-        self.feed(interface_frame())
-        wait_for(lambda: not self.covered(), "The next session must lift the cover")
-        wait_for(lambda: any(item["generation"] == 1 for item in self.sent("interface_ready")),
-                 "The new interface's generation was not reported")
 
     def test_slow_start_offers_the_output_on_request(self):
         html = windows_page()
@@ -659,7 +639,7 @@ class WindowsServerChecks(unittest.TestCase):
         tree = ast.parse((ROOT / "src/modules/dedicated_AI.py").read_text(encoding="utf-8-sig"))
         wanted = [node for node in tree.body if (isinstance(node, ast.ClassDef) and node.name == "TerminalServer")
                   or (isinstance(node, ast.Assign) and any(isinstance(target, ast.Name)
-                      and target.id in {"_RESTART_SEQUENCE", "_CODEX_FAILED"} for target in node.targets))]
+                      and target.id == "_CODEX_FAILED" for target in node.targets))]
         self.pty = SimpleNamespace(write=Mock(), close=Mock(), read=Mock(return_value=""))
         self.scope = dict(os=os, sys=sys, json=json, re=re, time=time, asyncio=asyncio, Path=Path, threading=threading,
                           queue=queue, PtyProcess=SimpleNamespace(spawn=Mock(return_value=self.pty)))
@@ -708,7 +688,10 @@ class WindowsServerChecks(unittest.TestCase):
         self.assertEqual(command.count('"%MCU_ASSISTANT_EXE%"'), 3,
                          "A failing launch must not respawn the failing command forever")
         self.assertIn("& exit 1", command)
-        self.assertIn("& timeout /t 1 /nobreak >nul", command)
+        self.assertTrue(command.rstrip().endswith("& (if errorlevel 0 (exit 0) else exit 1) )"),
+                        "An assistant that ended normally, or crashed later, must not start again")
+        self.assertEqual(command.count('(if exist "%MCU_ASSISTANT_LEFT%" exit 0)'), 3)
+        self.assertIn("& (if errorlevel 1 (", command, "Without its brackets the end of the line belongs to the if")
         # Agent arguments stay literal, separate tokens on every attempt.
         from main.core.ai_agents import agent
         server = self.scope["TerminalServer"](target_dir=str(self.root), command="fixture-opencode",
@@ -797,24 +780,6 @@ class WindowsServerChecks(unittest.TestCase):
                 record_phase()
                 yield json.dumps({"type": "interface_ready", "reason": "interface", "generation": 0})
                 record_phase()
-                cover = asyncio.create_task(self.cover_on_restart())
-                yield json.dumps({"type": "input", "data": "/exit\r"})
-                await cover
-                yield json.dumps({"type": "startup_painted", "generation": 0})
-                yield json.dumps({"type": "interface_ready", "reason": "interface", "generation": 0})
-                record_phase()
-                yield json.dumps({"type": "startup_painted", "generation": 1})
-                record_phase()
-                yield json.dumps({"type": "interface_ready", "reason": "interface", "generation": 1})
-                record_phase()
-
-            async def cover_on_restart(self):
-                for _ in range(40):
-                    if json.loads((root / "view.json").read_text())["phase"] == "loading":
-                        self.reset_before_cover = len(self.sent) > 1
-                        (root / "covered").touch()
-                        return
-                    await asyncio.sleep(.01)
 
             async def attach(self):
                 for _ in range(40):
@@ -832,9 +797,7 @@ class WindowsServerChecks(unittest.TestCase):
         self.assertFalse(socket.started_before_valid_viewport)
         self.assertFalse(socket.started_before_attach)
         self.assertEqual(json.loads(socket.sent[0]), {"type": "start", "viewport": [600, 360], "fontSize": 18})
-        self.assertEqual(socket.sent[1:], ["\x1b]7337;restart\x07"])
-        self.assertFalse(socket.reset_before_cover, "The old terminal must remain painted until the loader covers it")
-        self.assertEqual(states, ["page", "painted", "ready", "loading", "painted", "ready"])
+        self.assertEqual(states, ["page", "painted", "ready"])
         self.assertEqual(spawn.call_args.kwargs["dimensions"], (21, 73))
         self.assertIn("terminal view disconnected", (root / "error.txt").read_text(encoding="utf-8"))
 
@@ -894,14 +857,31 @@ class WindowsServerChecks(unittest.TestCase):
         self.assertTrue(finished.is_set(), "The monitor must stop as soon as the page reports readiness")
         self.assertFalse(self.marker.exists())
 
-    def test_exit_uses_the_private_control_only_for_a_reporting_page(self):
-        loop_messages = dict(type="input", data="/exit\r")
-        reporting, _ = self.run_socket(dict(type="client_ready", readiness=True), loop_messages)
-        self.assertEqual(reporting.sent, ["\x1b]7337;restart\x07"])
-        self.server = self.scope["TerminalServer"](target_dir=str(self.root), command="fixture-opencode")
-        fallback, _ = self.run_socket(dict(type="client_ready", readiness=False), loop_messages)
-        self.assertEqual(len(fallback.sent), 1)
-        self.assertIn("Restarting OpenCode", fallback.sent[0], "The text-only fallback renderer still needs words")
+    def test_exit_is_passed_on_and_noted_for_the_supervisor(self):
+        self.server.owner = self.root
+        (self.root / "embedded").write_text("[600, 360]", encoding="utf-8")
+        start = dict(type="page_ready"), dict(type="client_ready", readiness=True)
+        self.run_socket(*start, dict(type="input", data="exit\r"))
+        self.assertFalse((self.root / "left").exists())
+        self.assertEqual(self.scope["PtyProcess"].spawn.call_args.kwargs["env"]["MCU_ASSISTANT_LEFT"], str(self.root / "left"))
+        self.server = self.scope["TerminalServer"](target_dir=str(self.root), command="fixture-opencode", owner=self.root)
+        socket, _ = self.run_socket(*start, dict(type="input", data="/exit\r"), write_async=True)
+        self.assertTrue((self.root / "left").is_file())
+        self.assertIn("/exit\r", [call.args[0] for call in self.pty.write.call_args_list])
+        self.assertEqual(len(socket.sent), 1, "The assistant's own goodbye stays on screen until the list replaces it")
+
+    def test_the_workspace_learns_whether_the_assistant_ended_or_failed(self):
+        for status, phase in ((0, "left"), (1, None)):
+            with self.subTest(status=status):
+                self.server = self.scope["TerminalServer"](target_dir=str(self.root), command="fixture-opencode", owner=self.root)
+                (self.root / "embedded").write_text("[600, 360]", encoding="utf-8")
+                (self.root / "error.txt").unlink(missing_ok=True)
+                self.pty.read = Mock(side_effect=EOFError("Pty is closed"))
+                self.pty.isalive, self.pty.exitstatus = Mock(side_effect=[True, False]), status
+                self.run_socket(dict(type="page_ready"), dict(type="client_ready", readiness=True), read_output=True)
+                self.assertEqual((self.root / "error.txt").exists(), phase is None)
+                if phase:
+                    self.assertEqual(json.loads((self.root / "view.json").read_text())["phase"], phase)
 
 
 class WindowsPanelChecks(unittest.TestCase):
@@ -1045,7 +1025,7 @@ class WindowsPanelChecks(unittest.TestCase):
         native.SetWindowLong.assert_any_call(
             container, constants.GWL_STYLE, constants.WS_CLIPCHILDREN | constants.WS_CLIPSIBLINGS)
         for phase, badge, covered in (("page", "Loading…", True), ("painted", "Loading…", False),
-                                       ("ready", "Active", False), ("loading", "Loading…", True)):
+                                       ("ready", "Active", False)):
             self.report_phase(phase)
             panel._poll_for_ai_readiness()
             self.assertIs(panel._stack.currentWidget(), panel._loader_card if covered else panel._embed_container)
@@ -1174,6 +1154,19 @@ class WindowsPanelChecks(unittest.TestCase):
             panel._loader_card.retry_button.click()
         start.assert_called_once()
         panel.hide()
+
+    def test_an_assistant_that_was_left_gives_way_to_the_list(self):
+        panel = self.panel
+        self.owned_panel()
+        panel._proc = SimpleNamespace(poll=lambda: 0)
+        (self.root / "error.txt").write_text("the view closed", encoding="utf-8")
+        self.report_phase("left")
+        with patch.object(panel, "_start_ai") as start:
+            panel._poll_for_ai_readiness()
+        start.assert_not_called()
+        self.assertIs(panel._stack.currentWidget(), panel._chooser)
+        self.assertFalse(panel._is_active or panel._ready_poll_timer.isActive())
+        self.assertIsNone(panel._tool_session)
 
     def test_exit_before_embedding_shows_the_helper_diagnostic(self):
         panel = self.panel

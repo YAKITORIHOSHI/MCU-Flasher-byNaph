@@ -496,17 +496,6 @@ HTML_CONTENT_TEMPLATE = r"""<!DOCTYPE html>
             document.addEventListener('visibilitychange', () => {
                 if (!document.hidden) term.refresh(0, term.rows - 1);
             });
-            // The host announces /exit here: the next session needs the same cover,
-            // and what is on screen now belongs to the session that is ending.
-            term.parser.registerOscHandler(7337, () => {
-                generation++;
-                parsedOutput = false;
-                settledReason = null;
-                term.reset();
-                readiness.reset();
-                coverStartup('Starting a fresh __AGENT_NAME__ session…');
-                return true;
-            });
         } else {
             // Without a parsed screen nothing can tell when the interface has painted.
             showTerminal();
@@ -699,8 +688,6 @@ def _assistant_font_size() -> int:
     return ai_assistant_font_size(get_ai_assistant_scale())
 
 
-# Private OSC telling the assistant page a session is ending; xterm never displays it.
-_RESTART_SEQUENCE = "\x1b]7337;restart\x07"
 _CODEX_FAILED = "__MCU_FLASHER_CODEX_FAILED__"
 
 
@@ -738,26 +725,29 @@ class TerminalServer:
     def _supervised_opencode_command(self):
         """Start the CLI in the CMD supervisor's project directory.
 
-        A normal exit launches a new session in the same PTY. Stop after three
-        consecutive failures. The Codex-specific watch handles its own retry.
+        A normal exit, or any after /exit, ends the terminal, and the workspace offers its
+        assistants again. Stop after three consecutive failures. The Codex-specific watch
+        handles its own retry.
         """
         invocation = '"%MCU_ASSISTANT_EXE%"'
         if self.agent is not None and self.agent.arguments:
             invocation = " ".join((invocation, *self.agent.arguments))
         if self.codex_no_daemon:
             invocation += " --no-daemon"
+        invocation += ' & (if exist "%MCU_ASSISTANT_LEFT%" exit 0)'
         if self.owner is not None and self.agent is not None and self.agent.id == "codex":
             after_failure = " & exit /b 1" if self.codex_no_daemon else ""
             session = (f"{invocation} & "
-                       f"if errorlevel 1 (echo {_CODEX_FAILED}{after_failure}) & "
+                       f"(if errorlevel 1 (echo {_CODEX_FAILED}{after_failure}) else if errorlevel 0 exit 0) & "
                        "timeout /t 1 /nobreak >nul")
         else:
             session = (
                 f'{invocation} & '
+                # cmd.exe counts what follows an if on the same line as part of it, so the whole if stands in brackets.
+                f'(if errorlevel 1 ( {invocation} & '
                 f'if errorlevel 1 ( {invocation} & '
-                f'if errorlevel 1 ( {invocation} & '
-                'if errorlevel 1 (echo [MCU Flasher] The assistant failed to start. & exit 1) ) ) '
-                '& timeout /t 1 /nobreak >nul'
+                'if errorlevel 1 (echo [MCU Flasher] The assistant failed to start. & exit 1) ) )) '
+                '& (if errorlevel 0 (exit 0) else exit 1)'  # Windows gives a crash a negative number.
             )
         return (
             'cls && '
@@ -868,6 +858,8 @@ class TerminalServer:
                 if npm is not None:
                     environment["PATH"] = str(npm) + os.pathsep + environment.get("PATH", "")
                 environment.update(MCU_ASSISTANT_EXE=self.command, OPENCODE_DISABLE_AUTOUPDATE="1")
+                if self.owner is not None:
+                    environment["MCU_ASSISTANT_LEFT"] = str(self.owner / "left")
                 from src.modules.ai_prompt_context import SLOT_VARIABLE
                 environment[SLOT_VARIABLE] = ai_slot  # The agent and its subagents count as one AI.
                 from main.core.terminal_frames import terminal_environment
@@ -947,8 +939,6 @@ class TerminalServer:
                                 pty = self.pty
                             prompt_tracker.follow_run(run_identity(getattr(pty, "pid", 0)))
                         prompt_tracker.feed(value)
-                    elif kind == "session":
-                        prompt_tracker.new_session()
                 except Exception:
                     pass
 
@@ -981,31 +971,6 @@ class TerminalServer:
                 if char.isprintable():
                     input_line[0] = (input_line[0] + char)[-512:]
             return requested
-
-        async def notify_container_restart():
-            nonlocal generation
-            if page_reports_ready:
-                generation += 1
-                covered = self.owner / "covered" if self.owner is not None else None
-                with ready_marker_lock:
-                    ready_marker_written[0] = False
-                    try:
-                        if covered is not None:
-                            covered.unlink(missing_ok=True)
-                        self._write_view_state("loading")
-                    except OSError:
-                        covered = None
-                if covered is not None:
-                    # Keep the previous frame in place while Qt raises its
-                    # loading card. The workspace polls once a second when ready.
-                    deadline = time.monotonic() + 1.5
-                    while self.is_running and time.monotonic() < deadline and not covered.is_file():
-                        await asyncio.sleep(.025)
-            notice = _RESTART_SEQUENCE if page_reports_ready else (
-                f"\r\n[MCU Flasher] /exit detected. Restarting {self.agent_name} "
-                "inside the protected AI container…\r\n"
-            )
-            await websocket.send(notice)
 
         def write_ready_marker(reason="ready"):
             """Publish readiness exactly once for the embedding GUI.
@@ -1146,8 +1111,14 @@ class TerminalServer:
                                 delivery.cancel()
                 except Exception as err:
                     if self.is_running:
-                        from src.modules.opencode_repair import stopped_message
-                        self.publish_error(stopped_message(self.agent_name, err, tail[0], repaired))
+                        deadline = time.monotonic() + 1  # Its status can come a moment after its last output.
+                        while isinstance(err, EOFError) and pty.isalive() and time.monotonic() < deadline:
+                            time.sleep(.025)
+                        if self.owner is not None and isinstance(err, EOFError) and pty.exitstatus == 0:
+                            self._write_view_state("left")  # The workspace offers its assistants again.
+                        else:
+                            from src.modules.opencode_repair import stopped_message
+                            self.publish_error(stopped_message(self.agent_name, err, tail[0], repaired))
                         self.stop()
                     return
 
@@ -1236,13 +1207,10 @@ class TerminalServer:
                     # Session bookkeeping (process identity, prompt file) belongs
                     # to its worker; the websocket loop only routes bytes.
                     tracker_queue.put(("input", input_data))
-                    if input_requests_exit(input_data):
-                        # Let OpenCode receive /exit normally.  The CMD
-                        # supervisor above observes its termination and starts
-                        # the next session in the same container.
-                        await notify_container_restart()
-                        # Its edits from then on belong to that next session.
-                        tracker_queue.put(("session", None))
+                    if self.owner is not None and input_requests_exit(input_data):
+                        # The assistant receives /exit as usual. This tells the CMD
+                        # supervisor above that it does not end because of a fault.
+                        (self.owner / "left").touch()
                     write_queue.put(input_data)
                 elif self.pty and msg.get('type') == 'resize':
                     with self._pty_lock:

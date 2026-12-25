@@ -52,6 +52,7 @@ class OpenCodeSession(TerminalInteractionBridge):
     workspace_loading = Signal(int)
     startup_painted = Signal()
     interface_ready = Signal(int, str)
+    left = Signal()  # the person ended the assistant, with /exit or any other way it offers
 
     def __init__(self, cwd, executable, parent=None, agent_id=DEFAULT_AGENT):
         super().__init__(parent)
@@ -171,8 +172,11 @@ class OpenCodeSession(TerminalInteractionBridge):
                                             f"as {moved[0].name} and a fresh one starts.")
                 self._restart_timer.start()
                 return
+        if intentional or child.finished_cleanly and self._interface_seen:
+            self.left.emit()
+            return
         failed_retry = codex_startup and self._codex_no_daemon
-        if not failed_retry and self._policy.allow_restart(intentional=intentional):
+        if not failed_retry and self._policy.allow_restart():
             self.status.emit("loading", f"Starting a fresh {self.agent.name} session…")
             self._restart_timer.start()
         else:
@@ -436,6 +440,7 @@ class PosixAIPanel(QWidget):
         session.workspace_loading.connect(lambda epoch: self._workspace_loading(session))
         session.startup_painted.connect(lambda: self._show_startup_frame(session))
         session.interface_ready.connect(lambda epoch, reason: self._interface_ready(session))
+        session.left.connect(lambda: self._session_left(session))
         view.loadFinished.connect(lambda ok: self._loaded(view, ok))
         if hasattr(view, "renderProcessTerminated"):
             view.renderProcessTerminated.connect(lambda *_: self._renderer_terminated(view))
@@ -473,6 +478,10 @@ class PosixAIPanel(QWidget):
     def _interface_ready(self, session):
         if session is self._session and self._state == "loading" and not self._closing:
             self._show_interface()
+
+    def _session_left(self, session):
+        if session is self._session:
+            self._switch_agent()
 
     def _show_interface(self):
         """Lift the cover: the interface painted, or the user asked to see the output."""

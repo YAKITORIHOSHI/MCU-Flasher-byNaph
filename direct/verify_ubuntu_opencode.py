@@ -142,21 +142,17 @@ class UbuntuOpenCodeChecks(unittest.TestCase):
         self.assertFalse(policy.allow_restart(now=60.5))
         self.assertTrue(policy.allow_restart(now=61))
 
-    def test_explicit_exit_is_fresh_and_does_not_erase_failure_budget(self):
+    def test_reset_begins_a_new_failure_budget(self):
         policy = helper.OpenCodeRestartPolicy()
         self.assertTrue(policy.allow_restart(now=0))
         self.assertTrue(policy.allow_restart(now=1))
-        for _ in range(100):
-            self.assertTrue(policy.allow_restart(intentional=True, now=2))
         self.assertFalse(policy.allow_restart(now=3))
-        self.assertLessEqual(len(policy._unexpected), 2)
         policy.reset()
         self.assertTrue(policy.allow_restart(now=4))
 
     def test_zero_restart_budget_and_invalid_limits(self):
         policy = helper.OpenCodeRestartPolicy(max_restarts=0)
         self.assertFalse(policy.allow_restart(now=0))
-        self.assertTrue(policy.allow_restart(intentional=True, now=1))
         for limits in ((-1, 60), (2, 0), (2, -1)):
             with self.subTest(limits=limits), self.assertRaises(ValueError):
                 helper.OpenCodeRestartPolicy(*limits)
