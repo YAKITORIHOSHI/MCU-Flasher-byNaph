@@ -119,11 +119,12 @@ def theme_tooltip(tip) -> None:
     # widget, then polishes it again; this puts the theme sheet back every time.
     if tip.styleSheet() == sheet:
         return
+    from main.qt.combo_popup import place_by_geometry, prepare_popup
     if not tip.testAttribute(Qt.WidgetAttribute.WA_WState_Created):
         # Windows blends a window's alpha only when it is frameless; a plain tooltip was
         # copied opaque, so its transparent rounded corners showed as a black box.
-        from main.qt.combo_popup import prepare_popup
         prepare_popup(tip)
+    place_by_geometry(tip)
     tip.setStyleSheet(sheet)
 
 

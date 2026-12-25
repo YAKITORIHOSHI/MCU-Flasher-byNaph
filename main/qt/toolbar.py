@@ -2958,6 +2958,9 @@ class ControlsBar(QWidget):
             # open list taller in place, the way it would have opened with them.
             combo.setMaxVisibleItems(max(combo.maxVisibleItems(), combo.count()))
             type(combo).showPopup(combo)
+            material = getattr(combo, "_mcu_glass_popup", None)
+            if material is not None:
+                material.place_again()
         self._update_action_button_states_on_controls()
 
     @Slot(dict)

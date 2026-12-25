@@ -385,15 +385,17 @@ def _draw_pane_image(painter: QPainter, image: QImage, rect: QRect, border: int,
 
 
 class _WholeWindowUpdates(QObject):
-    """Repaint the whole window whenever part of it changes, at a fractional scale on Linux.
+    """Repaint the whole window whenever part of it changes, below 100% scale on Linux.
 
     A window that holds a web view or another GPU surface (the editor is one) is put on screen
-    through a texture. At an Interface size such as 87.5% on X11, Qt sends only part of a changed
-    area to the screen, so a monitor tab kept its old blue fill after another tab opened and the
-    port mark kept part of its old dot. The whole window is always put on screen correctly."""
+    through a texture. Below 100%, such as Interface size 87.5% on X11, Qt sends only part of a
+    changed area to the screen, so a monitor tab kept its old blue fill after another tab opened
+    and the port mark kept part of its old dot. The whole window is always put on screen correctly.
+    From 100% up, 112.5% and 125% too, Qt sends every changed pixel (measured on Qt 6.10 to 6.12):
+    there a loading spinner must not repaint every toolbar and pane 50 times a second."""
 
     def eventFilter(self, obj, event):
-        if event.type() == QEvent.Type.UpdateRequest and obj.isWindow() and obj.devicePixelRatioF() % 1:
+        if event.type() == QEvent.Type.UpdateRequest and obj.isWindow() and obj.devicePixelRatioF() < 1:
             obj.update()
         return False
 
