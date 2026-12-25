@@ -1,0 +1,96 @@
+---
+name: simulator-part-rules
+description: The owner's own decisions about the parts of MCU Simulator, such as resistors, LEDs, buttons, diodes, capacitors, ICs, breadboards, the AC supply and the multimeter, each with their words, the code and the test that holds it. Read before any change to a part, and add new decisions about parts here.
+---
+
+# What the owner decided about parts
+
+This is a part of `simulator-user-rules`. Current, power and damage are in `simulator-circuit-rules`, displays and the radio in `simulator-device-rules`. The same goes here: only the owner can change a rule, the newest word wins, and every rule has the same lines.
+
+### One scroll step on a knob is exactly 0.1
+
+- **Asked:** 2026-12-22, "Scroll Mouse on DC PSU should only increment/decrement exactly +0.1/-0.1". On 2026-12-25 for the knobs "of any components", when the AC supply still moved by 1 V and 1 Hz: "it should have +0.1/-0.1".
+- **Where:** `gui/canvas_items.py::DCSupplyItem.scroll_setting` and `gui/canvas_items.py::DCSupplyItem.SCROLL_STEP`.
+- **Guard:** `selftest/test_wiring.py::check_supply_controls`.
+
+### Each part works the way the real one does
+
+- **Asked:** 2026-12-23, "Make each component work as intended one-by-one."
+- **Where:** `sim/parts/`, one class for each part.
+- **Guard:** `selftest/test_components.py::main`, where a real Uno program drives each of them.
+
+### The RGB LED mixes any color from PWM
+
+- **Asked:** 2026-12-23, "Give RGB LED a little focus, because some users are working on it using PWM to adjust and balance a color".
+- **Where:** `sim/parts/basic.py::RgbLedPart` and `gui/canvas_items.py::RgbLedItem`.
+- **Guard:** `selftest/test_components.py::test_rgb_mix`.
+- **Ours:** the Inspector shows the mix as three numbers from 0 to 255.
+
+### The pushbutton has four legs
+
+- **Asked:** 2026-12-23, "Push button does not even work properly and only 2 pins when it should have been 4 pins."
+- **Where:** `sim/parts/basic.py::ButtonPart`.
+- **Guard:** `selftest/test_components.py::test_inputs`.
+- **Ours:** a button with only its first side wired still closes to ground, so older projects keep working.
+
+### A button can be held down with a right click
+
+- **Asked:** 2026-12-24, "button should have an option to hold it even if the user release by right clicking on it during the run of simulation."
+- **Where:** `sim/parts/basic.py::ButtonPart.hold`, `sim/engine.py::SimulatorEngine.hold` and `gui/circuit_canvas.py::CircuitScene.contextMenuEvent`.
+- **Guard:** `selftest/test_wiring.py::check_button_flow` and `selftest/test_parts.py::test_button_hold`.
+- **Ours:** a ring shows that it is held. Another right click, a normal press or Stop lets it up.
+
+### Parts stand in the holes of a breadboard
+
+- **Asked:** 2026-12-24, with a picture of an IC whose legs missed the holes, "We need to rework the alignment for each considering that we have breadboard so that the measurement were balance when it comes to wiring and connector attachements or so." With a picture of a circuit on a breadboard, that it "does not do anything on schematic part even though it should be connected via breadboard." On 2026-12-25, with a picture of a 74HC4050 on a breadboard, "maybe it's time to rework the pin of the IC to shoot and place the pin exactly on the Breadboard Sockets/Holes. Please clean those dots, it was messy to look at too."
+- **Where:** `gui/wire_routes.py::PITCH` is the distance of two holes for every part, `gui/circuit_canvas.py::CircuitScene._find_joints` plugs pins in, and `gui/circuit_canvas.py::CircuitScene.nets` gives the schematic the same connections. `gui/canvas_items.py::ICItem.art_rect` places the drawing of an IC by its legs.
+- **Guard:** `selftest/test_wiring.py::check_breadboard_pitch` with `selftest/test_wiring.py::check_legs`, `selftest/test_wiring.py::check_plugged_parts` and `selftest/test_wiring.py::check_older_sizes`.
+- **Ours:** a part jumps into the holes next to it, and moves along with its breadboard. An Uno has sockets and a supply has clips, so those two do not plug in. Circuits from before open with more room between the parts, and nothing in them is plugged in by surprise. A leg that ends in the middle of its hole says that it is plugged in, so nothing is drawn over it.
+
+### There are diodes of every common type
+
+- **Asked:** 2026-12-24, "Add diodes, aside for LED please include Zener and other types of diodes."
+- **Where:** `sim/parts/diodes.py::DIODES` and `gui/canvas_items.py::DiodeItem`.
+- **Guard:** `selftest/test_parts.py::test_diodes`.
+- **Ours:** 1N4007, 1N4148, 1N5819 Schottky, Zener and TVS. The last two have their voltage in Properties.
+
+### Logic ICs work gate by gate, on their datasheet pins
+
+- **Asked:** 2026-12-23, "The AND/OR IC does not work properly so please give focus on this IC too."
+- **Where:** `sim/parts/integrated.py::MODELS` and `sim/parts/integrated.py::LogicIC`.
+- **Guard:** `selftest/test_components.py::test_gates`.
+
+### There is an AC supply, and its charges change sides
+
+- **Asked:** 2026-12-23, "Add AC PSU component." On 2026-12-25: "it should be alternating + and - charge with repect to frequency and all."
+- **Where:** `sim/parts/integrated.py::ACSupply`, `gui/canvas_items.py::ACSupplyItem` and `gui/circuit_canvas.py::CircuitScene._refresh_power_flows`.
+- **Guard:** `selftest/test_components.py::test_ac` and `selftest/test_wiring.py::check_alternating_charges`.
+- **Ours:** 0 to 250 V RMS and 1 to 400 Hz, set by the same knobs as the DC supply. The markers on L and N show opposite signs, trade them with each half wave and move back and forth. Above a few hertz the eye cannot follow, so the picture runs slower there.
+
+### Capacitors hold a charge, and step up a voltage together with diodes
+
+- **Asked:** 2026-12-25, "The circuit simulator should have knowledge on step-up when diode and capacitor comes together - with that said add the well known type of capacitors on the components."
+- **Where:** `sim/transient.py::Charging`, `sim/pinhub.py::PinHub` and `sim/parts/capacitors.py::CAPACITORS`.
+- **Guard:** `selftest/test_components.py::test_capacitors`.
+- **Ours:** ceramic, film, electrolytic, tantalum and supercapacitor, with a rating that breaks them and a polarity where the real one has it. There are no coils.
+
+### Resistors have a power rating
+
+- **Asked:** 2026-12-25, "for resistors - they should have specs for watts right? Like 0.5 or even 4watts resistor, please do add that."
+- **Where:** `sim/parts/basic.py::ResistorPart` and `sim/stress.py`.
+- **Guard:** `selftest/test_parts.py::test_passive_stress`.
+- **Ours:** 0.125 to 50 W in the sizes that shops sell, with 0.25 W as the usual one.
+
+### Resistors, diodes and capacitors look like the real ones
+
+- **Asked:** 2026-12-25, "Please improve the design of Resistors, Diodes, Capacitors."
+- **Where:** `gui/component_art.py` and `gui/canvas_items.py::PrintedItem`.
+- **Guard:** `selftest/test_wiring.py::check_printed_parts`.
+- **Ours:** size, material and print follow the value, such as 104 on a ceramic capacitor of 100 nF and 1N4007 on a diode.
+
+### There is a multimeter with a rotary switch
+
+- **Asked:** 2026-12-25, "add a multimeter that can calculat voltage, amphere, watts with rotary switch on which should use. Reading should be real-time and accurate."
+- **Where:** `sim/parts/meter.py::MultimeterPart`, `sim/metering.py::Currents.meter` and `gui/canvas_items.py::MultimeterItem`.
+- **Guard:** `selftest/test_components.py::test_multimeter` and `selftest/test_wiring.py::check_multimeter`.
+- **Ours:** a click or a scroll on the knob turns it, also while the circuit runs. V has 10 MΩ. A and W go in line with the load, as on a bench.

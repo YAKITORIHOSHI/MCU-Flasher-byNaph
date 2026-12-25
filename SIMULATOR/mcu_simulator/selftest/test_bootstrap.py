@@ -8,6 +8,7 @@ import os
 import shutil
 import subprocess
 import sys
+import tarfile
 import threading
 import zipfile
 from pathlib import Path
@@ -206,6 +207,10 @@ def test_compilers_without_arduinos_clock() -> None:
         servo = Path(folder) / "Servo-1.3.0.zip"
         with zipfile.ZipFile(servo, "w") as archive:
             archive.writestr("Servo-1.3.0/library.properties", "name=Servo")
+        (attiny := Path(folder) / "source/ATTinyCore-1.5.2").mkdir(parents=True)
+        (attiny / "platform.txt").write_text("name=ATTinyCore")
+        with tarfile.open(Path(folder) / "ATTinyCore-1.5.2.tar.bz2", "w:bz2") as archive:
+            archive.add(attiny, attiny.name)
 
         def arduino(_report, _root, _item, *commands):
             asked.extend(command[:2] for command in commands)
@@ -216,11 +221,13 @@ def test_compilers_without_arduinos_clock() -> None:
             return data if (data / "packages").is_dir() else None
 
         with patch.object(bootstrap, "_arduino", arduino), patch.object(host, "avr_data", installed), \
-                patch.object(bootstrap, "need_space"), patch.object(bootstrap, "download", return_value=[servo]) as fetched:
+                patch.object(bootstrap, "need_space"), patch.object(
+                    bootstrap, "download", side_effect=lambda assets, *_: [Path(folder) / Path(assets[0][0]).name]) as fetched:
             bootstrap.prepare_avr(Quiet())
             bootstrap.prepare_avr(Quiet())
-        assert asked == [("core", "install")] and fetched.call_count == 1, asked
+        assert asked == [("core", "install")] and fetched.call_count == 2, asked
         assert (Path(folder) / "arduino-cli/user/libraries/Servo/library.properties").is_file()
+        assert (data / "packages/ATTinyCore/hardware/avr/1.5.2/platform.txt").is_file(), "The ATtiny compiler comes with it"
 
 
 def test_flashers_arduino_cli() -> None:
@@ -466,7 +473,7 @@ def test_window():
         while thread.is_alive() or (not fail and window.board.states["ESP32 compiler"] != "skipped"):
             app.processEvents()
             if window._answer is not None:
-                assert window.board.states["Uno compiler"] == "done" and not window.notice.text() == ""
+                assert window.board.states["AVR compilers"] == "done" and not window.notice.text() == ""
                 (window.install_button if install else window.stop_button).click()
         assert answers == [install], answers
         return window

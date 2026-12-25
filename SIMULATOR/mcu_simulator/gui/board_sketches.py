@@ -11,10 +11,11 @@ from gui.sketch_project import BoardSketch, ENTRY_EXTENSIONS, ProjectFolder, Ske
 from gui.uno_sketch import EMPTY_SKETCH, empty_sketch
 from main.core import config
 from main.core.ghost_sketch import sketch_name_problem
+from sim.avr.attiny import AVR_BOARDS
 from sim.esp32 import ESP_BOARDS
 
 RECENT, COPIES = "recent_projects", "copied_sketches"
-DEFAULT_NAMES = tuple(Path(empty_sketch(key).name).stem for key in ("uno", *ESP_BOARDS))
+DEFAULT_NAMES = tuple(Path(empty_sketch(key).name).stem for key in (*AVR_BOARDS, *ESP_BOARDS))
 
 
 def _stored(key, kind):

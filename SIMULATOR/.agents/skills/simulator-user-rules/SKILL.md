@@ -20,7 +20,8 @@ Here are the rules about building, running and projects. The others have their o
 
 - `simulator-window-rules`: the tabs, the Inspector, the serial monitor, the editor, the AI tab and the look
 - `simulator-map-rules`: the map, boards, wires and the schematic
-- `simulator-circuit-rules`: parts, current, power and damage
+- `simulator-circuit-rules`: current, power and damage
+- `simulator-part-rules`: the parts themselves
 - `simulator-device-rules`: displays, WiFi and Bluetooth
 - `simulator-app-rules`: systems, setup, speed and how to work on the app
 

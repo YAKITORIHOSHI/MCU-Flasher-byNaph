@@ -1,6 +1,6 @@
 # MCU Simulator BETA
 
-Draw a circuit, write the Arduino sketch for each board in it, and press **Play**. The simulator runs the sketch on an emulated **Arduino Uno**, **ESP32 DevKit V1**, **ESP32 DevKitC V4**, **ESP32-S3** or **ESP32-C3**, and the parts behave as they would on a bench: they dim, stall or burn out when they are wired or powered wrongly.
+Draw a circuit, write the Arduino sketch for each board in it, and press **Play**. The simulator runs the sketch on an emulated **Arduino Uno**, **ESP32 DevKit V1**, **ESP32 DevKitC V4**, **ESP32-S3** or **ESP32-C3**, or on a bare **ATtiny85**, **ATtiny45** or **ATtiny25**, and the parts behave as they would on a bench: they dim, stall or burn out when they are wired or powered wrongly.
 
 It comes with MCU Flasher and runs the same sketches.
 
@@ -22,7 +22,7 @@ It comes with MCU Flasher and runs the same sketches.
 | Linux Mint | `LINUX_MINT` |
 | Fedora | `FEDORA` |
 
-Every start installs updates by itself, then checks what the simulator needs and installs what is missing: Qt, the Uno processor, the ESP32 emulators, Arduino CLI and the Uno compiler. It uses the Python, Qt and Arduino CLI of MCU Flasher when they are there. When MCU Flasher or MCU Lite is missing from the folder, it downloads that again. The first start needs the internet and takes a few minutes. On Linux it may ask for your password to install system libraries. Setup also adds MCU Simulator, MCU Flasher and MCU Lite to the Start menu or applications menu. Another Python on the computer is never used.
+Every start installs updates by itself, then checks what the simulator needs and installs what is missing: Qt, the Uno processor, the ESP32 emulators, Arduino CLI and the compilers for the Uno and the ATtiny. It uses the Python, Qt and Arduino CLI of MCU Flasher when they are there. When MCU Flasher or MCU Lite is missing from the folder, it downloads that again. The first start needs the internet and takes a few minutes. On Linux it may ask for your password to install system libraries. Setup also adds MCU Simulator, MCU Flasher and MCU Lite to the Start menu or applications menu. Another Python on the computer is never used.
 
 The **ESP32 compiler** is optional, because it is about 1 GB to download and uses about 3.3 GB. Setup offers it until it is installed, except when it opens a circuit without an ESP32 board.
 
@@ -62,7 +62,7 @@ A sketch of MCU Flasher opens here as a copy, and the copy follows when you save
 2. Click a pin and then another pin to wire them. Click the map in between to place bends.
 3. Write the sketch in **MCU → Sketch**, and press **Play**.
 
-Parts and ESP32 boards also stand in a breadboard: drop one on the holes and its pins are connected.
+Parts, ESP32 boards and the ATtiny also stand in a breadboard: drop one on the holes and its pins are connected.
 
 | To do this | Use |
 | --- | --- |
@@ -143,6 +143,7 @@ On an ESP32 board use any two pins for `Wire` and `SPI`, as on a real one.
 | Arduino Uno | 5 V at 0.5 A | **VIN** at 7–12 V, or **5V** at 4.75–5.25 V |
 | ESP32 DevKit V1, ESP32-S3 | 5 V at 2 A | **VIN** at 4.75–5.25 V, or **3V3** at 3.0–3.6 V |
 | ESP32 DevKitC V4, ESP32-C3 | 5 V at 2 A | **5V** at 4.75–5.25 V, or **3V3** at 3.0–3.6 V |
+| ATtiny85, 45, 25 | It has no USB | **VCC** at 2.7–5.5 V, from a supply or from another board's 5V or 3V3 pin |
 
 - When the parts ask for more than USB can give, the voltage falls: LEDs dim, servos slow down and boards restart. Give the servos a **DC supply** and join its GND with the board's GND.
 - A board with a good supply on one of these pins stays on when you plug USB in or out. Use only one of the pins at a time. A supply on **3V3** gives no 5 V, so 5 V parts there need USB too.
@@ -171,6 +172,8 @@ A sketch with WiFi and Bluetooth together is often larger than the usual 1.25 MB
 The ESP32 boards run in Espressif's QEMU emulator. DevKit V1, DevKitC V4 and ESP32-S3 have digital pins, PWM and single ADC readings. So does the ESP32-C3, on every pin of its header; its analog pins are GPIO 0 to 4. On the ESP32-S3 and ESP32-C3 a sketch also lights the RGB LED on the board. WiFi, Bluetooth, I²C and SPI work in sketches that the simulator compiles, and not in a finished image. There are no pin interrupts, no classic Bluetooth and no ESP-NOW. Parts with fast signals on single pins, such as the DHT22, the HC-SR04, shift registers and the LCD without I²C, need an Uno; Inspector says so.
 
 To let two boards talk, join their GND pins and connect each TX to the other's RX: D1 and D0 on the Uno, GPIO 1 and 3 on the ESP32, GPIO 43 and 44 on the ESP32-S3, GPIO 21 and 20 on the ESP32-C3. `Serial1` and `Serial2` work on the pins that the sketch gives them. Both sketches need the same baud rate; the **Serial** page says when they differ, when GND is missing, or when TX meets TX. On the Uno, `SoftwareSerial` works on other pins up to 57600 baud, with another Uno or an ESP32. A board can also hear itself, with its TX wired to its RX. On an ESP32-S3 or ESP32-C3, compile with **USB CDC On Boot** disabled.
+
+The ATtiny runs at 16 MHz from its internal PLL, as ATTinyCore sets it up. For a real chip choose **16 MHz (PLL)** there and burn its bootloader once. A sketch calls the pins 0 to 4 (PB0 to PB4), and PB5 is RESET. `analogWrite` works on 0, 1 and 4, `analogRead` on A1 (PB2), A2 (PB4) and A3 (PB3), `Wire` on 0 (SDA) and 2 (SCL), and `SPI` on 0 (in), 1 (out) and 2 (clock). `Serial` sends on 0 and listens on 1. It has no USB, so wire it to another board whose sketch passes the text on.
 
 [examples](examples/) has sketches and ESP32 images to try.
 

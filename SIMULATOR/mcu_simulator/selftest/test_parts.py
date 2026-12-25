@@ -1250,7 +1250,7 @@ def test_usb_undervolt():
     swing(eng, 0, 0)
     check("a steady overload on an Uno dims its LED", 3.5 < usb_volts(eng) < 4.2 and .4 < eng.part("led").brightness < .8,
           usb_volts(eng))
-    check("the ADC follows its sagging reference", isclose(eng._read_analog(MCU, 0), 2.5, abs_tol=1e-6))
+    check("the ADC follows its sagging reference", isclose(eng.hub.pin_voltage(14) / eng._uno_volts(MCU), .5, abs_tol=1e-6))
 
     def until(eng, done):
         seconds = 0.0

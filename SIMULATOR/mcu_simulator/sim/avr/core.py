@@ -929,8 +929,11 @@ def _h_swap(cp, d, _b):
 
 
 def _h_sleep(cp, _a, _b):
-    cp.sleeping = True
-    cp.pc = (cp.pc + 1) & cp.pc_mask
+    # The processor stays on this instruction until an interrupt takes it on.
+    if not cp.sleeping:
+        cp.sleeping = cp.watchdog is None or cp.watchdog.sleep()
+    if not cp.sleeping:
+        cp.pc = (cp.pc + 1) & cp.pc_mask
     cp.cycles += 1
 
 
@@ -1096,6 +1099,11 @@ class AVRCPU:
 
     def _take_interrupt(self, addr: int) -> None:
         irq = self.pending.pop(addr)
+        if self.sleeping:
+            self.sleeping = False
+            self.pc = (self.pc + 1) & self.pc_mask
+            if self.watchdog is not None:
+                self.watchdog.wake()
         data = self.data
         sp = data[93] | (data[94] << 8)
         pc = self.pc & 0xFFFF
@@ -1110,8 +1118,6 @@ class AVRCPU:
         self._next_irq_addr = min(self.pending) if self.pending else -1
         if not irq[5]:  # not constant → clear the source flag
             data[irq[1]] &= ~irq[2] & 0xFF
-        if self.sleeping:
-            self.sleeping = False
 
     # ── clock events (peripheral/part timers) ────────────────────────────────
     def add_clock_event(self, callback, cycles: int) -> None:

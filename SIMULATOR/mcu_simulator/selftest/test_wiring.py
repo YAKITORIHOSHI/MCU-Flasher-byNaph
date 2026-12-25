@@ -45,6 +45,7 @@ from sim.engine import SimulatorEngine
 from sim.esp32 import ESP_BOARDS
 from sim.parts import CATALOG, create_part
 from sim.pinhub import JUNCTION, MCU, PinHub, board_pin
+from sim.power import ATTINYS
 from sim.tools import AvrAssembler
 
 
@@ -1541,6 +1542,27 @@ def check_board_artwork() -> None:
                 for row in range(len(pins)):
                     y = first + (last - first) * row / (len(pins) - 1)
                     assert any(abs(hx - x) < 1 and abs(hy - y) < 1 for hx, hy in holes), (key, row)
+
+
+def check_chip_artwork() -> None:
+    """The legs of a bare chip are drawn on the wiring grid, in the order of its data sheet, over a breadboard's middle."""
+    for key in ATTINYS:
+        item = BoardItem(board_key=key)
+        view = item._art.viewBoxF()
+        scale = item._art_rect.width() / view.width(), item._art_rect.height() / view.height()
+        markers = ElementTree.parse(BOARD_ART / f"ATtiny_25-45-85/{key}.svg").getroot().find(".//*[@id='sim-pins']")
+        drawn = {marker.get("data-pin"): (item._art_rect.x() + float(marker.get("cx")) * scale[0],
+                                          item._art_rect.y() + float(marker.get("cy")) * scale[1]) for marker in markers}
+        names = {"5V": "VCC", "RES": "RST", "GND": "GND"}
+        order = sorted(item.pads(), key=lambda pad: int(pad.label.split(" · ")[0]))
+        assert [pad.name for pad in order] == ["RES", "3", "4", "GND", "0", "1", "2", "5V"]
+        for pad in order:
+            x, y = drawn.pop(names.get(pad.name) or f"PB{pad.name}")
+            assert abs(x - pad.pos.x()) < .5 and abs(y - pad.pos.y()) < .5, (key, pad.name, x, y, pad.pos)
+            assert pad.pos.x() % PITCH == 0 and pad.pos.y() % GRID == 0, (key, pad.name)
+        assert not drawn and order[0].pos.y() - order[-1].pos.y() == 3 * PITCH, key
+        item.usb_enabled = True
+        assert not item.usb_enabled and item.usb_hit_rect().isEmpty() and item.reset_button_rect().isEmpty(), "It has neither"
 
 
 def click_component_card(window, kind):
@@ -3189,7 +3211,7 @@ CHECKS = (
     check_undervolt,
     check_board_tabs_and_cards,
     check_project_choices,
-    check_board_artwork,
+    check_board_artwork, check_chip_artwork,
     check_board_and_rotation,
     check_breadboard_variants,
     check_placement,

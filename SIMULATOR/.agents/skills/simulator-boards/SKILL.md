@@ -1,6 +1,6 @@
 ---
 name: simulator-boards
-description: The Arduino Uno and ESP32 boards in MCU Simulator. Covers board data, pin names, header positions, drawings, the USB plug, the board limit and what each board can do. Read before changing a board, its pins or its SVG.
+description: The Arduino Uno, the ESP32 boards and the bare ATtiny chips in MCU Simulator. Covers board data, pin names, header positions, drawings, the USB plug, the board limit and what each board can do. Read before changing a board, its pins or its SVG.
 ---
 
 # Boards
@@ -9,6 +9,7 @@ description: The Arduino Uno and ESP32 boards in MCU Simulator. Covers board dat
 
 - ESP32 boards are rows in `sim/esp32.py::ESP_BOARDS`. Each `sim/esp32.py::EspBoard` holds the emulator machine, chip, drawing and header pins in their physical order. Other names for the same board go in `sim/esp32.py::ESP_BOARD_ALIASES`. This table feeds the library card, the canvas, the command line and the compiler target.
 - The Uno's pins are in `sim/avr/machine.py::BOARD_PINS`, and its headers in `gui/canvas_items.py::BoardItem`.
+- The ATtiny25, 45 and 85 are boards too: `sim/avr/attiny.py::AVR_BOARDS` holds every AVR chip by its board key, and `sim/power.py::ATTINYS` the three keys. Their pins are `sim/avr/attiny.py::ATtiny.PINS`. The RESET pin (PB5) is the terminal RES and VCC the terminal 5V, so that supplies and reset work as on the other boards.
 - Voltage limits and typical current are in `sim/power.py`, with one row for each board key.
 
 A board key such as `esp32` or `uno` is written into saved projects. Never rename one. Add an alias instead.
@@ -27,6 +28,7 @@ The terminals must sit on the drawn holes, for every board. This is an owner's r
 - An ESP32 drawing has a group with the id sim-pins, with one marker on the centre of each hole. `gui/canvas_items.py::_marked_pins` reads it. Without the group, the x and y values of the header rows are used.
 - `gui/canvas_items.py::BoardItem._load_esp_pads` stretches the drawing so that both pin columns land on the wiring grid. The drawing follows the terminals, so they cannot drift apart.
 - The USB socket is placed by `gui/canvas_items.py::BoardItem.ESP_USB_SOCKETS`, measured in pin steps from the first pin.
+- An ATtiny is only the chip. `gui/canvas_items.py::BoardItem._load_chip_pads` puts its eight legs in two rows, 15 apart in a row and 45 between the rows, so it stands over the middle of a breadboard like the other ICs. Its drawing uses their measures, `gui/canvas_items.py::ICItem.DIP`. It has no lights, no button and no USB: `gui/canvas_items.py::BoardItem.chip` is True for it.
 - The Uno has its own drawing and layout, which the owner likes as they are. Leave them alone.
 
 If you replace a drawing, keep or redraw the sim-pins group, then run the guard below. Old projects follow the new positions through `gui/schematic.py::_reattach`.
@@ -47,11 +49,13 @@ The board runs from a good supply on another pin also while USB is plugged in. S
 
 ## How many
 
-`gui/circuit_canvas.py::MAX_BOARDS` limits the boards in one circuit, also of the same kind. Each Uno has an ATmega328P of its own in the engine. `gui/circuit_canvas.py::CircuitScene.can_add_board` is the only place that decides.
+`gui/circuit_canvas.py::MAX_BOARDS` limits the boards in one circuit, also of the same kind. Each Uno and ATtiny has a processor of its own in the engine. `gui/circuit_canvas.py::CircuitScene.can_add_board` is the only place that decides.
 
 ## Checks
 
 - `selftest/test_wiring.py::check_board_artwork`: terminals on the holes, for every ESP32 board.
+- `selftest/test_wiring.py::check_chip_artwork`: the legs of the ATtiny, in the order of its data sheet.
+- `selftest/test_attiny.py`: everything inside the ATtiny and its power.
 - `selftest/test_uno_sketch.py::check_board_art` and `selftest/test_uno_sketch.py::check_board_library`: the Uno's drawing and the library cards.
 - `selftest/test_lamps.py`: every light sits on its drawn LED, in its colour, and follows power and serial data.
 - `selftest/test_wiring.py::check_board_controls`: the USB plug and the reset button of every board take a click.

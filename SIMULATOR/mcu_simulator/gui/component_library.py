@@ -17,10 +17,11 @@ from sim.parts.diodes import DIODES
 from sim.parts.meter import MultimeterPart
 from sim.parts.integrated import MODELS, SUPPLIES
 from sim.parts.wireless import WIRELESS
+from sim.power import ATTINYS
 
 
 CATEGORIES = {
-    "Boards": ("board:uno", *(f"board:{key}" for key in ESP_BOARDS)),
+    "Boards": ("board:uno", *(f"board:{key}" for key in ESP_BOARDS), *(f"board:{key}" for key in reversed(ATTINYS))),
     "Basic": ("led", "rgbled", "resistor", "button", "pot", "buzzer"),
     "Capacitors": tuple(capacitor.KIND for capacitor in CAPACITORS),
     "Diodes": tuple(diode.KIND for diode in DIODES),

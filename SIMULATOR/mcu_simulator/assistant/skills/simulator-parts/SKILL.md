@@ -1,6 +1,6 @@
 ---
 name: simulator-parts
-description: How each part is wired in practice in MCU Simulator. Covers pull-up and pull-down resistors for push buttons, resistors for LEDs, capacitors beside chips, unused inputs, level shifting between 5 V and 3.3 V, supplies for servos, and which pins of the Uno and ESP32 are safe. Read before you place or wire any part, or choose a pin.
+description: How each part is wired in practice in MCU Simulator. Covers pull-up and pull-down resistors for push buttons, resistors for LEDs, capacitors beside chips, unused inputs, level shifting between 5 V and 3.3 V, supplies for servos, and which pins of the Uno, the ESP32 and the ATtiny are safe. Read before you place or wire any part, or choose a pin.
 ---
 
 # Parts, wired as on a real bench
@@ -96,6 +96,10 @@ built, tell them first.
 - `board:esp32s3`: avoid 0, 3, 45 and 46, which decide how the chip starts, 19 and 20 (USB), 35 to 37 (memory), 43 and 44 (serial) and 48 (the RGB LED).
   With WiFi, `analogRead` works on 1 to 10 only.
 - `board:esp32c3`: avoid 2, 8 and 9, which decide how the chip starts, 18 and 19 (USB), and 20 and 21 (serial). `analogRead` works on 0 to 4.
+- `board:attiny85`, `board:attiny45`, `board:attiny25`: a bare chip without USB. VCC (`5V`) gets 2.7 to 5.5 V from a supply or from another board's
+  5V or 3V3 pin, with 100 nF to GND. Leave `RES` open or pull it up with 10 kΩ: it is no normal pin. PWM is on 0, 1 and 4, `analogRead` on A1 (pin 2),
+  A2 (pin 4) and A3 (pin 3), I2C on 0 (SDA) and 2 (SCL), SPI on 0 (in), 1 (out) and 2 (clock), and `Serial` on 0 (TX) and 1 (RX). I2C needs
+  4.7 kΩ pull-ups when the module has none. They have 8, 4 and 2 KB for the program: a display library such as Adafruit's does not fit.
 
 ---
 *Generated automatically by MCU Flash GUI for MCU Simulator assistants.*

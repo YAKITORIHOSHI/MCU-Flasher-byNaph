@@ -1,5 +1,7 @@
 """ATmega328P peripherals: GPIO ports, Timer0/1/2, USART0, ADC, EEPROM, SPI, TWI.
 
+The ones that an ATtiny has too name their registers in the class, so `attiny.py` only names its own.
+
 Register semantics follow the ATmega328P datasheet; interrupt flag/enable
 plumbing follows the reference emulator's proven model (set flag → queue when
 enabled → clear on acknowledge). Timers are batch-stepped with event jumping
@@ -77,17 +79,17 @@ VEC = {
 class PortConfig:
     __slots__ = ("PIN", "DDR", "PORT", "name", "pcint")
 
-    def __init__(self, name: str, pin: int, ddr: int, port: int, pcint: int | None):
+    def __init__(self, name: str, pin: int, ddr: int, port: int, pcint: tuple[int, tuple]):
         self.name = name
         self.PIN = pin
         self.DDR = ddr
         self.PORT = port
-        self.pcint = pcint  # PCINT vector config index or None
+        self.pcint = pcint  # the mask register and the interrupt of its pin changes
 
 
-PORT_B = PortConfig("B", PINB, DDRB, PORTB, 0)
-PORT_C = PortConfig("C", PINC, DDRC, PORTC, 1)
-PORT_D = PortConfig("D", PIND, DDRD, PORTD, 2)
+PORT_B = PortConfig("B", PINB, DDRB, PORTB, (PCMSK0, (VEC["PCINT0"], PCIFR, 1, PCICR, 1, False)))
+PORT_C = PortConfig("C", PINC, DDRC, PORTC, (PCMSK1, (VEC["PCINT1"], PCIFR, 2, PCICR, 2, False)))
+PORT_D = PortConfig("D", PIND, DDRD, PORTD, (PCMSK2, (VEC["PCINT2"], PCIFR, 4, PCICR, 4, False)))
 
 
 class AVRIOPort:
@@ -111,6 +113,7 @@ class AVRIOPort:
         self.last_output = 0
         self.last_ddr = 0
         self.last_pin = 0
+        self.released = 0  # open-drain outputs that nothing pulls down now
         self.external_ints: list[dict | None] = ext_ints
         # each ext int dict: {address, flag_reg, flag_mask, en_reg, en_mask, isc_offset}
         hooks = cpu.write_hooks
@@ -140,7 +143,7 @@ class AVRIOPort:
         return True
 
     def _read_pin(self, addr):
-        ddr = self.cpu.data[self.cfg.DDR]
+        ddr = self.cpu.data[self.cfg.DDR] & ~self.released
         return ((self.last_output & ddr) | (self.pin_input & ~ddr)) & 0xFF
 
     # external API ------------------------------------------------------------
@@ -191,7 +194,7 @@ class AVRIOPort:
 
     def _refresh(self) -> None:
         value = self._effective()
-        ddr = self.cpu.data[self.cfg.DDR]
+        ddr = self.cpu.data[self.cfg.DDR] & ~self.released
         # Output-state listeners only fire on a driver change, but the PIN
         # register and edge interrupts must also react to external input
         # changes on input pins (that's how buttons reach INT/PCINT).
@@ -201,7 +204,8 @@ class AVRIOPort:
             self.last_ddr = ddr
             for listener in self.listeners:
                 listener(value, old)
-        new_pin = ((self.pin_input & ~ddr) | (value & ddr)) & 0xFF
+        ddr = self.last_ddr  # a listener's answer may have moved the port on
+        new_pin = ((self.pin_input & ~ddr) | (self.last_output & ddr)) & 0xFF
         if new_pin != self.last_pin:
             diffs = new_pin ^ self.last_pin
             for index in range(8):
@@ -238,18 +242,9 @@ class AVRIOPort:
                         cpu.data[ext["flag_reg"]] &= ~ext["flag_mask"] & 0xFF
                 elif constant:
                     cpu.clear_interrupt(ext["irq"], clear_flag=False)
-        pcint = self.cfg.pcint
-        if pcint is not None:
-            pcmsk = (PCMSK0, PCMSK1, PCMSK2)[pcint]
-            if cpu.data[pcmsk] & (1 << index):
-                vector = (VEC["PCINT0"], VEC["PCINT1"], VEC["PCINT2"])[pcint]
-                flag_reg, flag_mask = PCIFR, 1 << pcint
-                cpu.data[flag_reg] |= flag_mask
-                en_reg, en_mask = PCICR, 1 << pcint
-                if cpu.data[en_reg] & en_mask:
-                    cpu.queue_interrupt(
-                        (vector, flag_reg, flag_mask, en_reg, en_mask, False)
-                    )
+        pcmsk, irq = self.cfg.pcint
+        if cpu.data[pcmsk] & (1 << index):
+            cpu.set_interrupt_flag(irq)
 
 
 # ── timers ───────────────────────────────────────────────────────────────────
@@ -316,6 +311,7 @@ class AVRTimer:
         self.duty_b: float | None = None
         self.freq_a: float | None = None  # toggle-mode square frequency
         self.freq_b: float | None = None
+        self._driving = set()  # the channels that hold their pin, which another timer or the SPI can use too
         hooks = cpu.write_hooks
         for key in ("tccra", "tccrb", "tcnt", "ocra", "ocrb", "icr", "timsk"):
             hooks[self.regs[key]] = self._make_write_hook(key, 0)
@@ -514,19 +510,22 @@ class AVRTimer:
                 self.duty_a, self.freq_a = duty, freq
             else:
                 self.duty_b, self.freq_b = duty, freq
-            pin = self.pin_a if ch == "a" else self.pin_b
-            if pin is None:
-                continue
-            port_cfg, bit = pin
-            port = self.ports.get(port_cfg)
-            if port is None:
-                continue
-            if duty is None and freq is None:
-                port.timer_override(bit, 0)
-            else:
-                port.timer_override(bit, 1)
-            if self.on_output is not None:
-                self.on_output(self, ch)
+            self._drive(ch, duty is not None or freq is not None)
+
+    def _drive(self, ch: str, on: bool) -> None:
+        """Take a channel's pin, or give it back to the port."""
+        pin = self.pin_a if ch == "a" else self.pin_b
+        port = pin and self.ports.get(pin[0])
+        if port is None:
+            return
+        if on:
+            self._driving.add(ch)
+            port.timer_override(pin[1], 1)
+        elif ch in self._driving:
+            self._driving.discard(ch)
+            port.timer_override(pin[1], 0)
+        if self.on_output is not None:
+            self.on_output(self, ch)
 
     # set by the machine: callback(timer, channel) for PWM/frequency events
     on_output = None
@@ -716,6 +715,16 @@ class AVRTimer:
             t %= self.max + 1
         return t
 
+    def pause(self) -> None:
+        """The chip stops the timer's clock in its deeper kinds of sleep."""
+        self.sync()
+        self.div = 0
+        self._schedule_interrupt()
+
+    def resume(self) -> None:
+        self.sync()
+        self._config_changed()
+
     def reset(self) -> None:
         self.tcnt = 0
         self.phase = 0
@@ -893,15 +902,18 @@ ADMUX_MUX = 0x1F
 class AVRADC:
     """10-bit ADC with mux, references and completion interrupt."""
 
+    ADCL, ADCH, ADCSRA, ADCSRB, ADMUX, VECTOR = ADCL, ADCH, ADCSRA, ADCSRB, ADMUX, VEC["ADC"]
+
     def __init__(self, cpu, freq_hz: int):
         self.cpu = cpu
         self.freq = freq_hz
         self.on_complete = None
         self.read_analog = None  # callback(channel:int) -> volts (0..5)
+        self._irq = (self.VECTOR, self.ADCSRA, ADCSRA_ADIF, self.ADCSRA, ADCSRA_ADIE, False)
         hooks = cpu.write_hooks
-        hooks[ADCSRA] = self._write_adcsra
-        hooks[ADCSRB] = self._write_simple
-        hooks[ADMUX] = self._write_simple
+        hooks[self.ADCSRA] = self._write_adcsra
+        hooks[self.ADCSRB] = self._write_simple
+        hooks[self.ADMUX] = self._write_simple
 
     def _write_simple(self, value, old, addr, mask):
         self.cpu.data[addr] = (self.cpu.data[addr] & ~mask) | (value & mask)
@@ -910,15 +922,15 @@ class AVRADC:
     def _write_adcsra(self, value, old, addr, mask):
         cpu = self.cpu
         data = cpu.data
-        data[ADCSRA] = (data[ADCSRA] & ~mask) | (value & mask)
-        cpu.clear_interrupt_by_flag((VEC["ADC"], ADCSRA, ADCSRA_ADIF, ADCSRA, ADCSRA_ADIE, False), value)
-        if value & ADCSRA_ADSC and data[ADCSRA] & ADCSRA_ADEN:
+        data[self.ADCSRA] = (data[self.ADCSRA] & ~mask) | (value & mask)
+        cpu.clear_interrupt_by_flag(self._irq, value)
+        if value & ADCSRA_ADSC and data[self.ADCSRA] & ADCSRA_ADEN:
             cpu.add_clock_event(self._complete, self.conversion_cycles())
         return True
 
     def conversion_cycles(self) -> int:
         data = self.cpu.data
-        adps = data[ADCSRA] & ADCSRA_ADPS
+        adps = data[self.ADCSRA] & ADCSRA_ADPS
         div = (2, 2, 4, 8, 16, 32, 64, 128)[adps]
         adc_clock = max(1, self.freq // div)
         return max(1, (13 * self.freq) // adc_clock)
@@ -926,24 +938,24 @@ class AVRADC:
     def _complete(self):
         cpu = self.cpu
         data = cpu.data
-        data[ADCSRA] &= ~ADCSRA_ADSC & 0xFF
-        data[ADCSRA] |= ADCSRA_ADIF
-        mux = data[ADMUX] & ADMUX_MUX
+        data[self.ADCSRA] &= ~ADCSRA_ADSC & 0xFF
+        data[self.ADCSRA] |= ADCSRA_ADIF
+        mux = data[self.ADMUX] & ADMUX_MUX
         value = self._convert(mux)
-        if data[ADMUX] & ADMUX_ADLAR:
-            data[ADCL] = (value << 6) & 0xFF
-            data[ADCH] = value >> 2
+        if data[self.ADMUX] & ADMUX_ADLAR:
+            data[self.ADCL] = (value << 6) & 0xFF
+            data[self.ADCH] = value >> 2
         else:
-            data[ADCL] = value & 0xFF
-            data[ADCH] = (value >> 8) & 0x03
+            data[self.ADCL] = value & 0xFF
+            data[self.ADCH] = (value >> 8) & 0x03
         if self.on_complete:
             self.on_complete(value)
-        if data[ADCSRA] & ADCSRA_ADIE:
-            cpu.set_interrupt_flag((VEC["ADC"], ADCSRA, ADCSRA_ADIF, ADCSRA, ADCSRA_ADIE, False))
+        if data[self.ADCSRA] & ADCSRA_ADIE:
+            cpu.set_interrupt_flag(self._irq)
 
     def _convert(self, mux: int) -> int:
         # REFS1:0 — 00: AREF pin (emulated at 5 V), 01: AVcc, 10/11: 1.1 V bandgap
-        ref = (self.cpu.data[ADMUX] & ADMUX_REF) >> 6
+        ref = (self.cpu.data[self.ADMUX] & ADMUX_REF) >> 6
         vref = (5.0, 5.0, 1.1, 1.1)[ref]
         if mux <= 7:
             volts = 0.0
@@ -961,8 +973,8 @@ class AVRADC:
         return max(0, min(1023, counts))
 
     def reset(self) -> None:
-        self.cpu.data[ADCSRA] = 0
-        self.cpu.data[ADMUX] = 0
+        self.cpu.data[self.ADCSRA] = 0
+        self.cpu.data[self.ADMUX] = 0
 
 
 # ── EEPROM ───────────────────────────────────────────────────────────────────
@@ -971,17 +983,19 @@ EECR_EERE, EECR_EEPE, EECR_EEMPE, EECR_EERIE = 0x01, 0x02, 0x04, 0x08
 
 
 class AVREEPROM:
-    """1 KiB EEPROM with the EEMPE→EEPE write sequence and ready interrupt."""
+    """EEPROM with the EEMPE→EEPE write sequence and ready interrupt."""
+
+    EECR, EEDR, EEARL, EEARH, VECTOR, BYTES = EECR, EEDR, EEARL, EEARH, VEC["EE_READY"], 1024
 
     def __init__(self, cpu, freq_hz: int):
         self.cpu = cpu
         self.freq = freq_hz
-        self.mem = bytearray(b"\xff" * 1024)  # an empty one is all ones
+        self.mem = bytearray(b"\xff" * self.BYTES)  # an empty one is all ones
         hooks = cpu.write_hooks
-        hooks[EECR] = self._write_eecr
-        hooks[EEDR] = self._write_simple
-        hooks[EEARL] = self._write_simple
-        hooks[EEARH] = self._write_simple
+        hooks[self.EECR] = self._write_eecr
+        hooks[self.EEDR] = self._write_simple
+        hooks[self.EEARL] = self._write_simple
+        hooks[self.EEARH] = self._write_simple
 
     def _write_simple(self, value, old, addr, mask):
         self.cpu.data[addr] = value & mask
@@ -990,24 +1004,24 @@ class AVREEPROM:
     def _write_eecr(self, value, old, addr, mask):
         cpu = self.cpu
         data = cpu.data
-        value = data[EECR] & ~mask | value & mask
-        armed, writing = data[EECR] & EECR_EEMPE, data[EECR] & EECR_EEPE
-        address = (data[EEARL] | data[EEARH] << 8) % len(self.mem)
+        value = data[self.EECR] & ~mask | value & mask
+        armed, writing = data[self.EECR] & EECR_EEMPE, data[self.EECR] & EECR_EEPE
+        address = (data[self.EEARL] | data[self.EEARH] << 8) % len(self.mem)
         if value & EECR_EERE and not writing:
-            data[EEDR] = self.mem[address]
+            data[self.EEDR] = self.mem[address]
         if value & EECR_EEPE and armed and not writing:
-            self.mem[address] = data[EEDR]
+            self.mem[address] = data[self.EEDR]
             writing = EECR_EEPE
             value &= ~EECR_EEMPE
             cpu.add_clock_event(self._write_done, (34 * self.freq) // 10000)
-        data[EECR] = value & ~(EECR_EERE | EECR_EEPE) | writing  # only the chip itself ends a write
+        data[self.EECR] = value & ~(EECR_EERE | EECR_EEPE) | writing  # only the chip itself ends a write
         return True
 
     def _write_done(self):
         cpu = self.cpu
-        cpu.data[EECR] &= ~EECR_EEPE & 0xFF
-        if cpu.data[EECR] & EECR_EERIE:
-            cpu.queue_interrupt((VEC["EE_READY"], EECR, 0, EECR, EECR_EERIE, False))
+        cpu.data[self.EECR] &= ~EECR_EEPE & 0xFF
+        if cpu.data[self.EECR] & EECR_EERIE:
+            cpu.queue_interrupt((self.VECTOR, self.EECR, 0, self.EECR, EECR_EERIE, False))
 
 
 # ── SPI (master) ─────────────────────────────────────────────────────────────
@@ -1029,6 +1043,7 @@ class AVRSPI:
         self._irq = (VEC["SPI_STC"], SPSR, SPSR_SPIF, SPCR, SPCR_SPIE, False)
         self._done = self._finish
         self._ends = self._answer = 0  # when the byte on its way is through, and what came back
+        self.moving = False  # its own pin changes always reach the circuit
         self.sink = None  # set by the engine: collects whole bytes for a display that is alone on MOSI and SCK
         self.sent = None  # the newest byte, until the engine takes it
         hooks = cpu.write_hooks
@@ -1216,40 +1231,45 @@ class AVRTWI:
 
 # ── watchdog ─────────────────────────────────────────────────────────────────
 
-WDT_PERIODS = (0, 1, 2, 4, 8, 16, 32, 64, 128, 256, 512, 1024, 2048, 4096, 8192, 16384)  # ms-ish (wds)
+WDT_WDIF, WDT_WDIE, WDT_WDE = 0x80, 0x40, 0x08
 
 
 class AVRWatchdog:
+    """Restarts the chip, or raises its interrupt to wake it up, when the sketch leaves it alone for too long."""
+
+    CONTROL, VECTOR = WDTCSR, VEC["WDT"]
+
     def __init__(self, cpu, freq_hz: int, on_reset):
         self.cpu = cpu
         self.freq = freq_hz
         self.on_reset = on_reset
-        self.enabled = False
         self.timeout_cycles = 0
-        self.deadline = 0
-        hooks = cpu.write_hooks
-        hooks[WDTCSR] = self._write_wdtcsr
+        self._due = self._expire
+        self._irq = (self.VECTOR, self.CONTROL, WDT_WDIF, self.CONTROL, WDT_WDIE, False)
+        cpu.write_hooks[self.CONTROL] = self._write_control
         cpu.watchdog = self
 
-    def _write_wdtcsr(self, value, old, addr, mask):
+    def _write_control(self, value, old, addr, mask):
         cpu = self.cpu
-        cpu.data[WDTCSR] = value & 0x3F
-        wdp = value & 0x0F
-        self.enabled = bool(value & 0x08)  # WDE
-        ms = WDT_PERIODS[wdp] if wdp < len(WDT_PERIODS) else 16
-        self.timeout_cycles = (self.freq * ms) // 1000
-        if self.enabled:
-            self.kick()
+        if value & WDT_WDIF:
+            cpu.clear_interrupt(self._irq)
+        cpu.data[addr] = cpu.data[addr] & WDT_WDIF | value & 0x6F  # the bit that allows a change clears itself
+        prescaler = min(value & 7 | value >> 2 & 8, 9)
+        self.timeout_cycles = (self.freq * 2048 << prescaler) // 128_000
+        self.kick()
         return True
 
     def kick(self) -> None:
-        if self.enabled:
-            self.deadline = self.cpu.cycles + self.timeout_cycles
-            self.cpu.add_clock_event(self._expire, self.timeout_cycles)
+        self.cpu.clear_clock_event(self._due)
+        if self.cpu.data[self.CONTROL] & (WDT_WDE | WDT_WDIE):
+            self.cpu.add_clock_event(self._due, self.timeout_cycles)
 
     def _expire(self):
-        if self.enabled and self.cpu.cycles >= self.deadline:
+        data = self.cpu.data
+        if not data[self.CONTROL] & WDT_WDIE:
             self.on_reset("watchdog")
-
-    def reset(self) -> None:
-        self.enabled = False
+            return
+        self.cpu.set_interrupt_flag(self._irq)
+        if data[self.CONTROL] & WDT_WDE:
+            data[self.CONTROL] &= ~WDT_WDIE & 0xFF  # the next time restarts the chip
+        self.kick()

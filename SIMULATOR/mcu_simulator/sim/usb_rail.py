@@ -13,7 +13,7 @@ from dataclasses import dataclass
 
 from .circuit import LED_DROP
 from .pinhub import MCU, board_pin
-from .power import BOARD_AMPS, SERVO_KINDS, USB_AMPS, USB_VOLTS, usb_amps
+from .power import ATTINYS, BOARD_AMPS, SERVO_KINDS, USB_AMPS, USB_VOLTS, usb_amps
 
 UNDERVOLT = 4.75  # the lowest voltage a USB port should deliver
 DIP_VOLTS = 4.4  # a dip that stays above this and ends within DIP_SECONDS is normal on an Uno
@@ -30,9 +30,10 @@ STEP = .002
 LOAD_STEPS = 10  # LEDs and resistors draw little, so their total is measured once per this many steps
 REGULATOR_DROP = {"uno": 0.0}  # the Uno's 3.3 V regulator needs next to nothing above its output
 ESP_DROP = 1.1  # AMS1117-3.3 on the ESP32 boards
-RESET_VOLTS = {"uno": 2.7}  # ATmega328P brown-out level with the Uno's fuse setting
+RESET_VOLTS = {"uno": 2.7,  # ATmega328P brown-out level with the Uno's fuse setting
+               **dict.fromkeys(ATTINYS, 1.8)}  # the lowest of the ATtiny's brown-out levels
 ESP_RESET_VDD = 2.43  # ESP32 brown-out level 0
-RESTART_SECONDS = {"uno": .1}  # how long the supply must hold before the board boots again
+RESTART_SECONDS = {"uno": .1, **dict.fromkeys(ATTINYS, .1)}  # how long the supply must hold before the board boots again
 ESP_RESTART_SECONDS = .5
 
 
@@ -110,10 +111,10 @@ class UsbRail:
                 if uid in self.boards or state.supply_id or state.source not in ("5V", "3V3") or state.excess:
                     continue
                 source = nets.get((MCU, board_pin(uid, state.source)))
-                if source in (five if state.source == "5V" else three) and nets.get(
-                        (MCU, board_pin(uid, "GND"))) == ground:
+                feed = "3V3" if engine.board_keys[uid] in ATTINYS and source in three else state.source
+                if source in (five if feed == "5V" else three) and nets.get((MCU, board_pin(uid, "GND"))) == ground:
                     self.boards[uid] = engine.board_keys[uid]
-                    inputs[uid] = state.source
+                    inputs[uid] = feed
                     grown = True
         self.inputs = inputs
         rails = (five | three) - {ground}

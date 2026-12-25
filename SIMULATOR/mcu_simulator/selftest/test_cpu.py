@@ -403,6 +403,46 @@ def test_timer2_tone_toggle():
 
 # ── USART ────────────────────────────────────────────────────────────────────
 
+def test_sleep_and_watchdog():
+    print("sleep modes and the watchdog")
+    nap = """
+    .org 0
+    rjmp start
+    .org 0x0C            ; WDT: vector 6
+    ldi r24, 0x40
+    sts 0x60, r24        ; WDTCSR: interrupt mode again, 16 ms
+    inc r17
+    reti
+    .org 0x40
+start:
+    ldi r24, 0x18
+    sts 0x60, r24
+    ldi r24, 0x40
+    sts 0x60, r24
+    ldi r24, 1
+    out 0x25, r24        ; timer 0 runs without a prescaler
+    ldi r24, MODE
+    out 0x33, r24        ; SMCR
+    sei
+loop:
+    sleep
+    inc r16
+    rjmp loop
+"""
+    down = run_asm(nap.replace("MODE", "0x05"), 1_000_000)
+    check("power-down stops the program until the watchdog's interrupt", down.cpu.data[16] == down.cpu.data[17] == 3,
+          (down.cpu.data[16], down.cpu.data[17]))
+    count = lambda: down.cpu.read_hooks[p.TCNT0](p.TCNT0)
+    before = count()
+    down.cpu.run(20_000)
+    after = count()
+    check("the timers stand still in power-down", before == after, (before, after))
+    idle = run_asm(nap.replace("MODE", "0x01"), 1_000_000)
+    check("idle wakes at the same interrupts", idle.cpu.data[16] == 3, idle.cpu.data[16])
+    awake = run_asm(nap.replace("MODE", "0x04"), 100_000)
+    check("sleep does nothing without its enable bit", awake.cpu.data[16] > 100, awake.cpu.data[16])
+
+
 def test_usart_tx():
     print("usart transmit")
     sent = []
@@ -553,7 +593,7 @@ def main() -> int:
         test_arithmetic, test_flags, test_calls, test_indexed_sram, test_rjmp_loop_cycle_count,
         test_gpio_output, test_gpio_input_pullup, test_external_interrupt,
         test_timer0_overflow, test_timer0_pwm_duty, test_timer0_reads, test_timer1_normal_compare, test_timer2_tone_toggle,
-        test_usart_tx, test_usart_rx_interrupt, test_adc, test_firmware_loaders,
+        test_sleep_and_watchdog, test_usart_tx, test_usart_rx_interrupt, test_adc, test_firmware_loaders,
     ]
     for t in tests:
         try:

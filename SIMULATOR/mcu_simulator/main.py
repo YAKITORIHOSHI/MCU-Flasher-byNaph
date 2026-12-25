@@ -66,10 +66,11 @@ def _filter_harmless_warnings() -> None:
 
 def main(argv: list[str] | None = None) -> int:
     argv = list(sys.argv if argv is None else argv)
+    from sim.avr.attiny import AVR_BOARDS
     from sim.esp32 import ESP_BOARD_ALIASES, ESP_BOARDS
 
     parser = argparse.ArgumentParser(description="Build sketches and simulate a circuit in MCU Simulator.")
-    parser.add_argument("--board", choices=("uno", *ESP_BOARDS, *ESP_BOARD_ALIASES), default="uno",
+    parser.add_argument("--board", choices=(*AVR_BOARDS, *ESP_BOARDS, *ESP_BOARD_ALIASES), default="uno",
                         help="board to place at launch (default: uno)")
     parser.add_argument("file", nargs="?",
                         help="sketch folder, .ino or .mcusim to open, or built firmware or an ESP32 flash image")

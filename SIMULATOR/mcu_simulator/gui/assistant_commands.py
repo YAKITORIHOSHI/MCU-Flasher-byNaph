@@ -27,7 +27,6 @@ from gui.wireless import typed_value, value_text
 from main.core.constants import MONITOR_BAUD_RATES
 from main.core.ghost_sketch import sketch_name_problem
 from main.qt.sketch_tools.wiring_theme import drawing_theme
-from sim.avr.machine import BOARD_PINS
 from sim.bluetooth import uuid_name
 from sim.parts import create_part
 from sim.parts.base import TEXT_LIMIT, choice_text
@@ -307,12 +306,13 @@ class Commands:
                 lines += [f"  {name}: {value}" for name, value in window._board_reading(uid).items() if value]
                 if (radio := window.engine.air.status.get(uid)) and radio.page:
                     lines.append(f"  web page from this computer: http://127.0.0.1:{window.engine.air.door(uid)}/")
-                pins = board.esp.gpio_pins if board.esp else BOARD_PINS
+                pins = board.esp.gpio_pins if board.esp else board.avr.PINS
                 infos, hint = window._pin_infos(uid)
                 for pin, names in pin_connections(window.engine.hub, uid, pins, window._short_title).items():
-                    label = f"GPIO{pin}" if board.esp else BOARD_PINS[pin].label.lstrip("~")
-                    reading = pin_reading(infos(pin), window.engine.hub, uid, pin, analog=board.esp is None and pin >= 14,
-                                          full_scale=3.3 if board.esp else 5.0) if infos else None
+                    label = f"GPIO{pin}" if board.esp else pins[pin].label.lstrip("~")
+                    analog = board.esp is None and pin in board.avr.ANALOG_PINS.values()
+                    reading = pin_reading(infos(pin), window.engine.hub, uid, pin, analog=analog,
+                                          full_scale=window.engine.hub.logic_volts.get(uid, 5.0)) if infos else None
                     live = f"{reading.doing} {reading.value} {reading.note}".strip() if reading else hint
                     lines.append(f"  pin {label} to {', '.join(names)}: {live}")
             if self._cards is None:
@@ -640,6 +640,8 @@ class Commands:
         uid, _ = self._program(board)
         if state not in ("on", "off"):
             raise Refused("Use: sim usb BOARD on|off")
+        if self.window.scene.boards[uid].chip:
+            raise Refused("An ATtiny has no USB. Wire a supply to its VCC and GND pins.")
         self.window._set_usb_enabled(uid, state == "on")
         return self.do_status()
 

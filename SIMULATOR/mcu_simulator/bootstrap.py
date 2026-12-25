@@ -13,6 +13,7 @@ ESP32 emulators     ``prebuilt/qemu-<system>-amd64.zip``
 Arduino CLI         Private copy, MCU Flasher's copy, or on PATH. On Linux with
                     pyserial for the ESP32 compiler's own scripts
 Uno compiler        Arduino AVR Boards from the bundled index, and a pinned Servo zip
+ATtiny compiler     A pinned ATTinyCore archive. It uses the Uno compiler's avr-gcc
 ESP32 compiler      Espressif's core from the bundled index. The window asks first
 Menu entries        the applications menu, or the Start menu
 ==================  ===============================================================
@@ -141,6 +142,8 @@ ARDUINO_CLI = ((_CLI + "Windows_64bit.zip", "af2575009a30a0e7963985322857c8ec243
                (_CLI + "Linux_64bit.tar.gz", "dfc19ec8da960ac5ab8b527a8964ce1ba9252b29bf025971c496efc3294f24c4"))
 SERVO = ("https://downloads.arduino.cc/libraries/github.com/arduino-libraries/Servo-1.3.0.zip",
          "d25b0d77f10a810d24876c570410f32cc3129f9cc3d0370c861a278b969b4b38")
+ATTINY_CORE = ("https://SpenceKonde.github.io/ATTinyCore/ATTinyCore-1.5.2.tar.bz2",
+               "35bb47dc378daea53524eca3fa3838a350a6cf3dde0f12f0117ce636a11f8eb3")
 AVR_CORE, ESP32_CORE = "arduino:avr@1.8.8", "esp32:esp32@3.0.7"
 ESP32_INDEX = "https://espressif.github.io/arduino-esp32/package_esp32_index.json"
 QEMU = SIMULATOR / "prebuilt" / f"qemu-{host.TAG}.zip"
@@ -574,7 +577,7 @@ def download(assets, folder: Path, report: Report, item: str) -> list[Path]:
 
 
 def unpack(archive: Path, folder: Path) -> None:
-    if archive.name.endswith(".tar.gz"):
+    if ".tar." in archive.name:
         with tarfile.open(archive) as bundle:
             bundle.extractall(folder, filter="data")
         return
@@ -814,7 +817,14 @@ def prepare_avr(report: Report) -> None:
         with TemporaryDirectory(prefix="servo-", dir=RUNTIME) as work:
             unpack(archive, Path(work))
             publish(Path(work) / archive.stem, libraries / "Servo")
-    report.log("Uno compiler: ready", "ok")
+    if host.attiny_core() is None:
+        report.status("ATtiny compiler…")
+        archive, = download((ATTINY_CORE,), RUNTIME / "downloads", report, "ATtiny compiler")
+        with TemporaryDirectory(prefix="attiny-", dir=RUNTIME) as work:
+            unpack(archive, Path(work))
+            name, version = archive.name.removesuffix(".tar.bz2").split("-")
+            publish(Path(work) / f"{name}-{version}", host.avr_data() / "packages" / name / "hardware" / "avr" / version)
+    report.log("AVR compilers: ready for the Arduino Uno and ATtiny", "ok")
 
 
 def without_esp32(sketch: str) -> bool:
@@ -872,13 +882,13 @@ def _applications_menu() -> str:
 
 
 STEPS = (("Uno processor", prepare_native_core), ("ESP32 emulators", prepare_qemu), ("Arduino CLI", prepare_cli),
-         ("Uno compiler", prepare_avr), ("ESP32 compiler", prepare_esp32), ("Menu entries", add_menu_entries))
+         ("AVR compilers", prepare_avr), ("ESP32 compiler", prepare_esp32), ("Menu entries", add_menu_entries))
 
 
 def prepare_tools(report: Report, *, esp32: bool = False, sketch: str = "") -> None:
     """Everything after the Python packages. ``sketch`` opens afterwards."""
     with exclusive(report):
-        for pattern in ("*.old-*", "qemu-*", "cli-*", "site-*", "pyserial-*", "servo-*"):
+        for pattern in ("*.old-*", "qemu-*", "cli-*", "site-*", "pyserial-*", "servo-*", "attiny-*"):
             for leftover in RUNTIME.glob(pattern):
                 shutil.rmtree(leftover, ignore_errors=True)  # From a setup that was closed halfway.
         for number, (name, step) in enumerate(STEPS):

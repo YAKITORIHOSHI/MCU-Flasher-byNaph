@@ -201,6 +201,11 @@ def _board_symbol(board):
             rows[pad.pos.x() > board.width() / 2].append(((MCU, board_pin(uid, pad.terminal)), pad.label, ""))
         return _boxed_symbol(board.title, "board", *rows, 172)
 
+    if board.chip:
+        rows = [[((MCU, board_pin(uid, pad.terminal)), pad.label.split(" · ")[1], pad.label.split(" · ")[0])
+                 for pad in board.pads() if (pad.pos.y() > 30) == left] for left in (True, False)]
+        return _boxed_symbol(board.title, "board", *rows, 132)
+
     def header(pins):
         return [((MCU, board_pin(uid, pin)), _PIN_LABELS.get(pin, BOARD_PINS[pin].name if pin in BOARD_PINS else pin), "")
                 for pin in pins]
