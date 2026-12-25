@@ -39,6 +39,12 @@ If you replace a drawing, keep or redraw the sim-pins group, then run the guard 
 
 `gui/canvas_items.py::BoardItem.usb_enabled` is the person's choice and is saved. `gui/canvas_items.py::BoardItem.set_usb_connected` is what the plug does now. A click on the plug changes the person's choice, also while the simulation runs. There is no other switch for it. The plug goes in on Play and comes out on Stop. `gui/main_window.py::MainWindow._sync_board_power` joins the two. What the plug can deliver is in `simulator-electrical`.
 
+The board runs from a good supply on another pin also while USB is plugged in. See `simulator-electrical`.
+
+## Reset button
+
+`gui/canvas_items.py::RESET_BUTTONS` holds the body of the button named RESET, RST or EN, in the drawing's own units. `gui/circuit_canvas.py::CircuitScene.board_control_at` tells whether the pointer is on it or on the USB plug. An Uno is held by `sim/engine.py::SimulatorEngine.hold_reset_button`. An ESP32 board is in `sim/engine.py::SimulatorEngine.esp_held` while its button is down: it keeps its power, its emulator is stopped, and it boots again when the button comes up.
+
 ## How many
 
 `gui/circuit_canvas.py::MAX_BOARDS` limits the boards in one circuit, also of the same kind. Each Uno has an ATmega328P of its own in the engine. `gui/circuit_canvas.py::CircuitScene.can_add_board` is the only place that decides.
@@ -48,6 +54,7 @@ If you replace a drawing, keep or redraw the sim-pins group, then run the guard 
 - `selftest/test_wiring.py::check_board_artwork`: terminals on the holes, for every ESP32 board.
 - `selftest/test_uno_sketch.py::check_board_art` and `selftest/test_uno_sketch.py::check_board_library`: the Uno's drawing and the library cards.
 - `selftest/test_lamps.py`: every light sits on its drawn LED, in its colour, and follows power and serial data.
+- `selftest/test_wiring.py::check_board_controls`: the USB plug and the reset button of every board take a click.
 - `selftest/test_parts.py::test_board_power`: accepted voltages.
 - `selftest/test_esp32.py`: flash images, and the real emulator with `--qemu`.
 

@@ -72,6 +72,7 @@ class SimulatorEngine:
     def _empty_circuit(self) -> None:
         self._esp_cycles = 0
         self._esp_clocks = {}
+        self.esp_held = set()  # ESP32 boards whose reset button is down, so their emulator stands still
         self.hub = PinHub({})
         self.hub.live = self.live
         self.board_power = {}
@@ -167,11 +168,19 @@ class SimulatorEngine:
         self._wiring_dirty = True
         self.hub.configure_pins(modes, retained)
         self._esp_clocks = {uid: clock for uid, clock in self._esp_clocks.items() if uid in self.esp_boards}
+        self.esp_held &= self.esp_boards.keys()
 
     def set_usb_power(self, boards):
         boards = frozenset(boards)
         if boards != self._usb_boards:
+            unplugged = (self.board_keys.keys() if self._usb_boards is None else self._usb_boards) - boards
             self._usb_boards = boards
+            for uid in unplugged & self.board_keys.keys():
+                if self.powered(uid) and self.board_power[uid].source == "USB":
+                    # The capacitors on the 5 V pin still hold it, so a board with a supply behind them runs on.
+                    pin = board_pin(uid, UNO_VCC)
+                    self.hub.mcu_update(pin, mode="in", level=0, rail_voltage=None)
+                    self.hub.take_over(((MCU, pin), (MCU, board_pin(uid, UNO_GROUND))))
             self.refresh_power()
 
     def set_live(self, live):
@@ -914,7 +923,7 @@ class SimulatorEngine:
         self.post(apply)
 
     def hold_reset_button(self, down: bool, board_id=None) -> None:
-        """An Uno's RESET push button: the board stays in reset while it is held."""
+        """An Uno's RESET push button: the board stays in reset while it is held. The window holds an ESP32 board itself."""
         def apply():
             uno = self.unos.get(self.uno_id if board_id is None else board_id)
             if uno is not None:
@@ -1047,7 +1056,7 @@ class SimulatorEngine:
 
     def run_idle(self, seconds) -> None:
         """Keep the rest of the circuit moving while no board can run, such as after the Uno burns out."""
-        if any(self.powered(uid) for uid in self.esp_boards):
+        if any(self.powered(uid) for uid in self.esp_boards.keys() - self.esp_held):
             return  # its GPIO samples already advance the circuit
         previous = self.cpu_cycles()
         cycles = int(seconds * self.freq)

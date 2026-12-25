@@ -7,6 +7,7 @@ generator: the window goes on between two of its steps."""
 import inspect
 import re
 import time
+from fnmatch import fnmatchcase
 from itertools import groupby
 from pathlib import Path
 
@@ -34,6 +35,7 @@ from sim.parts.basic import BreadboardPart
 from sim.parts.integrated import SUPPLIES
 from sim.pinhub import JUNCTION, MCU, board_pin
 
+PRACTICE = Path(__file__).resolve().parents[1] / "assistant" / "skills" / "simulator-parts" / "SKILL.md"
 LONGEST = 100  # seconds one command may wait, less than the time limit of the assistants' own tools
 LIVE = {"pot": {"percent"}, "ldr": {"lux"}, "dht22": {"temperature", "humidity"}, "hcsr04": {"distance"}}
 
@@ -50,6 +52,13 @@ def _number(text, low, high, what="number"):
     if value is None or not low <= value <= high:
         raise Refused(f"{text} is not a {what} from {low:g} to {high:g}.")
     return value
+
+
+def _in_practice(kind) -> list[str]:
+    """What the assistants' skill about parts says of one kind: its entries start with the kinds they are about."""
+    text = re.sub(r"\n +", " ", PRACTICE.read_text(encoding="utf-8"))
+    return [f"in practice: {advice}".replace("{sim}", "sim") for kinds, advice in re.findall(r"^- ((?:`[^`]+`(?:, )?)+): (.+)$", text, re.M)
+            if any(fnmatchcase(kind, name) for name in re.findall(r"`([^`]+)`", kinds))]
 
 
 def _tail(text, lines=0, characters=6000):
@@ -91,6 +100,7 @@ def _place_text(item):
 class Commands:
     def __init__(self, window, folder: Path):
         self.window, self.folder = window, folder
+        self._told = set()  # the kinds whose practice the assistant has read
         self._cards = None  # Inspector cards that are only read, whichever page the person has open
 
     def run(self, words):
@@ -256,7 +266,8 @@ class Commands:
                       f"{prop.minimum if prop.minimum is not None else 'any'} to "
                       f"{prop.maximum if prop.maximum is not None else 'any'}")
             lines.append(f"property {name} ({prop.label}): {choice}, starts as {prop.default}")
-        return "\n".join(lines)
+        self._told.add(kind)
+        return "\n".join(lines + _in_practice(kind))
 
     def do_pins(self, item):
         """pins ID
@@ -346,7 +357,9 @@ class Commands:
         if values:
             self._set(uid, values)
         self._changed()
-        return self._where(uid)
+        advice = [] if kind in self._told else _in_practice(kind)
+        self._told.add(kind)
+        return "\n".join([self._where(uid), *advice])
 
     @staticmethod
     def _no_kind(kind):

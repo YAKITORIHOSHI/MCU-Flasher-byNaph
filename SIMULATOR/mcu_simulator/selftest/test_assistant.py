@@ -157,6 +157,10 @@ def check_session(app, folder) -> None:
         button = sim("add", "button", "900", "420").split()[0]
         lamp = sim("add", "led", "1200", "60", "color=green").split()[0]
         resistor, pull = (sim("add", "resistor", x, "420", "ohms=" + ohms).split()[0] for x, ohms in (("1000", "220"), ("1100", "10000")))
+        # The first button comes with what it needs in practice, and the second one without a repetition.
+        assert "in practice: always with a 10 kΩ resistor" in sim("parts", "button")
+        assert "in practice" in (spare := sim("add", "pot")) and "in practice" not in (second := sim("add", "pot"))
+        sim("delete", spare.split()[0], second.split()[0])
         assert "watts=4" in sim("set", pull, "watts=4") and "off limits" in sim("help")
         assert window.engine.part(lamp).props["color"] == "green"
         before = sim("circuit")
@@ -287,7 +291,7 @@ def check_session(app, folder) -> None:
 def check_instructions(folder) -> None:
     root = Path(folder) / "Lantern"
     skills = sorted(path.parent.name for path in (SOURCE / "skills").glob("*/SKILL.md"))
-    assert skills == ["mcu-simulator", "simulator-circuit", "simulator-schematic", "simulator-sketch"]
+    assert skills == ["mcu-simulator", "simulator-circuit", "simulator-parts", "simulator-schematic", "simulator-sketch"]
     for place in (".agents", ".claude"):
         for name in skills:
             text = (root / place / "skills" / name / "SKILL.md").read_text(encoding="utf-8")
@@ -310,6 +314,15 @@ def check_instructions(folder) -> None:
     for path in (SOURCE / "skills").glob("*/SKILL.md"):
         named |= set(re.findall(r"\{sim\} ([a-z]+)", path.read_text(encoding="utf-8")))
     assert named and all(hasattr(Commands, "do_" + name) for name in named), named
+    # Every kind of part and board has its practice, and no entry is about a kind that does not exist.
+    from fnmatch import fnmatch
+    from gui.assistant_commands import PRACTICE, _in_practice
+    from gui.component_library import CATEGORIES
+    kinds = [kind for group in CATEGORIES.values() for kind in group]
+    assert not [kind for kind in kinds if not _in_practice(kind)], "a part without a line in the skill simulator-parts"
+    entries = re.findall(r"^- ((?:`[^`]+`(?:, )?)+):", PRACTICE.read_text(encoding="utf-8"), re.M)
+    assert not [name for entry in entries for name in re.findall(r"`([^`]+)`", entry) if not any(fnmatch(kind, name) for kind in kinds)]
+    assert "10 kΩ" in _in_practice("button")[0] and "millis()" in _in_practice("button")[0] and len(_in_practice("ic-74hc595")) == 2
     # The person's own notes stay.
     from gui.assistant import prepare
     notes.unlink()  # hidden on Windows, where nothing can write over a hidden file

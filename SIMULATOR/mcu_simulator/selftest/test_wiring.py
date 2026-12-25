@@ -488,6 +488,164 @@ def check_connections(app) -> None:
         close_fixture(window)
 
 
+def check_joints(app) -> None:
+    """A double-click on a wire starts another one there, and a drag slides the joint along the wire that it is on."""
+    window = ghost_window()
+    scene, view = window.scene, window.view
+    nets = window.engine.hub.term_net
+
+    def at(point):
+        return view.mapFromScene(QPointF(*point))
+
+    def double_click(point):
+        for send in (QTest.mouseClick, QTest.mouseDClick):  # as a real one: press, release, double-click, release
+            send(view.viewport(), Qt.MouseButton.LeftButton, pos=at(point))
+        app.processEvents()
+
+    def drag(start, *places, drop=True):
+        QTest.mousePress(view.viewport(), Qt.MouseButton.LeftButton, pos=at(start))
+        for place in places:
+            QTest.mouseMove(view.viewport(), at(place), 10)
+        if drop:
+            QTest.mouseRelease(view.viewport(), Qt.MouseButton.LeftButton, pos=at(places[-1]))
+        app.processEvents()
+
+    def pin(part, name):
+        return scene._terminal_point((part, name))
+
+    def whole():
+        """Every wire ends where its joint and its pins are."""
+        for uid, ends in scene.wire_signatures.items():
+            route = scene._routes[uid]
+            assert (route[0], route[-1]) == tuple(map(scene._terminal_point, ends)), (uid, ends, route)
+
+    try:
+        first, second, third = (window._add_part("resistor", QPointF(*place)) for place in ((560, 100), (860, 100), (700, 260)))
+        line = scene.wire((first, "2"), (second, "1"))
+        (left, y), (right, _) = pin(first, "2"), pin(second, "1")
+        assert scene._routes[line] == [(left, y), (right, y)]
+        view.frame_board()
+        app.processEvents()
+        where, before = (left + 60, y), scene.engine_wires()
+
+        double_click(where)
+        assert scene._wire_start == TracePoint(line, where) and scene._temp_wire is not None and scene.engine_wires() == before
+        QTest.keyClick(view, Qt.Key.Key_Escape)
+        assert scene._wire_start is None and not scene._junctions and line in scene.wire_items, "Escape leaves a joint behind"
+        double_click(where)
+        QTest.mouseClick(view.viewport(), Qt.MouseButton.LeftButton, pos=at(pin(third, "1")))
+        app.processEvents()
+        (joint, point), = scene._junctions.items()
+        assert point == where and nets[first, "2"] == nets[second, "1"] == nets[third, "1"]
+        whole()
+
+        # The wire stays the line it was, however far off the pointer is, and the branch follows.
+        wired = scene.engine_wires()
+        drag(where, (left + 90, y - 30), (left + 121, y - 40))
+        assert scene._junctions[joint] == (left + 120, y), scene._junctions
+        ways = [scene._routes[uid] for uid, ends in scene.wire_signatures.items() if {*ends} & {(first, "2"), (second, "1")}]
+        assert sorted(point for way in ways for point in way) == [(left, y), (left + 120, y), (left + 120, y), (right, y)], ways
+        assert scene.engine_wires() == wired and nets[first, "2"] == nets[third, "1"]
+        whole()
+        for beyond, stop in (((left - 200, y), left), ((right + 300, y), right)):
+            drag(scene._junctions[joint], (left + 100, y), beyond)
+            assert 0 < abs(scene._junctions[joint][0] - stop) <= PITCH, "a joint stops before the pin"
+            whole()
+        drag(scene._junctions[joint], (left + 100, y), (left + 80, y))
+        QTest.qWait(300)
+        window._undo_edit()
+        assert window.scene._junctions[joint] != (left + 80, y), "undo takes a slide back"
+        window._redo_edit()
+        scene, view = window.scene, window.view
+        saved = window._circuit_snapshot()
+        kept = scene._junctions[joint]
+        drag(kept, (left + 100, y), (left + 140, y), drop=False)
+        assert scene._junctions[joint] != kept
+        QTest.keyClick(view, Qt.Key.Key_Escape)
+        QTest.mouseRelease(view.viewport(), Qt.MouseButton.LeftButton, pos=at((left + 140, y)))
+        assert window._circuit_snapshot() == saved, "Escape puts the joint back"
+
+        # A second branch from the same joint, by dragging away from a double-click.
+        fourth = window._add_part("resistor", QPointF(700, -60))
+        app.processEvents()
+        double_click(kept)
+        assert scene._wire_start == joint
+        QTest.mouseClick(view.viewport(), Qt.MouseButton.LeftButton, pos=at(pin(fourth, "1")))
+        app.processEvents()
+        assert len(scene._junctions) == 1 and nets[fourth, "1"] == nets[third, "1"]
+        drag(kept, (left + 100, y), (left + 130, y))
+        assert scene._junctions[joint] == (left + 130, y)
+        whole()
+
+        # Around a corner that somebody placed.
+        far = window._add_part("resistor", QPointF(860, 400))
+        bent = scene.wire((second, "2"), (far, "2"), waypoints=((1000, y), (1000, 410)))
+        route = scene._routes[bent]
+        view.frame_board()
+        app.processEvents()
+        double_click((1000, y + 60))
+        QTest.mouseClick(view.viewport(), Qt.MouseButton.LeftButton, pos=at(pin(third, "2")))
+        app.processEvents()
+        corner = next(end for end in scene._junctions if end != joint)
+        drag(scene._junctions[corner], (1000, y + 40), (960, y))
+        x, height = scene._junctions[corner]
+        assert height == y and x < 1000, scene._junctions
+        assert segment_at(route, (x, height)) is not None
+        whole()
+        scene.set_editable(False)
+        kept = dict(scene._junctions)
+        drag(kept[corner], (980, y), (970, y))
+        double_click((left + 20, y))
+        assert scene._junctions == kept and scene._wire_start is None
+    finally:
+        close_fixture(window)
+
+
+def check_board_controls(app) -> None:
+    """Every board's USB plug and reset button take a click, also a quick second one and also on a breadboard."""
+    window = ghost_window()
+    try:
+        for key in ("uno", *ESP_BOARDS):
+            project = new_project(board_key=key)
+            window._replace_project(project)
+            scene, view, board = window.scene, window.view, window.scene.board
+            scene.add_part(create_part("breadboard", "bench"), board.sceneBoundingRect().topLeft())
+            view.frame_board()
+            view.ensureVisible(board)
+            app.processEvents()
+            button = board.mapRectToScene(board.reset_button_rect())
+            assert not button.intersects(board.mapRectToScene(board._usb_socket)), key
+            assert all(not button.contains(board.mapToScene(pad.pos)) for pad in board.pads()), key
+            # It lies on the drawn button: light metal around a cap, which the board itself is not.
+            image = QImage((board.boundingRect().size() * 4).toSize(), QImage.Format.Format_RGB32)
+            image.fill(Qt.GlobalColor.white)
+            with QPainter(image) as painter:
+                painter.scale(4, 4)
+                painter.translate(-board.boundingRect().topLeft())
+                board.paint(painter, None)
+            shown, body = lambda x, y: image.pixelColor(((QPointF(x, y) - board.boundingRect().topLeft()) * 4).toPoint()), board.reset_button_rect()
+            corners = [shown(x, y) for x in (body.left() + 2.5, body.right() - 2.5) for y in (body.top() + 2.5, body.bottom() - 2.5)]
+            assert all(color.lightness() > 110 and color.hslSaturation() < 60 for color in corners), (key, [color.name() for color in corners])
+
+            spots = {name: view.mapFromScene(rect.center()) for name, rect in (
+                ("reset", button), ("usb", board.mapRectToScene(board._usb_socket)))}
+            seen = []
+            scene.board_reset.connect(lambda uid, down: seen.append((uid, down)))
+            QTest.mousePress(view.viewport(), Qt.MouseButton.LeftButton, pos=spots["reset"])
+            assert board.reset_pressed and seen == [(MCU, True)], (key, seen)
+            assert (MCU in window.engine.esp_held) == (key != "uno")
+            QTest.mouseRelease(view.viewport(), Qt.MouseButton.LeftButton, pos=spots["reset"])
+            assert not board.reset_pressed and seen == [(MCU, True), (MCU, False)] and not window.engine.esp_held
+            plugged = board.usb_enabled
+            QTest.mouseClick(view.viewport(), Qt.MouseButton.LeftButton, pos=spots["usb"])
+            assert board.usb_enabled != plugged, key
+            with patch.object(window, "_select_board") as opened:  # the second of two quick clicks arrives as a double-click
+                QTest.mouseDClick(view.viewport(), Qt.MouseButton.LeftButton, pos=spots["usb"])
+            assert board.usb_enabled == plugged and not opened.called, key
+    finally:
+        close_fixture(window)
+
+
 def check_rounded_junction(app) -> None:
     window = ghost_window()
     scene, view = window.scene, window.view
@@ -2860,6 +3018,8 @@ CHECKS = (
     check_rightward_wiring,
     check_rotated_led_wiring,
     check_connections,
+    check_joints,
+    check_board_controls,
     check_rounded_junction,
     check_rail_colors,
     check_manual_routing,

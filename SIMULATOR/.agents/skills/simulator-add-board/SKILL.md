@@ -22,7 +22,7 @@ Use the maker's pinout and datasheet, and keep the links for the README.
 1. **Data.** Add a row to `sim/esp32.py::ESP_BOARDS` with a new key. The key is permanent, because projects save it. List the header pins in their physical order, with None for a pin that cannot be wired. Add common other names to `sim/esp32.py::ESP_BOARD_ALIASES`.
 2. **Chip.** A new chip also needs its flash layout, checked by `sim/esp32.py::prepare_flash`, its serial pins in `sim/esp32.py::EspBoard.uart_pins`, and an emulator in `sim/esp32.py::qemu_executable`.
 3. **Power.** Add its typical current to `sim/power.py::BOARD_AMPS`, its USB limit to `sim/power.py::usb_amps` if it is not an ESP32 board, and its restart voltage to `sim/usb_rail.py` if it differs from the other ESP32 boards. Check `sim/power.py::input_limits`, `sim/power.py::input_label` and the damage levels in `sim/stress.py::stress_readings` against the datasheet.
-4. **Drawing.** Put the SVG in a folder of its own under `../src/assets/simulator_models/BOARDS`. Add the sim-pins group with one marker on every hole. Add the socket to `gui/canvas_items.py::BoardItem.ESP_USB_SOCKETS` and its lights, drawn unlit, to `gui/canvas_items.py::BOARD_LAMPS`. That folder is outside SIMULATOR, so tell the owner that it changes.
+4. **Drawing.** Put the SVG in a folder of its own under `../src/assets/simulator_models/BOARDS`. Add the sim-pins group with one marker on every hole. Add the socket to `gui/canvas_items.py::BoardItem.ESP_USB_SOCKETS`, its lights, drawn unlit, to `gui/canvas_items.py::BOARD_LAMPS`, and its reset button to `gui/canvas_items.py::RESET_BUTTONS`. That folder is outside SIMULATOR, so tell the owner that it changes.
 5. **Compiler.** `gui/uno_sketch.py::ArduinoSketchPanel.compile_sketch` builds the target name from the emulator machine. Change that if the board needs another target or other options.
 6. **Library, canvas and command line.** These read the table, so there is nothing to add. Check that the card, the placed board and `--board` all show it.
 
@@ -36,4 +36,4 @@ Use the maker's pinout and datasheet, and keep the links for the README.
 
 ## Finish
 
-Update the tables in `README.md`, `simulator-boards` for anything new about this kind of board, and run `selftest/test_skills.py`.
+Name the pins to avoid in `mcu_simulator/assistant/skills/simulator-parts/SKILL.md`, or `selftest/test_assistant.py` fails. Update the tables in `README.md`, `simulator-boards` for anything new about this kind of board, and run `selftest/test_skills.py`.

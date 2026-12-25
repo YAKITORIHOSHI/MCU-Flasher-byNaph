@@ -196,6 +196,18 @@ def check_qemu() -> None:
                 schematic.save(project, original)
                 reopened, saved = schematic.load(project)
                 assert reopened.board.esp == board and schematic.snapshot(reopened, saved) == original
+            # Its reset button holds the board while it is down. The rest of the circuit goes on, and then the sketch starts anew.
+            board_item = window.scene.board
+            target = window.view.mapFromScene(board_item.mapToScene(board_item.reset_button_rect().center()))
+            starts = serial.view.toPlainText().count("UART0 ready")
+            QTest.mousePress(window.view.viewport(), Qt.MouseButton.LeftButton, pos=target)
+            until(lambda: session.state == "stopped")
+            before, wait = window.engine.cpu_cycles(), time.monotonic() + .3
+            until(lambda: time.monotonic() > wait)
+            assert session.state == "stopped" and window.engine.powered(MCU) and window._status_text == "running"
+            assert window.engine.cpu_cycles() > before and window.engine.hub.mcu["3V3"]["mode"] == "out"
+            QTest.mouseRelease(window.view.viewport(), Qt.MouseButton.LeftButton, pos=target)
+            until(lambda: serial.view.toPlainText().count("UART0 ready") > starts and session.can_send)
             serial.eol.setCurrentIndex(serial.eol.findData("\n"))
             serial.input.setText("Built-in example")
             lamps = window.scene.board.lamps

@@ -79,6 +79,7 @@ This is a part of `simulator-user-rules`. The map, the boards on it and the sche
 - **Where:** `sim/pinhub.py::PinHub.loose_volts`. The Pins page shows only the value the pin reads.
 - **Guard:** `selftest/test_components.py::test_inputs`.
 - **Ours:** how fast the reading wanders.
+- **Also:** 2026-12-25, about two buttons on an ESP32-S3 without resistors: "The line should be floating when pull resistor were not present and not a stable '+' charge or even '-'." With `INPUT` it floats and shows no charge. That sketch used `INPUT_PULLUP`, which turns on a real resistor inside the chip, so the line is held and shows +. The same test has both.
 
 ### 5 V wired to ground takes the board down
 
@@ -186,6 +187,13 @@ This is a part of `simulator-user-rules`. The map, the boards on it and the sche
 - **Guard:** `selftest/test_components.py::test_supply_behind_parts` and `selftest/test_wiring.py::check_alternating_charges`.
 - **Ours:** the board loads the supply, so a resistor that is too large leaves it off, and the board says which voltage it gets.
 - **Also:** 2026-12-25, "Everytime I interact on other components such as Push Button or even Multimeter, the TFT blinks or throttle." The board behind the rectifier restarted at each click. The same test turns a meter and checks that it runs on.
+
+### A board goes on when USB comes and goes beside another supply
+
+- **Asked:** 2026-12-25, about an ESP32-S3 with a bench supply: "I was trying to have the ESP32-S3 power on and yet it was waiting for some reason? the power was already flowing as you can see, all I did was remove and insert then remove again the USB power."
+- **Where:** `sim/power.py::resolve_power`, `sim/engine.py::SimulatorEngine.set_usb_power` and `sim/pinhub.py::PinHub.take_over`.
+- **Guard:** `selftest/test_components.py::test_supply_behind_parts`, `selftest/test_parts.py::test_board_power` and `selftest/test_parts.py::test_board_load_meter`.
+- **Ours:** a supply that is good enough carries the board also while USB is plugged in, as the diode or switch on a real board lets it. A supply that is too weak leaves the board to USB. Two supplies on two pins are still a conflict. Hovering "waiting for power" in the toolbar says what is missing.
 
 ### Resistors have a power rating
 

@@ -28,6 +28,7 @@ What a person can count on:
 
 - A wire stays attached when its part moves, turns or is mirrored.
 - Bends placed by hand stay, also those of `gui/circuit_canvas.py::CircuitScene.lead_wire`. Automatic wires find a new way around parts after a drop.
+- A double-click on a wire leads another one away from there, and a joint can be dragged along its wire. `gui/circuit_canvas.py::CircuitScene._line_through` picks the two wires that are one line, `gui/wire_routes.py::slide_along` keeps the joint on it, and `gui/wire_routes.py::follow_joint` takes the branch along.
 - A crossing is not a connection. It is drawn as a bridge, also between two wires of one net. A junction is a connection and has a dot.
 - Supply nets are red and ground nets are black unless the person picks a color. Signals and buttons never change a wire's color. Only the charge markers show what flows.
 - Charge markers follow the wire and show the PWM value. The person can hide them.

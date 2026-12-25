@@ -151,6 +151,8 @@ def main() -> int:
     check("clicking the USB plug powers down just the board", not board.usb_connected
           and not board.usb_enabled and not window.engine.running
           and window._status_text == "waiting for power" and not window.scene.editable)
+    check("hovering the status says what the board is missing", "Use USB" in window._status_chip.toolTip(),
+          window._status_chip.toolTip())
     QTest.mouseClick(vp, Qt.MouseButton.LeftButton, pos=socket)
     check("clicking it again reconnects and restarts the board", board.usb_connected
           and window.engine.running and window._status_text == "running")

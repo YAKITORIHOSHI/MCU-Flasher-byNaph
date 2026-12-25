@@ -55,4 +55,4 @@ Then try it with a real sketch and the usual Arduino library for that part.
 
 ## Finish
 
-Add it to the component table in `README.md`, and to `simulator-components` if it brings something new. Run `selftest/test_skills.py`.
+Say in `mcu_simulator/assistant/skills/simulator-parts/SKILL.md` how it is wired in practice, or `selftest/test_assistant.py` fails. Add it to the component table in `README.md`, and to `simulator-components` if it brings something new. Run `selftest/test_skills.py`.

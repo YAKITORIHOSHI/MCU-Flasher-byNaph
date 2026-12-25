@@ -66,7 +66,15 @@ This is a part of `simulator-user-rules`. The same goes here: only the owner can
 
 - **Asked:** 2026-12-23, "Remove the 'USB Power' on sketch and just make the USB on each MCU interactable."
 - **Where:** `gui/canvas_items.py::BoardItem.usb_hit_rect` and `gui/main_window.py::MainWindow._toggle_usb`.
-- **Guard:** `selftest/test_wiring.py::check_power_and_pins`.
+- **Guard:** `selftest/test_wiring.py::check_power_and_pins` and `selftest/test_wiring.py::check_board_controls`.
+- **Ours:** two quick clicks are two clicks, and it also works on a board that stands on a breadboard.
+
+### The reset button of every board can be pressed
+
+- **Asked:** 2026-12-25, "ESP32 MCU's rst buttons shoult and must be interactable."
+- **Where:** `gui/canvas_items.py::RESET_BUTTONS`, `gui/circuit_canvas.py::CircuitScene.board_control_at` and `gui/main_window.py::MainWindow._hold_board_reset`.
+- **Guard:** `selftest/test_wiring.py::check_board_controls`, and `selftest/test_esp32.py::check_qemu` with the real emulator.
+- **Ours:** the board stands still while the button is down and starts its sketch when it comes up. It repairs nothing, and the other boards and the circuit go on. BOOT has no function.
 
 ### The box around a pin always shows
 
@@ -92,6 +100,20 @@ This is a part of `simulator-user-rules`. The same goes here: only the owner can
 - **Where:** `gui/wire_routes.py::route_wire` finds a way beside other wires, and `gui/wire_routes.py::_crossing_jumps` draws the hop where two wires cross without a connection, also when both belong to one net. `gui/circuit_canvas.py::CircuitScene._lay_wires` tells it which wires share a pin.
 - **Guard:** `selftest/test_wiring.py::check_no_wire_on_another` and `selftest/test_wiring.py::check_flat_crossings`.
 - **Ours:** wires that start at the same pin may share its way out. The search has a limit, so on a very crowded map some wires can still share a piece.
+
+### A double-click on a wire starts another wire there
+
+- **Asked:** 2026-12-25, "When user double click on a certain point a wire create a joint connection and let them connect the other end where they want it."
+- **Where:** `gui/circuit_canvas.py::CircuitScene.mouseDoubleClickEvent` and `gui/circuit_canvas.py::CircuitScene._begin_wire`.
+- **Guard:** `selftest/test_wiring.py::check_joints`.
+- **Ours:** the joint is made together with the new wire, so Escape leaves nothing behind. A double-click on a joint starts one more wire from it.
+
+### A joint slides along its wire
+
+- **Asked:** 2026-12-25, with a picture of a joint on a wire, "let the user move this joint connection across the line of the wire."
+- **Where:** `gui/circuit_canvas.py::CircuitScene._slide_joint`, with `gui/wire_routes.py::slide_along` and `gui/wire_routes.py::follow_joint`.
+- **Guard:** `selftest/test_wiring.py::check_joints`.
+- **Ours:** the wire keeps its line, the branch follows, and the joint stops before the next pin or joint. A ring under the pointer shows that it can be taken.
 
 ### The schematic can be rearranged and rewired, and nothing in it can be deleted
 

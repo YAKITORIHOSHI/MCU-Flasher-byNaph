@@ -1382,6 +1382,9 @@ BOARD_LAMPS = {
                 "rx": (251, 473.2, 10.8, 19.7, BLUE), "rgb": (92.3, 500, 16, 16, None)},
     "esp32c3": {"on": (190, 290, 9, 8, RED), "rgb": (189.5, 207.5, 20, 20, None)},
 }
+# Each board's reset button, named RESET, RST or EN on it: its body in the drawing's own units.
+RESET_BUTTONS = {"uno": (96, 78, 238, 190), "esp32": (90, 782, 48, 64), "esp32-devkit-v4": (49.1, 537.4, 28.9, 52),
+                 "esp32s3": (191.8, 325.3, 48.4, 31.4), "esp32c3": (178, 380, 32, 50)}
 
 
 class BoardItem(StressMarks, QGraphicsObject):
@@ -1398,7 +1401,6 @@ class BoardItem(StressMarks, QGraphicsObject):
                  ("SCK", SPI_PINS["SCK"]), ("MOSI", SPI_PINS["MOSI"]),
                  ("RESET", UNO_RESET), ("GND", UNO_GROUND))
     CHIP = (1130, 1264, 1440, 380)  # the ATmega328P package in the SVG
-    RESET_BUTTON = (96, 78, 238, 190)  # the push button's body in the SVG
     # Left, top, width and height of the USB socket in pin pitches from the first pin of the left header.
     ESP_USB_SOCKETS = {"esp32": (3.536, 16.088, 2.919, 2.444), "esp32-devkit-v4": (3.432, 16.795, 3.118, 2.672),
                        "esp32s3": (5.36, 19.06, 2.87, 3.06), "esp32c3": (3.158, 12.984, 2.684, 2.249)}
@@ -1426,7 +1428,7 @@ class BoardItem(StressMarks, QGraphicsObject):
             return
         self._art = self._load_art()
         scale = self.ART_SCALE
-        self._place_lamps(QTransform.fromScale(scale, scale) if self._art else None)
+        self._place_parts(QTransform.fromScale(scale, scale) if self._art else None)
         if self._art:
             view = self._art.viewBoxF()
             self._art_rect = QRectF(view.x() * scale, view.y() * scale,
@@ -1483,7 +1485,7 @@ class BoardItem(StressMarks, QGraphicsObject):
         run = (end - start) / (right - left)
         across = QTransform(run, 0, 0, rise, start - left * run, snap((first - view.y()) * rise) - first * rise)
         self._art_rect = across.mapRect(view)
-        self._place_lamps(across)
+        self._place_parts(across)
         self._board_bounds = self._art_rect.adjusted(-6, -6, 6, 6)
         # The socket is measured from the first pin in pin pitches, so it follows the drawing at any scale.
         x, y, w, h = (PITCH * value for value in self.ESP_USB_SOCKETS[self.board_key])
@@ -1656,12 +1658,7 @@ class BoardItem(StressMarks, QGraphicsObject):
         _terminal_focus(painter, pad.pos)
 
     def reset_button_rect(self) -> QRectF:
-        if self.esp:
-            return QRectF()
-        if self._art:
-            x, y, w, h = (value * self.ART_SCALE for value in self.RESET_BUTTON)
-            return QRectF(x, y, w, h)
-        return QRectF(self.width() - 40, 10, 26, 22)
+        return self._reset_rect
 
     def set_reset_pressed(self, pressed: bool) -> None:
         if pressed != self.reset_pressed:
@@ -1690,10 +1687,13 @@ class BoardItem(StressMarks, QGraphicsObject):
         plug = self._usb_rect.translated(self._usb_shift) if self.usb_connected else self._usb_rect
         return self._usb_socket.united(plug)
 
-    def _place_lamps(self, across: QTransform | None) -> None:
+    def _place_parts(self, across: QTransform | None) -> None:
+        """Put the lights and the reset button where the drawing has them."""
         lenses = BOARD_LAMPS[self.board_key].items()
         self._lenses = ({name: across.mapRect(QRectF(*lens)) for name, (*lens, _) in lenses} if across else
                         {"l": QRectF(23, 89.5, 10, 5)})
+        self._reset_rect = (across.mapRect(QRectF(*RESET_BUTTONS[self.board_key])) if across else
+                            QRectF(self.width() - 40, 10, 26, 22))
 
     def set_lamps(self, **levels: float) -> None:
         """Light this board's lamps. A name the board has no lamp for is left out."""
@@ -1725,8 +1725,7 @@ class BoardItem(StressMarks, QGraphicsObject):
         _outline_chosen(self, painter, self.body()[1])
         self.paint_stress(painter, self.stress_area())
         self._paint_lamps(painter)
-        if self.esp is None:
-            self._paint_reset_button(painter)
+        self._paint_reset_button(painter)
         f = QFont()
         f.setPixelSize(6 if self._art else 8)
         painter.setFont(f)
@@ -1786,7 +1785,8 @@ class BoardItem(StressMarks, QGraphicsObject):
 
     def _paint_reset_button(self, painter: QPainter) -> None:
         rect = self.reset_button_rect()
-        cap = QRectF(0, 0, rect.height() * 0.66, rect.height() * 0.66)
+        side = min(rect.width(), rect.height()) * 0.66
+        cap = QRectF(0, 0, side, side)
         cap.moveCenter(rect.center())
         if not self._art:
             painter.setPen(QPen(QColor("#3d4147"), 1))
@@ -1797,7 +1797,8 @@ class BoardItem(StressMarks, QGraphicsObject):
         if self.reset_pressed:
             painter.setPen(QPen(QColor(theme.accent()), 1.4))
             painter.setBrush(QColor(0, 0, 0, 90))
-            painter.drawEllipse(cap.adjusted(1, 1, -1, -1))
+            inset = 0 if self.esp else 1  # the buttons of an ESP32 board are small
+            painter.drawEllipse(cap.adjusted(inset, inset, -inset, -inset))
 
     def _paint_board(self, painter, w, h):
         grad = QLinearGradient(0, 0, 0, h)
