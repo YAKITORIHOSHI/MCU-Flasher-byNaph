@@ -17,13 +17,13 @@ receipt and package contract.
 format or commit it. The app neither ships nor depends on it: Wi-Fi (OTA) boards are found
 by `main/core/ota_network.py` over mDNS on every OS.
 
-**CI.** `.github/workflows/verifiers.yml` runs `direct/run_verifiers.py --baseline` on
-Ubuntu and Windows for every push to main and every pull request; only a failure that
-the previous revision does not have turns it red. The owner asked for CI again after
-removing the older workflows; mentions of those runs or `.yml` files below are history.
-Still verify locally before pushing. Hardware, a GUI first launch under Xvfb, ARM64
-hosts and the `--native` modes stay unverified until tried on a real machine; `--native`
-still refuses to run outside an isolated Actions runner.
+**No CI.** The owner removed the GitHub Actions workflows for good on 2026-11-27, and on
+2026-12-25 one that had come back: nothing runs on push or pull request, so verify locally,
+one verifier at a time, and never add a workflow back. Mentions of CI runs, runners or
+`.yml` files below are history. What only those runners did stays unverified until tried on
+a real machine: a GUI first launch under Xvfb, native Windows and ARM64 hosts, and the
+`--native` modes, which still refuse to run outside an isolated Actions runner so that they
+never open windows on a desktop.
 
 Ghost Sketch publication handles SMB/GVfs refusing rename over an existing empty
 folder: only EEXIST/ENOTEMPTY permits the POSIX fallback, after rechecking the
