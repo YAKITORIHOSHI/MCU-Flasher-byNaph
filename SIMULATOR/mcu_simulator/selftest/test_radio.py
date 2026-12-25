@@ -330,9 +330,23 @@ def test_bluetooth(air):
     part = create_part("ble-phone", "phone")
     part.on_attached(type("Engine", (), {"air": air}))
     air.sync([part], {"server": "ESP32-S3", "client": "ESP32-C3", "unused": "ESP32"})
-    assert [device[1:] for device in part.nearby()] == [("On, but not advertising", "")] * 2 + [("Bluetooth is off", "")]
+    around = lambda: [detail for _, detail, address in part.nearby() if not address]
+    assert around() == ["On, not connected", "Searching for a device", "Bluetooth is off"], around()
     server.command(0x200A, b"\1")
     wait(lambda: part.view.found)
+    # The two boards connect, and the phone names both ends of it.
+    client.command(0x200C, b"\0\0")
+    client.command(0x200D, struct.pack("<HHBB", 96, 48, 0, 0) + server.radio.bluetooth_mac[::-1] + b"\0"
+                   + struct.pack("<HHHHHH", 24, 40, 0, 400, 0, 0), answers=False)
+    here = int.from_bytes(client.event(0x3E, 1)[2:4], "little")
+    server.event(0x3E, 1)
+    wait(lambda: around() == ["Connected to ESP32-C3", "Connected to ESP32-S3", "Bluetooth is off"])
+    server.command(0x200A, b"\1")  # it takes another connection, and says so beside the one that it has
+    wait(lambda: part.view.found)
+    assert part.nearby()[0][:2] == ("Kitchen", "ESP32-S3 · Connected to ESP32-C3")
+    client.command(0x0406, struct.pack("<HB", here, 0x13), answers=False)
+    server.event(5)
+    wait(lambda: around() == ["On, not connected", "Bluetooth is off"])
     (name, detail, address), *silent = part.nearby()
     assert (name, len(address)) == ("Kitchen", 17) and detail.startswith("ESP32-S3 · ") and part.view.state == "scanning", detail
     assert [device[0] for device in silent] == ["ESP32-C3", "ESP32"]

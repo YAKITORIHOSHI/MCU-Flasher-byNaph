@@ -3219,6 +3219,39 @@ def check_printed_parts() -> None:
     print("Resistors, diodes and capacitors show their own value and size")
 
 
+def check_phone_screen() -> None:
+    """The phone's screen has room for the name of each board that another one is connected to, and counts what is left over."""
+    from types import SimpleNamespace
+
+    from gui import canvas_items
+    from sim.esp_link import Status
+    drawn = []
+
+    class Metrics(canvas_items.QFontMetricsF):
+        def elidedText(self, text, *rest):
+            drawn.append((text, super().elidedText(text, *rest)))
+            return drawn[-1][1]
+
+    def screen(names, status) -> list:
+        item = canvas_items.make_part_item(create_part("ble-phone", "p"))
+        item.part.on_attached(SimpleNamespace(air=SimpleNamespace(boards=names, status=status, phones={})))
+        image = QImage(180, 340, QImage.Format.Format_RGB32)
+        drawn.clear()
+        with QPainter(image) as painter, patch.object(canvas_items, "QFontMetricsF", Metrics):
+            item.draw_body(painter, QRectF(0, 0, 180, 340))
+        assert all(text == shown for text, shown in drawn), drawn
+        return [text for text, _ in drawn[2:]]
+    pair = {"a": "ESP32-S3", "b": "ESP32-DevKitC V4"}
+    linked = {"a": Status(bluetooth=True, peers=("b",)), "b": Status(bluetooth=True, peers=("a",))}
+    said = screen(pair, linked)
+    assert " ".join(said) == "ESP32-S3 Connected to ESP32-DevKitC V4 ESP32-DevKitC V4 Connected to ESP32-S3", said
+    assert screen(pair, {"a": Status(bluetooth=True, searching=True)}) == ["ESP32-S3", "Searching for a device", "ESP32-DevKitC V4", "Bluetooth is off"]
+    many = {str(at): f"U{at} · ESP32-DevKitC V4" for at in range(1, 9)}
+    said = screen(many, {uid: Status(bluetooth=True, peers=(str(9 - int(uid)),)) for uid in many})
+    assert said[-1] == "and 5 more in Inspector" and said[:3] == ["U1 · ESP32-DevKitC V4", "Connected to", "U8 · ESP32-DevKitC V4"], said
+    assert len(screen(many, {})) == 11 and drawn[-1][0] == "and 3 more in Inspector"
+
+
 def check_multimeter(app) -> None:
     """A click or the wheel turns the meter's switch, also while the circuit runs, and it shows the reading."""
     window = ghost_window()
@@ -3497,6 +3530,7 @@ def check_older_sizes() -> None:
 
 
 CHECKS = (
+    check_phone_screen,
     check_crossing,
     check_flat_crossings,
     check_no_wire_on_another,

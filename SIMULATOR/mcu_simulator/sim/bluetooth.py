@@ -35,8 +35,9 @@ class Link:
 class Ether:
     """All devices of one circuit."""
 
-    def __init__(self, loop):
+    def __init__(self, loop, changed=lambda: None):
         self.loop, self.devices = loop, []
+        self.changed = changed  # called when a device connected, disconnected or looks for something else
         self._ticking = False
 
     def controller(self, mac: bytes, send, uid: str) -> "Controller":
@@ -66,6 +67,7 @@ class Ether:
         peripheral.links[link.handle(peripheral)] = central.links[link.handle(central)] = link
         for device, role in ((peripheral, 1), (central, 0)):
             device.connected(link, role, link.other(device)[0])
+        self.changed()
         return link
 
     def disconnect(self, link, device, reason=ENDED) -> None:
@@ -73,6 +75,7 @@ class Ether:
         for end, handle in link.ends:
             if end.links.pop(handle, None):
                 end.disconnected(handle, ENDED_HERE if end is device else reason)
+        self.changed()
 
 
 class Device:
@@ -170,6 +173,7 @@ class Controller(Device):
                 self._begin(code, data) if answer == 0 else None
             else:
                 self.event(COMPLETE, struct.pack("<BH", 5, code) + answer)
+            self.ether.changed()
 
     def _carry(self, head, length, payload) -> None:
         handle = head & 0xFFF

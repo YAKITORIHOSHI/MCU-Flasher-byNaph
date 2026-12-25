@@ -44,10 +44,10 @@ This is a part of `simulator-user-rules`. The same goes here: only the owner can
 
 ### The Bluetooth phone is large and lists every Bluetooth device
 
-- **Asked:** 2026-12-25, "What does the BLUETOOTH PHONE does? Can you just make it display every bluetooth available on the screen? For example ESP32-S3 has a BLE therefore BLUETOOTH PHONE will list down it." And: "Resize the phone much larger."
-- **Where:** `sim/bluetooth.py::Phone`, `gui/canvas_items.py::PhoneItem` and `gui/wireless.py::PhoneCard`.
-- **Guard:** `selftest/test_radio.py::main` and `selftest/test_assistant.py::check_session`.
-- **Ours:** it searches all the time while the circuit runs and lists each device by name and signal, on its screen and on its card. A tap connects, to read, write and listen to the values, as a scanner app does.
+- **Asked:** 2026-12-25, "What does the BLUETOOTH PHONE does? Can you just make it display every bluetooth available on the screen? For example ESP32-S3 has a BLE therefore BLUETOOTH PHONE will list down it." And: "Resize the phone much larger." On 2026-12-26, with a picture of two boards that said On, but not advertising: "the phone detects the BLE was On on MCUs, instead of displaying not advertising can you just make it connected to another mcu and display where it is and such."
+- **Where:** `sim/bluetooth.py::Phone`, `sim/parts/wireless.py::BlePhonePart.nearby`, `gui/canvas_items.py::PhoneItem` and `gui/wireless.py::PhoneCard`.
+- **Guard:** `selftest/test_radio.py::main`, `selftest/test_wiring.py::check_phone_screen` and `selftest/test_assistant.py::check_session`.
+- **Ours:** it searches all the time while the circuit runs and lists each device by name and signal, on its screen and on its card. A tap connects, to read, write and listen to the values, as a scanner app does. A board that is connected names the other one. Otherwise it says that it searches, or that it is on and not connected. Only the sketches connect two boards.
 
 ### The router's page button is there only when there is a page
 
