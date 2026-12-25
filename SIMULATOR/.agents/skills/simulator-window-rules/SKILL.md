@@ -76,6 +76,13 @@ This is a part of `simulator-user-rules`. The same goes here: only the owner can
 - **Guard:** `selftest/test_assistant.py::check_instructions`.
 - **Ours:** this is a rule that assistants read, and not a lock, because an assistant may run any command on the computer. An assistant that meets something the app cannot do says so and names what works.
 
+### Assistants wire parts the way a real bench needs it
+
+- **Asked:** 2026-12-25, "Add skills for AI when it comes in using components, AI decides to put Push Button without a pull-up/pull-down resistor and that is impractical procedure - not just that and on some other things too."
+- **Where:** `assistant/skills/simulator-parts/SKILL.md`, and `gui/assistant_commands.py::_in_practice`, which repeats its lines in the answers of `sim parts KIND` and of the first `sim add KIND`.
+- **Guard:** `selftest/test_assistant.py::check_instructions`, which wants an entry for every part and board, and `selftest/test_assistant.py::check_session`.
+- **Ours:** a button gets a real 10 kΩ resistor, and `INPUT_PULLUP` alone only when the person asks for it. What the Simulator does not need but a real circuit does, the assistant adds or names.
+
 ### The AI tab works on a Ghost Sketch
 
 - **Asked:** 2026-12-25, "Users should be able to use the AI TAB even if they are working on an ghost sketch."

@@ -7,8 +7,8 @@ from collections import Counter, defaultdict, deque
 from contextlib import nullcontext
 from dataclasses import dataclass
 from heapq import heappop, heappush
-from itertools import chain, count
-from math import ceil, floor
+from itertools import chain, combinations, count
+from math import ceil, floor, hypot
 
 from PySide6.QtCore import QEvent, QPoint, QPointF, QRectF, Qt, QTimer, Signal
 from PySide6.QtGui import QBrush, QColor, QContextMenuEvent, QCursor, QFont, QPainter, QPainterPath, QPen, QPixmap, QTransform
@@ -19,8 +19,9 @@ from gui import theme, wire_colors
 from gui.canvas_items import (BreadboardItem, BoardItem, DCSupplyItem, LedItem, MultimeterItem, OledItem, PartItem,
                               ResistorItem, RgbLedItem, ServoItem, TftItem, WireItem, make_part_item)
 from gui.canvas_items import PWM_HOLD_SECONDS, painter_scale, pwm_label
-from gui.wire_routes import (GRID as WIRE_GRID, SEARCH_STEPS, join_routes, move_segment, route_through, route_via,
-                             route_wire, segment_at, snap, snap_along, split_route, wire_paths)
+from gui.wire_routes import (GRID as WIRE_GRID, SEARCH_STEPS, follow_joint, join_routes, move_segment, project_on_segment,
+                             route_through, route_via, route_wire, segment_at, slide_along, snap, snap_along, split_route,
+                             wire_paths)
 from main.qt.icons import ActionButton
 from sim.avr.machine import UNO_3V3, UNO_GROUND, UNO_VCC, UNO_VIN
 from sim.esp32 import ESP_BOARDS
@@ -53,6 +54,16 @@ class TraceGesture:
     index: int
     bend: bool = False
     dragging: bool = False
+
+
+@dataclass
+class JointGesture:
+    """A joint that a person slides along the wire it is on."""
+    joint: tuple
+    screen_pos: QPoint
+    point: tuple  # where it was
+    routes: dict  # every wire as it was
+    line: tuple | None = None  # the two wires that it lies between, and the way through both
 
 
 @dataclass
@@ -164,10 +175,12 @@ class CircuitScene(QGraphicsScene):
         self._wire_guides = (None, None)
         self._draft_pad = None
         self._trace_gesture = None
+        self._joint_gesture = None
         self._temp_wire: QGraphicsPathItem | None = None
         self._cursor_pos = QPointF()
         self._pressed_button: str | None = None
         self._hover_pin = None  # (part or board, pad) with the box around it
+        self._hover_joint = None  # the joint under the pointer, which a drag slides along its wire
         self._supply_drag = None
         self._meter_turn = 0.0  # how far the wheel has turned a multimeter's switch since it last moved
         self._wire_counter = 0
@@ -871,6 +884,10 @@ class CircuitScene(QGraphicsScene):
         if self._hover_pin is not None:
             item, pad = self._hover_pin
             self._paint_on(painter, item, item.paint_pin_focus, pad)
+        if (point := self._junctions.get(self._hover_joint)) is not None:
+            painter.setPen(QPen(QColor(theme.accent()), 1.6))
+            painter.setBrush(Qt.BrushStyle.NoBrush)
+            painter.drawEllipse(QPointF(*point), 6.5, 6.5)
         painter.restore()
 
     @staticmethod
@@ -1081,17 +1098,34 @@ class CircuitScene(QGraphicsScene):
         return item, pad
 
     def show_pin(self, scene_pos: QPointF | None) -> None:
-        """Move the box to the pin under the pointer, or take it away."""
-        hit = None
+        """Move the box to the pin under the pointer, or take it away. A joint gets a ring."""
+        hit = joint = None
         if scene_pos is not None and self._placement is None:
             item, pad = self.pin_at(scene_pos)
             hit = (item, pad) if pad is not None else None
-        if hit != self._hover_pin:
-            self._hover_pin = hit
+            if hit is None and self.editable and not self._blocks_wire(self.item_at_part(scene_pos), scene_pos):
+                joint = self.joint_at(scene_pos)
+        if (hit, joint) != (self._hover_pin, self._hover_joint):
+            self._hover_pin, self._hover_joint = hit, joint
             self.update()
+
+    def joint_at(self, scene_pos: QPointF):
+        return next((joint for joint, point in self._junctions.items()
+                     if (scene_pos - QPointF(*point)).manhattanLength() <= 7), None)
 
     def item_at_part(self, scene_pos: QPointF):
         return next((item for item in self.items(scene_pos) if isinstance(item, PartItem)), None)
+
+    def board_control_at(self, scene_pos: QPointF):
+        """The board whose USB plug or reset button is under a point, and which of the two. A board can stand on a breadboard."""
+        board = next((item for item in self.items(scene_pos) if isinstance(item, (PartItem, BoardItem))), None)
+        if self._wire_start is None and isinstance(board, BoardItem):
+            local = board.mapFromScene(scene_pos)
+            if board.reset_button_rect().contains(local):
+                return board, "reset"
+            if board.usb_hit_rect().contains(local):
+                return board, "usb"
+        return None, None
 
     def _blocks_wire(self, item, scene_pos):
         return (item is not None and not isinstance(item, BreadboardItem)
@@ -1127,9 +1161,8 @@ class CircuitScene(QGraphicsScene):
         part = self.item_at_part(scene_pos)
         if self._blocks_wire(part, scene_pos):
             return None
-        for endpoint, point in self._junctions.items():
-            if (scene_pos - QPointF(*point)).manhattanLength() <= 7:
-                return endpoint
+        if (joint := self.joint_at(scene_pos)) is not None:
+            return joint
         trace = self._trace_at(scene_pos)
         return self._snap_trace(trace) if trace is not None and snap_trace else trace
 
@@ -1158,18 +1191,14 @@ class CircuitScene(QGraphicsScene):
                 event.accept()
                 return
             part_item = self.item_at_part(scene_pos)
-            if self._wire_start is None and part_item is None:
-                board = next((board for board in self.boards.values()
-                              if board.usb_hit_rect().contains(board.mapFromScene(scene_pos))), None)
-                if board is not None:
-                    self.board_usb_toggled.emit(board.uid)
-                    event.accept()
-                    return
-            reset = next((board for board in self.boards.values()
-                          if board.reset_button_rect().contains(board.mapFromScene(scene_pos))), None)
-            if self._wire_start is None and part_item is None and reset is not None:
-                reset.set_reset_pressed(True)
-                self.board_reset.emit(reset.uid, True)
+            board, control = self.board_control_at(scene_pos)
+            if control == "usb":
+                self.board_usb_toggled.emit(board.uid)
+                event.accept()
+                return
+            if control == "reset":
+                board.set_reset_pressed(True)
+                self.board_reset.emit(board.uid, True)
                 event.accept()
                 return
             if (self.editable and self._wire_start is None and part_item is not None
@@ -1223,11 +1252,9 @@ class CircuitScene(QGraphicsScene):
                 elif target[0] == JUNCTION:
                     if (trace := self._trace_at(scene_pos)) is not None:
                         self.wire_items[trace.uid].setSelected(True)
+                    self._joint_gesture = JointGesture(target, event.screenPos(), self._junctions[target], dict(self._routes))
                 else:
-                    self._wire_start = target
-                    self._wire_pressed = event.screenPos()
-                    self._cursor_pos = scene_pos
-                    self._draw_temp_wire()
+                    self._begin_wire(target, event)
                 event.accept()
                 return
             if part_item is not None and part_item.part.KIND == "button":
@@ -1283,6 +1310,14 @@ class CircuitScene(QGraphicsScene):
                     self._route_wires({**self._routes, gesture.uid: moved})
             event.accept()
             return
+        if (gesture := self._joint_gesture) is not None:
+            if gesture.line is None and ((event.screenPos() - gesture.screen_pos).manhattanLength()
+                                         >= QApplication.startDragDistance()):
+                gesture.line = self._line_through(gesture.joint, event.scenePos().toTuple())
+            if gesture.line is not None:
+                self._slide_joint(gesture, event.scenePos().toTuple())
+            event.accept()
+            return
         if self._wire_start is not None:
             self._cursor_pos = event.scenePos()
             self._draw_temp_wire()
@@ -1313,6 +1348,12 @@ class CircuitScene(QGraphicsScene):
                     if route != gesture.route:
                         self._manual_routes[gesture.uid] = route
                         self.edited.emit()
+                event.accept()
+                return
+            if (gesture := self._joint_gesture) is not None:
+                self._joint_gesture = None
+                if gesture.point != self._junctions[gesture.joint]:
+                    self._settle_joint(gesture)
                 event.accept()
                 return
             if self._wire_start is not None:
@@ -1406,6 +1447,9 @@ class CircuitScene(QGraphicsScene):
         return True
 
     def mouseDoubleClickEvent(self, event):
+        if self.board_control_at(event.scenePos())[0] is not None:
+            self.mousePressEvent(event)  # two quick clicks are two clicks on a plug or a button
+            return
         item = self.item_at_part(event.scenePos())
         if self._wire_start is None and isinstance(item, DCSupplyItem):
             control = item.control_at(item.mapFromScene(event.scenePos()))
@@ -1418,6 +1462,12 @@ class CircuitScene(QGraphicsScene):
                 self.supply_properties.emit(item.part.id, control)
                 event.accept()
                 return
+        if (self.editable and self._wire_start is None and self.pin_at(event.scenePos())[1] is None
+                and self._trace_at(event.scenePos()) is not None and not self._blocks_wire(item, event.scenePos())):
+            self.clearSelection()
+            self._begin_wire(self.joint_at(event.scenePos()) or self._snap_trace(self._trace_at(event.scenePos())), event)
+            event.accept()
+            return
         if item is not None and (self.editable or isinstance(item, ResistorItem) or isinstance(item.part, SUPPLIES)):
             self.part_properties.emit(item.part.id)
             event.accept()
@@ -1496,9 +1546,8 @@ class CircuitScene(QGraphicsScene):
             chosen = menu.exec(event.screenPos())
             menu.deleteLater()
             if chosen is act_branch:
-                self._wire_start = start
-                self._cursor_pos = scene_pos
-                self._draw_temp_wire()
+                self._begin_wire(start, event)
+                self._wire_pressed = None
             elif chosen is act_del:
                 self.remove_wire(trace.uid)
             elif chosen is act_straighten:
@@ -1595,6 +1644,13 @@ class CircuitScene(QGraphicsScene):
             start.point if isinstance(start, TracePoint) else self._terminal_point(start))
         return self._aligned_wire_point(cursor, origin)
 
+    def _begin_wire(self, start, event) -> None:
+        """Lead a new wire away from a pin, a joint, or a place on a wire, which gets a joint when the new one is connected."""
+        self._wire_start = start
+        self._wire_pressed = event.screenPos()
+        self._cursor_pos = event.scenePos()
+        self._draw_temp_wire()
+
     def _draw_temp_wire(self) -> None:
         start = self._wire_start
         if start is None:
@@ -1622,6 +1678,8 @@ class CircuitScene(QGraphicsScene):
         uid = "preview"
         paths, _, _ = wire_paths({uid: points}, {uid: (start, target)}, {})
         path = paths[uid]
+        if isinstance(start, TracePoint) or start[0] == JUNCTION:  # the joint it comes from
+            path.addEllipse(QPointF(*first), 4, 4)
         if target is not None and target != start:
             path.addEllipse(QPointF(*last), 4, 4)
         pen = QPen(QColor(color), 2.6)
@@ -1685,8 +1743,57 @@ class CircuitScene(QGraphicsScene):
         self.changed.emit()
         return uid
 
+    # ── joints ───────────────────────────────────────────────────────────────
+    def _arms(self, joint, routes) -> dict:
+        """Every wire at a joint, as a route that starts there."""
+        return {uid: routes[uid] if a == joint else routes[uid][::-1]
+                for uid, (a, b) in self.wire_signatures.items() if joint in (a, b)}
+
+    def _line_through(self, joint, near) -> tuple | None:
+        """The two wires at a joint that are one line, and the way along both: what a drag slides the joint along.
+
+        That is the pair which goes straight through. At a corner it is the first two, the halves of the wire that was cut.
+        """
+        arms = self._arms(joint, self._routes)
+        towards = {uid: tuple((end > start) - (end < start) for start, end in zip(*arm[:2])) for uid, arm in arms.items()}
+        pairs = [(first, second) for first, second in combinations(arms, 2)
+                 if towards[first] == tuple(-way for way in towards[second])] or [tuple(arms)[:2]]
+        lines = [(*pair, join_routes(arms[pair[0]][::-1], arms[pair[1]])) for pair in pairs if len(pair) == 2]
+
+        def distance(line):
+            return min(hypot(near[0] - x, near[1] - y) for x, y in (
+                project_on_segment(a, b, near) for a, b in zip(line[2], line[2][1:])))
+        return min(lines, key=distance, default=None)
+
+    def _slide_joint(self, gesture, near) -> None:
+        first, second, line = gesture.line
+        point = slide_along(line, near)
+        if point is None or point == self._junctions[gesture.joint]:
+            return
+        before, after = split_route(line, point)
+        routes = dict(gesture.routes)
+        for uid, arm in self._arms(gesture.joint, gesture.routes).items():
+            arm = before[::-1] if uid == first else after if uid == second else follow_joint(arm, point)
+            routes[uid] = arm if self.wire_signatures[uid][0] == gesture.joint else arm[::-1]
+        self._junctions[gesture.joint] = point
+        self._route_wires(routes)
+
+    def _settle_joint(self, gesture) -> None:
+        """Keep the joint where it was dropped. A wire that would lie on the line it leaves finds a way of its own."""
+        routes, line = dict(self._routes), gesture.line[:2]
+        arms = self._arms(gesture.joint, routes)
+        towards = {uid: tuple((end > start) - (end < start) for start, end in zip(*arm[:2])) for uid, arm in arms.items()}
+        for uid in arms:
+            if uid in self._manual_routes and (uid in line or towards[uid] not in {towards[other] for other in line}):
+                self._manual_routes[uid] = routes[uid]
+            elif uid not in line:
+                self._manual_routes.pop(uid, None)
+                del routes[uid]
+        self._route_wires(routes)
+        self.edited.emit()
+
     def _cancel_wire(self) -> bool:
-        active = self._wire_start is not None or self._trace_gesture is not None
+        active = any(gesture is not None for gesture in (self._wire_start, self._trace_gesture, self._joint_gesture))
         self._wire_start = None
         self._wire_pressed = None
         self._preview_key = None
@@ -1698,6 +1805,10 @@ class CircuitScene(QGraphicsScene):
         gesture, self._trace_gesture = self._trace_gesture, None
         if gesture is not None and gesture.dragging:
             self._route_wires({**self._routes, gesture.uid: gesture.route})
+        gesture, self._joint_gesture = self._joint_gesture, None
+        if gesture is not None and gesture.line is not None:
+            self._junctions[gesture.joint] = gesture.point
+            self._route_wires(gesture.routes)
         if self._temp_wire is not None:
             self.removeItem(self._temp_wire)
             self._temp_wire = None

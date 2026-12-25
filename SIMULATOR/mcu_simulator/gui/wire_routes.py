@@ -308,6 +308,36 @@ def snap_along(a, b, point):
     return (other, coordinate) if axis else (coordinate, other)
 
 
+def slide_along(route, point):
+    """The place on a route next to ``point``: on the grid and clear of both ends. None when the route is too short."""
+    room, spots = 2 * GRID, []
+    for a, b in _segments(route):
+        length = hypot(b[0] - a[0], b[1] - a[1])
+        if not length:
+            continue
+        spots.append(snap_along(a, b, project_on_segment(a, b, point)))
+        if length >= room:  # the last places before an end
+            spots += [snap_along(a, b, tuple(x + (y - x) * room / length for x, y in zip(*ends))) for ends in ((a, b), (b, a))]
+    return min((spot for spot in spots if all(hypot(spot[0] - x, spot[1] - y) >= room - 1e-6 for x, y in (route[0], route[-1]))),
+               key=lambda spot: hypot(spot[0] - point[0], spot[1] - point[1]), default=None)
+
+
+def follow_joint(arm, point):
+    """Lead a wire from where its joint went, and keep the rest of its way. ``arm`` starts at the joint's old place."""
+    (x, y), (next_x, next_y), *rest = arm
+    if rest and x == next_x:
+        return _simplify([point, (point[0], next_y), *rest])
+    if rest and y == next_y:
+        return _simplify([point, (next_x, point[1]), *rest])
+    if not rest and x == next_x != point[0]:
+        half = snap((point[1] + next_y) / 2)
+        return _simplify([point, (point[0], half), (x, half), (x, next_y)])
+    if not rest and y == next_y != point[1]:
+        half = snap((point[0] + next_x) / 2)
+        return _simplify([point, (half, point[1]), (half, y), (next_x, y)])
+    return _simplify([point, *arm[1:]])
+
+
 def move_segment(route, index, dx, dy):
     """Shift one run perpendicular to itself, keeping the terminals attached."""
     a, b = route[index:index + 2]

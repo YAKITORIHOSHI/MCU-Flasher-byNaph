@@ -1,0 +1,99 @@
+---
+name: simulator-parts
+description: How each part is wired in practice in MCU Simulator. Covers pull-up and pull-down resistors for push buttons, resistors for LEDs, capacitors beside chips, unused inputs, level shifting between 5 V and 3.3 V, supplies for servos, and which pins of the Uno and ESP32 are safe. Read before you place or wire any part, or choose a pin.
+---
+
+# Parts, wired as on a real bench
+
+Build every circuit so that it would also work, and last, with real parts. `{sim} parts KIND` repeats the lines for that part.
+
+## Rules for every circuit
+
+1. **Every input has a real resistor or an output that sets its level.** A button, a switch or an open wire alone leaves an input
+   floating, and it reads HIGH and LOW at random. Use 10 kΩ to GND (pull-down) or to the supply (pull-up).
+2. **Every LED has a resistor of its own**, and so does each color of an RGB LED.
+3. **Every chip gets VCC, GND and a 100 nF ceramic capacitor across the two**, and none of its inputs stays open.
+4. **One common GND** for all boards and supplies that work together.
+5. **Match the voltage.** The pins of an ESP32 take 3.3 V and burn at 5 V. A 5 V signal goes through 1 kΩ to the pin, with 2 kΩ from
+   the pin to GND, or through a level shifter.
+6. **A pin gives a signal, not power.** Stay below 20 mA on a pin. Servos and other large loads get a supply of their own.
+7. **Use values that shops sell**: 220 Ω, 330 Ω, 1 kΩ, 4.7 kΩ, 10 kΩ. A resistor's `watts` is at least twice what it turns into heat.
+8. When a real circuit needs something that the Simulator works without, add it where it fits. Else name it when you report.
+
+Go through this list again before `play`, and correct what you find in the circuit that you built. In a circuit that the person
+built, tell them first.
+
+## Basic parts
+
+- `button`: always with a 10 kΩ resistor of its own. Pull-down: `P` to the supply (5V on an Uno, 3V3 on an ESP32), `C` to the pin, and
+  the resistor from that pin to GND. Pressed reads HIGH. Pull-up: `P` to GND, `C` to the pin, and the resistor from that pin to the
+  supply. Pressed reads LOW. Write `pinMode(PIN, INPUT)`. Use `INPUT_PULLUP` instead of a resistor only when the person asks for it.
+  `P` and `P2` are one side and `C` and `C2` the other, so use one of each. Real contacts bounce: let the sketch wait 20 to 50 ms
+  with `millis()` before it believes a change.
+- `led`: 220 Ω in series, which gives 13 mA at 5 V and 6 mA at 3.3 V. `A` toward the pin, `K` to GND. Two LEDs never share one resistor.
+- `rgbled`: three resistors of 220 Ω, on `R`, `G` and `B`, and none on `COM`. `COM` goes to GND, or to the supply with
+  `common=anode`, where LOW lights a color. Use PWM pins.
+- `resistor`: 10 kΩ for pull-ups and pull-downs, 220 to 330 Ω for an LED, 4.7 kΩ for a bus. Volts times amperes is its heat.
+- `pot`: `VCC` and `GND` on the supply of the board's own logic, 3V3 on an ESP32, and `W` to an analog pin. It needs no pull resistor.
+- `ldr`: `VCC` to 5V on an Uno or 3V3 on an ESP32, and `S` to an analog pin. This one is a module. A bare LDR needs 10 kΩ to GND.
+- `buzzer`: 100 Ω between the pin and `S`. A passive one needs `tone()`, an active one only HIGH.
+- `breadboard*`: feed each rail with one wire, and take VCC and GND for the parts from the rails.
+
+## Diodes and capacitors
+
+- `diode`, `diode-schottky`, `diode-signal`: the current flows from `A` to `K`. Four make a bridge behind an AC supply. A Schottky loses the
+  least voltage, and a 1N4148 (`diode-signal`) is for small signals only.
+- `diode-zener`: `K` to the plus side and `A` to GND, always behind a resistor of (input volts - Zener volts) / (load current + 5 mA).
+  Give that resistor enough `watts`.
+- `diode-tvs`: across a supply input, rated a little above the normal voltage. It takes short peaks, and is no regulator.
+- `capacitor-ceramic`: 100 nF from VCC to GND at each chip and module.
+- `capacitor-film`: for filters and signals. It has no polarity.
+- `capacitor-electrolytic`, `capacitor-tantalum`: `+` to the plus side. The `rating` is at least 1.5 times the voltage, and twice for
+  tantalum. Behind a rectifier use 1000 µF or more, and count with 1.4 times the RMS voltage.
+- `capacitor-super`: charge it through a resistor, because an empty one is almost a short.
+
+## Sensors, displays and motors
+
+- `dht22`: 10 kΩ from `DATA` to `VCC`. Read it every 2 seconds at most. It works with an Uno.
+- `hcsr04`: `VCC` to 5 V. Its `ECHO` gives 5 V, too much for an ESP32 pin without a divider. It works with an Uno.
+- `oled`: the module has its own pull-ups. `SDA` and `SCL` go to the board's I2C pins. Two on one bus need two addresses.
+- `lcd-i2c`: 5 V on `VCC`. Its pull-ups lead to 5 V, so a real one needs a level shifter to an ESP32. Say so.
+- `lcd`: `RW` to GND, `VO` to the wiper of a 10 kΩ potentiometer that you set to `percent=10`, because at 50 the text is invisible. `A`
+  through 220 Ω to 5 V and `K` to GND. Four data wires, `D4` to `D7`, are enough. It works with an Uno.
+- `tft-gmt130`: 3.3 V on `VCC`. An Uno's pins give 5 V, so a real one needs a 74HC4050 at 3.3 V in its signals. Say so.
+- `servo`, `servo-360`: `VCC` from a `dc-supply` of 5 V with 1 A or more for each servo, its GND joined with the board's, and a 470 µF
+  electrolytic capacitor across that supply. Only one servo alone may run from the 5V pin. `SIG` goes straight to a PWM pin.
+
+## Chips
+
+- `ic-*`: `VCC`, `GND` and 100 nF across them. Tie every input that you do not use to GND or VCC, also those of the gates left over. Leave
+  unused outputs open, and never join two outputs. A button at an input needs its 10 kΩ, as at a pin. A 74HC chip at 5 V wants 3.5 V
+  for HIGH, so beside an ESP32 run it from 3.3 V.
+- `ic-74hc595`: /SRCLR (10) to VCC and /OE (13) to GND. Each LED behind it has its own resistor, and all outputs together give 70 mA.
+- `ic-74hc165`: /CE (15) to GND, and DS (10) to GND when no other chip follows. Each input with a button has its 10 kΩ.
+- `ic-74hc125`, `ic-74ahct125`: an output works while its /OE is at GND. The 74AHCT125 at 5 V turns the 3.3 V of an ESP32 into 5 V.
+- `ic-74lvc245`, `ic-74hct245`: /OE (19) to GND. DIR (1) to VCC goes from A to B, and to GND from B to A. The 74LVC245 runs from 3.3 V and
+  the 74HCT245 from 5 V.
+- `ic-74hc4050`: at 3.3 V it turns 5 V signals into 3.3 V.
+- `ic-txs0108e`: 3.3 V on `VCC` (VCCA), 5 V on `VCCB`, and OE (10) to VCCA. It works in both directions.
+
+## Supplies and meters
+
+- `dc-supply`: set `voltage` and a sensible `current_limit`, such as 1 or 2 A, before you wire it. Never feed a board's 5V pin while its USB
+  is plugged in: `{sim} usb BOARD off`.
+- `ac-supply`: 24 V or less, and only through a rectifier to anything that has a plus and a minus.
+- `multimeter`: V goes across a part. A and W go in line, and across a supply they are a short.
+- `wifi-router`, `ble-phone`: they have no wires.
+
+## Boards and their pins
+
+- `board:uno`: keep 0 and 1 free, because they are the serial line to the computer. PWM is on 3, 5, 6, 9, 10 and 11, I2C on A4 and A5, and SPI on
+  11 to 13. All pins together give 200 mA.
+- `board:esp32`, `board:esp32-devkit-v4`: 34, 35, 36 and 39 are inputs only and have no internal pull-ups. Avoid 0, 2, 5, 12 and 15, which decide how
+  the chip starts, and 1 and 3, the serial line. With WiFi, `analogRead` works on 32 to 39 only.
+- `board:esp32s3`: avoid 0, 3, 45 and 46, which decide how the chip starts, 19 and 20 (USB), 35 to 37 (memory), 43 and 44 (serial) and 48 (the RGB LED).
+  With WiFi, `analogRead` works on 1 to 10 only.
+- `board:esp32c3`: avoid 2, 8 and 9, which decide how the chip starts, 18 and 19 (USB), and 20 and 21 (serial). `analogRead` works on 0 to 4.
+
+---
+*Generated automatically by MCU Flash GUI for MCU Simulator assistants.*

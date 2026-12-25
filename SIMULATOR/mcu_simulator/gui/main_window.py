@@ -478,7 +478,7 @@ class MainWindow(QMainWindow):
         self.scene.supply_properties.connect(self._edit_properties)
         self.scene.part_placed.connect(self._add_part)
         self.scene.placement_changed.connect(self._update_palette_hint)
-        self.scene.board_reset.connect(lambda uid, down: self.engine.hold_reset_button(down, uid))
+        self.scene.board_reset.connect(self._hold_board_reset)
         self.scene.selectionChanged.connect(self._selection_changed)
         self.scene.inspected.connect(self._inspect)
         self.scene.board_edit.connect(lambda uid: self._select_board(uid, edit=True))
@@ -683,6 +683,15 @@ class MainWindow(QMainWindow):
     def _queue_power_sync(self):
         self._power_timer.start(0)
 
+    def _hold_board_reset(self, uid, down) -> None:
+        """A board stays in reset while its button is down, and starts its sketch again when it comes up."""
+        if uid not in self.engine.esp_boards:
+            self.engine.hold_reset_button(down, uid)
+            return
+        with self.engine_thread.lock:
+            (self.engine.esp_held.add if down else self.engine.esp_held.discard)(uid)
+        self._sync_board_power()
+
     def _toggle_usb(self, uid):
         self._set_usb_enabled(uid, not self.scene.boards[uid].usb_enabled)
 
@@ -733,7 +742,7 @@ class MainWindow(QMainWindow):
             session = program.esp
             if session is None:
                 continue
-            if program.active and state.ready:
+            if program.active and state.ready and uid not in self.engine.esp_held:
                 if program.paused:
                     session.pause()
                 elif session.state == "empty" and program.image is not None:
@@ -785,10 +794,14 @@ class MainWindow(QMainWindow):
             self._frame_timer.stop()
         error = any(session.state == "error" for session in sessions)
         self._set_status("compiling" if self._compiling else "starting" if preparing
-                         else "running" if executing or (running and (self.engine.damaged_boards or
-                                                                           self.engine.browned_out))
+                         else "running" if executing or (running and (self.engine.damaged_boards or self.engine.browned_out
+                                                                      or self.engine.esp_held))
                          else "waiting for power" if running else "paused" if paused
                          else "simulation error" if error else "stopped")
+        if self._status_text == "waiting for power":
+            self._status_chip.setToolTip("\n".join(
+                f"{board.title}: {board.power_note}" for uid, board in self.scene.boards.items()
+                if uid in self._programs and self._programs[uid].active and not self.engine.powered(uid)))
         self._refresh_damage_status()
         self._update_circuit_editing(editable=self._project_open and not (busy or active))
         self._update_window_title()

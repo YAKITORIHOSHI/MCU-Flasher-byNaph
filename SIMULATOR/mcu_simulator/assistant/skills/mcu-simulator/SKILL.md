@@ -56,7 +56,8 @@ You have full control of this project. You may do all of this without asking, wh
 1. Look first: `status`, `circuit`, and the code of the boards.
 2. `stop` when it runs, because the circuit cannot change while it runs. Code and the arrangement of the schematic can change at
    any time.
-3. Change the circuit in small steps. Read the answer of each command.
+3. Read the skill `simulator-parts`, then change the circuit in small steps. Read the answer of each command. A line that starts
+   with "in practice" says what else the part needs, such as the 10 kΩ resistor of a push button. Add that too.
 4. `play`. When a build fails, the answer holds the compiler's errors. Correct the code and play again.
 5. Check it. Read `serial` and `inspect`. Press the buttons and read them again. `screenshot circuit` shows the LEDs and displays.
 6. Look for `warning` lines in `status`. A part that burned out needs a corrected circuit, and then `reset`.

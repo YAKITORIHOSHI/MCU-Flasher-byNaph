@@ -820,7 +820,12 @@ def test_board_power():
                 assert eng.hub.mcu[alternate]["mode"] == ("out" if ready and pin == "5V" else "in")
         supply.set_prop("voltage", 3.3)
         eng.set_usb_power((MCU,))
-        check(f"{key} detects two power sources", not eng.powered(MCU) and bool(eng.board_power[MCU].issue))
+        check(f"{key} stays on its supply when USB is plugged in", eng.board_power[MCU].source == "3V3" and eng.powered(MCU))
+        eng.set_usb_power(())
+        check(f"{key} stays on when USB is unplugged again", eng.board_power[MCU].source == "3V3" and eng.powered(MCU))
+        eng.add_part(create_part("dc-supply", "other", {"voltage": 5}))
+        eng.set_wires([*eng.wires, (("other", "V+"), (MCU, "5V")), (("other", "GND"), (MCU, "GND"))])
+        check(f"{key} detects two supplies", not eng.powered(MCU) and bool(eng.board_power[MCU].issue))
 
 
 def test_board_load_meter():
@@ -882,9 +887,10 @@ def test_board_load_meter():
         eng.refresh_power()
         check(f"Uno direct 5 V input at {volts:g} V", eng.powered(MCU) == ready)
     eng.set_usb_power((MCU,))
-    check("the Uno reports a conflict with direct 5 V and USB together",
-          not eng.powered(MCU) and bool(eng.board_power[MCU].issue))
+    check("the Uno stays on its direct 5 V when USB is plugged in",
+          eng.board_power[MCU].source == "5V" and servo.powered and not eng.board_power[MCU].issue)
     eng.set_usb_power(())
+    check("and when USB is unplugged again", eng.board_power[MCU].source == "5V" and servo.powered)
     supply.set_prop("enabled", False)
     eng.refresh_power()
     check("turning off the 5 V supply powers down the whole shared circuit",

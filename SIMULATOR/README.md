@@ -73,6 +73,9 @@ Parts and ESP32 boards also stand in a breadboard: drop one on the holes and its
 | Change a part's settings | Double-click it |
 | Keep a pushbutton down while it runs | Right-click it. Right-click again to let it go |
 | Plug USB in or out | Click the board's USB plug |
+| Restart one board | Press its `RESET`, `RST` or `EN` button |
+| Branch a wire | Double-click the wire, then click where the new one goes |
+| Move a joint | Drag it along its wire |
 | Undo, redo, copy, paste, delete | `Ctrl+Z`, `Ctrl+Y`, `Ctrl+C`, `Ctrl+V`, `Delete` |
 | Choose a wire's color | Right-click the wire. **Edit colors…** changes the list |
 | Hide the panel on the right | Click the slim handle beside it |
@@ -136,11 +139,12 @@ On an ESP32 board use any two pins for `Wire` and `SPI`, as on a real one.
 
 | Board | USB gives | Other power inputs |
 | --- | --- | --- |
-| Arduino Uno | 5 V at 0.5 A | **VIN** at 7–12 V, or **5V** at 4.75–5.25 V with USB unplugged |
+| Arduino Uno | 5 V at 0.5 A | **VIN** at 7–12 V, or **5V** at 4.75–5.25 V |
 | ESP32 DevKit V1, ESP32-S3 | 5 V at 2 A | **VIN** at 4.75–5.25 V, or **3V3** at 3.0–3.6 V |
 | ESP32 DevKitC V4, ESP32-C3 | 5 V at 2 A | **5V** at 4.75–5.25 V, or **3V3** at 3.0–3.6 V |
 
 - When the parts ask for more than USB can give, the voltage falls: LEDs dim, servos slow down and boards restart. Give the servos a **DC supply** and join its GND with the board's GND.
+- A board with a good supply on one of these pins stays on when you plug USB in or out. Use only one of the pins at a time.
 - A part over its limits shows a warning, heats up and then breaks. It stays broken until **Reset** or **Stop**.
 - A supply wired straight to ground takes the board down until that wire is gone.
 - An input pin that nothing drives reads HIGH and LOW at random, as on a real board. A pull-up or pull-down resistor, or `INPUT_PULLUP`, holds it.

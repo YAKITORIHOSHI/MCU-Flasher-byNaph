@@ -133,8 +133,8 @@ def resolve_power(boards, usb_boards, hub, dc_supplies, *, use_setpoints=False, 
                 continue
             fed = (positive, ground) in behind
             if volts < (KEEPS_RUNNING * low if fed and uid in running else low):
-                if usb and pin == "VIN" and volts < low:
-                    continue
+                if usb and (pin == "VIN" or fed):
+                    continue  # too weak to run it, so the plug does
                 issue = f"{label} {'gets only' if fed else 'reads'} {volts:g} V and needs {low:g}–{high:g} V."
                 if len(wired) == 1 and wired[0].output_voltage == volts:
                     supply = wired[0]
@@ -142,15 +142,15 @@ def resolve_power(boards, usb_boards, hub, dc_supplies, *, use_setpoints=False, 
                         field = "current" if supply.mode == "CC" else "power"
                         return BoardPower(issue=f"{issue} The DC supply is at its {field} limit.")
                 if pin == "VIN" and REGULATED_5V[0] <= volts <= REGULATED_5V[1]:
-                    issue += " For a regulated 5 V supply, move the lead to 5V and unplug USB."
+                    issue += " For a regulated 5 V supply, move the lead to 5V."
                 supply_id = next(iter(sources)) if len(sources) == 1 else None
                 return BoardPower(pin, volts, issue, supply_id)
             inputs[pin] = volts, next(iter(sources)) if len(sources) == 1 else None
         if excess is not None:
             return excess
-        if len(inputs) > 1 or (usb and inputs and "VIN" not in inputs):
+        if len(inputs) > 1:
             return BoardPower(issue="Use one power source at a time.")
-        if inputs:
+        if inputs:  # also beside USB, whose diode or switch lets the supply carry the board
             source, (volts, supply_id) = next(iter(inputs.items()))
             return BoardPower(source, volts, supply_id=supply_id)
         return BoardPower("USB", USB_VOLTS) if usb else disabled_supply or BoardPower()

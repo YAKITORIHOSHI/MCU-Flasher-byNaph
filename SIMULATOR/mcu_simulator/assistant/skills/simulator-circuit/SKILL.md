@@ -55,7 +55,8 @@ ground and what a board writes move out to the parts, and what it reads moves in
 - A chip needs its VCC and GND pins connected before it does anything.
 - A capacitor holds its charge through time, so a rectifier, a filter, a voltage doubler and a charge pump work. Mind its polarity
   and its voltage rating. There are no coils, so a boost converter cannot be built.
-- An input needs a defined level: a pull-down resistor to GND and a button to the supply, or `INPUT_PULLUP` and a button to GND.
+- An input needs a defined level: a button always comes with a 10 kΩ pull-down or pull-up resistor. The skill `simulator-parts` says for
+  each part what it needs in practice.
 
 ## Measure
 

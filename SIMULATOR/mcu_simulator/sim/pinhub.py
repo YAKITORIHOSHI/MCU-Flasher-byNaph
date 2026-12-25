@@ -702,8 +702,10 @@ class PinHub:
         strength = min((net.strength for net in held), default=1.0)
         nominal = max((net.nominal for net in held if net.source), default=RAIL_VOLTS["5V"])
         for branch in group.branches:
-            if branch.drop and branch.flows:
-                branch.part.on_current(branch.pins, branch.flows[-1 if group.phase is None else group.phase], strength, nominal, now)
+            if branch.drop and (flows := branch.flows):
+                # An AC supply that was switched on a moment ago has a phase before every step of its wave has a reading.
+                whole = group.phase is not None and len(flows) == AC_PHASES
+                branch.part.on_current(branch.pins, flows[group.phase if whole else -1], strength, nominal, now)
         nodes = group.nodes
         for net, volts in zip(group.nets, nodes):
             level = int(volts > INPUT_HIGH_VOLTS)
@@ -911,19 +913,36 @@ class PinHub:
         """Follow the voltage at every supply pin behind other parts. True when a board or module may notice the change."""
         changed = []
         for ends, branch in self.draws.items():
-            seen = [volts for flow in branch.flows for _, volts, _ in flow] if branch.a.source is None and self.live else []
-            volts = branch.mean(lambda volts, amps: volts) if seen else 0.0
-            # shortcut: a supply that drops out in every wave counts with its lowest voltage, so its peaks damage nothing.
-            volts = volts if not seen or min(seen) > .8 * volts else max(0.0, min(seen))
+            volts = self._present_volts(branch)
             before = self._steady.get(ends, 0.0)
             steady = self._steady[ends] = before + (volts - before) * min(1.0, seconds / FEED_SECONDS)
-            if abs(steady - self.fed.get(ends, 0.0)) >= FEED_STEP:
+            if max(steady, volts) < FEED_STEP:
+                steady = self._steady[ends] = 0.0  # what is left of a supply that went off is no supply
+            shown = self.fed.get(ends, 0.0)
+            if abs(steady - shown) >= FEED_STEP or shown and not steady:
                 self.fed[ends] = round(steady, 2)
                 changed.append(ends[0])
         for end in changed:
             if end[0] != MCU:
                 self._tell(end, self.nets[self.term_net[end]], self._now())
         return bool(changed)
+
+    def _present_volts(self, branch) -> float:
+        """The voltage at a supply pin behind other parts. Zero while a supply or the board itself drives that net."""
+        if branch.a.source is not None or not self.live:
+            return 0.0
+        seen = [volts for flow in branch.flows for _, volts, _ in flow]
+        if not seen:  # it was driven until now, so only a capacitor there can tell
+            return (branch.a.analog or 0.0) if branch.a in self._charging_nets else 0.0
+        volts = branch.mean(lambda volts, amps: volts)
+        # shortcut: a supply that drops out in every wave counts with its lowest voltage, so its peaks damage nothing.
+        return volts if min(seen) > .8 * volts else max(0.0, min(seen))
+
+    def take_over(self, ends) -> None:
+        """Read a supply pin at once, because its board's USB plug just went and what is behind the pin has to carry on."""
+        if (branch := self.draws.get(ends)) is not None and (volts := self._present_volts(branch)) >= FEED_STEP:
+            self._steady[ends] = volts
+            self.fed[ends] = round(volts, 2)
 
     def set_draw(self, ends, siemens) -> bool:
         """Let a module or board take in what it needs now. True when that is another current than before."""
@@ -954,8 +973,14 @@ class PinHub:
         return False
 
     def loads_behind(self) -> tuple:
-        """What boards and modules draw through other parts, as (net, ground net, siemens)."""
-        return tuple((branch.a.nid, branch.b.nid, branch.siemens) for branch in self.draws.values() if branch.a.source is None)
+        """What boards and modules draw through other parts, as (net, ground net, siemens).
+
+        A supply right on the net feeds them itself, also in the moment before its output comes on.
+        """
+        return tuple((branch.a.nid, branch.b.nid, branch.siemens) for branch in self.draws.values()
+                     if branch.a.source is None and not any(
+                         self._part_terminals.get(kind, {}).get(key, {}).get("rail") and self._parts[kind].props["enabled"]
+                         for kind, key in branch.a.members))
 
     def is_shorted(self, pin_num: int) -> bool:
         nid = self.term_net.get((MCU, pin_num))

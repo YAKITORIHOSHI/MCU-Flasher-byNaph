@@ -289,6 +289,21 @@ def test_inputs():
     held.parts["b"].set_pressed(True)
     assert reads(held, 2, 50) == 0
 
+    # The same on an ESP32: a button to ground without a resistor is loose with INPUT, and only its sketch can hold it.
+    esp = bench({"b": ("button", None)}, [(42, ("b", "P")), (("b", "C"), G)], {MCU: "esp32s3"})
+    clock = 0
+    for up, down, idle in ((0, 0, None), (1 << 42, 0, 1), (0, 1 << 42, 0)):
+        seen = []
+        for _ in range(400):
+            clock += 1_000_000
+            esp.apply_esp_gpio(clock, 0, 0, up, down, {})
+            net = esp.hub.nets[esp.hub.term_net[MCU, 42]]
+            seen.append(esp.hub.input_level(net))
+        assert (net.loose is not None) == (idle is None), (up, down, net.loose)
+        assert .2 < sum(seen) / len(seen) < .8 if idle is None else set(seen) == {idle}, (up, down, sum(seen))
+    esp.parts["b"].set_pressed(True)
+    assert esp.hub.input_level(esp.hub.nets[esp.hub.term_net[MCU, 42]]) == 0
+
 
 def test_shorts():
     """5 V straight to ground takes the board down until the short is gone. A shorted pin burns the board."""
@@ -482,13 +497,52 @@ def test_supply_behind_parts():
         for _ in range(3):
             pump(good, .03, .03)
             assert good.powered(MCU) and good.board_power[MCU].volts > 4.7, (mode, good.board_power[MCU])
+    # USB beside the supply changes nothing, and neither does unplugging it, at any moment of the wave.
+    for at in range(24):
+        good.set_usb_power((MCU,) if at % 2 == 0 else ())
+        pump(good, .0037, .0037)
+        assert good.powered(MCU) and good.board_power[MCU].source == "5V", (at, good.board_power[MCU])
+    # Without the supply the board runs as long as USB is plugged in, also when the capacitors are not empty yet.
+    for at in range(6):
+        good.set_usb_power((MCU,))
+        good.parts["s"].set_prop("enabled", False)
+        pump(good, .4 + .003 * at, .003)
+        assert good.board_power[MCU].source == "USB", (at, good.board_power[MCU])
+        good.set_usb_power(())
+        pump(good, .3, .003)
+        assert not good.powered(MCU), (at, good.board_power[MCU])
+        good.set_usb_power((MCU,))
+        assert good.powered(MCU), (at, good.board_power[MCU])
+        good.parts["s"].set_prop("enabled", True)
+        good.parts["m"].set_prop("mode", ("V", "A", "W", "OFF")[at % 4])
+        pump(good, 1)
+        assert good.powered(MCU), (at, good.board_power[MCU])
+        good.set_usb_power(())  # the supply is up, so the board runs on without a restart
+        for _ in range(100):
+            assert good.board_power[MCU].source == "5V" and good.powered(MCU), (at, good.board_power[MCU])
+            pump(good, .005, (.005, .0025)[at % 2])
     good.parts["s"].set_prop("enabled", False)
     pump(good, 1)
     assert not good.powered(MCU) and not good.parts["t"].powered, good.board_power[MCU]
+    pump(good, 8, .01)
+    assert not good.hub.fed.get((good.hub.term_net[MCU, "5V"], good.hub.term_net[G])), f"a supply that is off leaves {good.hub.fed}"
 
     weak = rectified(330)
     settle(weak, 1)
     assert not weak.powered(MCU) and "gets only" in weak.board_power[MCU].describe("esp32s3"), weak.board_power[MCU]
+    weak.set_usb_power((MCU,))
+    assert weak.powered(MCU) and weak.board_power[MCU].source == "USB", "a supply that is too weak leaves the board to USB"
+
+    # A bench supply right on the pin, switched off and on again, sees what it feeds once and not twice.
+    direct = bench({"s": ("dc-supply", {"voltage": 5}), "t": ("tft-gmt130", None)},
+                   [(("s", "V+"), V), (("s", "GND"), G), ((MCU, "3V3"), ("t", "VCC")), (G, ("t", "GND"))], {MCU: "esp32s3"})
+    direct.set_usb_power(())
+    before = direct.parts["s"].state()["amps"]
+    for off_on in range(3):
+        for enabled in (False, True):
+            direct.parts["s"].set_prop("enabled", enabled)
+            direct.refresh_power()
+        assert direct.powered(MCU) and abs(direct.parts["s"].state()["amps"] - before) < 1e-6, (before, direct.parts["s"].state())
 
     for ohms, works in ((10, True), (10_000, False)):
         module = bench({"d": ("diode-schottky", None), "r": ("resistor", {"ohms": ohms}), "o": ("oled", None)},
