@@ -14,10 +14,14 @@ class DCLoad:
         branches = []
         neighbors = defaultdict(set)
         for part in parts:
-            for index, (first, second, ohms, drop) in enumerate(() if part.broken or part.STORES else part.conductors()):
+            for index, (first, second, ohms, drop, *control) in enumerate(() if part.broken or part.STORES else part.conductors()):
                 a, b, on = nets.get((part.id, first)), nets.get((part.id, second)), part.switches.get(index, 1)
                 if a is None or b is None or a == b or not on:
                     continue
+                if control:  # as far open as it was last. The supply looks again when that changes
+                    if not (siemens := part.lets_through):
+                        continue
+                    ohms, drop = 1 / siemens, 0.0
                 branches.append((a, b, (on[0] if isinstance(on, tuple) else 1) / ohms, drop))
                 neighbors[a].add(b)
                 neighbors[b].add(a)

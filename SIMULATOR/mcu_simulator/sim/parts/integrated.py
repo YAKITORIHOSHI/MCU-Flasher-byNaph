@@ -12,6 +12,7 @@ from .base import CATALOG, Part, PropDef
 
 class DCSupply(Part):
     KIND = "dc-supply"
+    GIVES = True
     LABEL = "DC power supply"
     SIZE = (177, 180)
     voltage = PropDef("float", 5.0, "Voltage setpoint (V)", minimum=0, maximum=60, step=.1)
@@ -88,6 +89,7 @@ MOST_STEPS = 8  # of a wave, in one tick
 class ACSupply(Part):
     """A bench supply for alternating current. Its output swings through zero, so half of the time it is negative."""
     KIND = "ac-supply"
+    GIVES = True
     LABEL = "AC power supply"
     SIZE = DCSupply.SIZE
     voltage = PropDef("float", 12.0, "Voltage (V RMS)", minimum=0, maximum=250, step=.1)
@@ -103,6 +105,7 @@ class ACSupply(Part):
         self._angle = 0.0  # cycles since the output was switched on
         self._swept = 0
         self.phase = 0
+        self.ordered = True  # whether its steps come at their own time
         self.waves = ()  # (volts, amps) in each step of a cycle
         self.on_prop(None, None)
 
@@ -133,19 +136,27 @@ class ACSupply(Part):
         self.waves = ()
         self.mode = ""
         if self.props["enabled"] and self.live:
-            peak_amps = self.props["current_limit"] * sqrt(2)
             waves = []
             self.mode = "AC"
-            for unit in self.SINE:
-                volts, amps, mode = self._loads[unit < 0].limit(abs(unit) * self.props["voltage"], peak_amps, inf)
+            for target in self._targets:
+                volts, amps, mode = self._loads[target < 0].limit(abs(target), self._peak_amps, inf)
                 if mode == "CC":
                     self.mode = mode
-                waves.append((round(copysign(volts, unit), 6), amps))
+                waves.append((round(copysign(volts, target), 6), amps))
             self.waves = tuple(waves)
         if self.hub and name == "enabled":
             self.hub.load_changed()
         if self.hub and self.waves != previous:
             self.hub.outputs_changed(self.id, ("V~",))
+
+    @property
+    def _targets(self) -> tuple:
+        """The volts that each step of a cycle asks for."""
+        return tuple(unit * self.props["voltage"] for unit in self.SINE)
+
+    @property
+    def _peak_amps(self) -> float:
+        return self.props["current_limit"] * sqrt(2)
 
     @property
     def peak(self) -> float:
@@ -166,6 +177,7 @@ class ACSupply(Part):
             steps = *range(self._swept, self._swept + MOST_STEPS - 1), last
             self._swept = (self._swept + MOST_STEPS - 1) % AC_PHASES
             behind = 0
+        self.ordered = behind > 0
         try:
             for step in steps:
                 self.hub.moment = round(cycles - (angle * AC_PHASES - step) * behind)
@@ -179,7 +191,11 @@ class ACSupply(Part):
         volts, amps = (sqrt(sum(wave[index] ** 2 for wave in self.waves) / AC_PHASES) for index in (0, 1))
         return {"volts": round(volts, 4), "amps": round(amps, 6), "watts": sum(abs(v) * a for v, a in self.waves) / AC_PHASES,
                 "hertz": self.props["frequency"], "mode": self.mode, "enabled": self.props["enabled"],
-                "settings": (self.props["voltage"], self.props["frequency"], self.props["current_limit"])}
+                "settings": self._settings}
+
+    @property
+    def _settings(self) -> tuple:
+        return self.props["voltage"], self.props["frequency"], self.props["current_limit"]
 
 
 SUPPLIES = (DCSupply, ACSupply)

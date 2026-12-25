@@ -21,10 +21,10 @@ os.environ.setdefault("MCU_SIM_EDITOR", "plain")  # test_editor.py checks Monaco
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from PySide6.QtCore import QRect, QEvent, QPoint, QPointF, QRectF, QSettings, Qt, QTimer
-from PySide6.QtGui import QColor, QContextMenuEvent, QIcon, QImage, QMouseEvent, QPainter, QTransform, QWheelEvent
+from PySide6.QtGui import QColor, QContextMenuEvent, QIcon, QImage, QMouseEvent, QPainter, QPainterPath, QTransform, QWheelEvent
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import (
-    QApplication, QComboBox, QDoubleSpinBox, QGraphicsSceneContextMenuEvent, QLabel, QLineEdit, QMessageBox, QPushButton,
+    QApplication, QCheckBox, QComboBox, QDoubleSpinBox, QGraphicsSceneContextMenuEvent, QLabel, QLineEdit, QMessageBox, QPushButton,
     QStyleOptionGraphicsItem,
 )
 
@@ -1586,7 +1586,7 @@ def check_placement(app) -> None:
     view, scene = window.view, window.scene
     try:
         window._open_page(window.palette)
-        window.palette.show_category("Motors")
+        window.palette.show_category("Motors and relays")
         view.centerOn(610, 220)
         point = view.mapFromScene(QPointF(660, 215))
         baseline = schematic.circuit_snapshot(scene)
@@ -2327,6 +2327,153 @@ def check_undervolt(app) -> None:
     print("5 V wired straight to GND keeps the board off until that wire is gone")
 
 
+def check_sensor_controls(app) -> None:
+    """The field and the sliders of the sensors show while a part is chosen or keeps its control, and move in a run too."""
+    from gui.printout import _photo
+    window = ghost_window()
+    try:
+        scene, view = window.scene, window.view
+        viewport, left = view.viewport(), Qt.MouseButton.LeftButton
+        sonar, pir, light, flex = (scene.part_items[window._add_part(kind, QPointF(x, y))] for kind, x, y in (
+            ("hcsr04", 700, 700), ("pir", 1500, 700), ("photoresistor", 1000, 1100), ("flex", 1300, 1100)))
+        scene.clearSelection()
+        items = sonar, pir, light, flex
+        assert not any(item.control_shown for item in items), "Nothing shows beside a part that is not chosen"
+        bare = sonar.boundingRect()
+
+        def drag(item, to):
+            """Take hold of an item's control, and let go where ``to``, a point in the item, is."""
+            view.centerOn(item)
+            start, end = (view.mapFromScene(item.mapToScene(spot)) for spot in (item.grip(), to))
+            where = item.pos()
+            QTest.mousePress(viewport, left, pos=start)
+            QTest.mouseMove(viewport, (start + end) / 2, 5)
+            QTest.mouseMove(viewport, end, 5)
+            QTest.mouseRelease(viewport, left, pos=end)
+            assert item.pos() == where and scene._held is None, "The control moves, and not the part"
+
+        def choose(item):
+            scene.clearSelection()
+            item.setSelected(True)
+
+        for running in (False, True):
+            if running:
+                window._update_circuit_editing(editable=False)
+            for item in items[:2]:
+                choose(item)
+                assert item.control_shown and not any(other.control_shown for other in items if other is not item)
+                assert item.boundingRect().top() < -300, "The field lies in front of the sensor"
+                far = item.part.FIELD[1]
+                drag(item, item._spot(far / 2, 10))
+                assert item.part.seen and abs(item.part.props["distance"] - far / 2) < 3 and abs(item.part.props["angle"] - 10) < 1
+                drag(item, item._spot(far / 2, item.part.FIELD[2] + 12))
+                assert not item.part.seen, "Beside the field nothing sees the target"
+                drag(item, item._spot(far + 40, 0))
+                assert not item.part.seen and item.part.props["distance"] > far
+            for item, name, most in ((light, "lux", 100), (flex, "bend", 90)):
+                choose(item)
+                for share in (.25, .75):
+                    drag(item, item._frame().map(QPointF((share - .5) * item.LONG, 0)))
+                    assert abs(item.part.props[name] - share * most) < 3, (name, share, item.part.props[name])
+        window._update_circuit_editing(editable=True)
+        scene.clearSelection()
+        assert sonar.boundingRect() == bare
+        light.setRotation(90)
+        choose(light)
+        assert light.mapToScene(light.grip()).y() < light.mapRectToScene(light.wire_body()).top(), "The slider stays above the part"
+        light.setRotation(0)
+
+        choose(sonar)
+        QTest.qWait(60)
+        box = window._part_card.findChild(QCheckBox)
+        assert box.text() == "Show control" and not box.isChecked()
+        box.click()
+        QTest.qWait(120)
+        scene.clearSelection()
+        assert sonar.control_shown and sonar.part.props["show_control"], "Its control stays when something else is chosen"
+        spot = view.mapFromScene(sonar.mapToScene(sonar._spot(100, 20)))
+        QTest.mouseClick(viewport, left, pos=spot)
+        assert not sonar.isSelected(), "The field is no part of the sensor's body"
+        area = view.drawn_rect()
+        printed = _photo(scene, area)
+        sonar.part.set_prop("show_control", False)
+        sonar.refresh()
+        assert not sonar.control_shown and view.drawn_rect() == area and _photo(scene, area) == printed, "A control is not printed"
+        window._part_card.show_part(None)
+    finally:
+        close_fixture(window)
+
+
+def check_new_instruments(app) -> None:
+    """The potentiometer, generator, oscilloscope, switch, remote and relay board work with the pointer on the map."""
+    window = ghost_window()
+    try:
+        scene, view = window.scene, window.view
+        viewport, left = view.viewport(), Qt.MouseButton.LeftButton
+        pot, generator, scope, switch, remote, relays = (scene.part_items[window._add_part(kind, QPointF(x, y))] for kind, x, y in (
+            ("pot", 700, 100), ("function-generator", 900, 100), ("oscilloscope", 1300, 100), ("slide-switch", 700, 300),
+            ("ir-remote", 700, 400), ("relay-board", 1000, 500)))
+        scene.clearSelection()
+
+        def point(item, spot):
+            view.centerOn(item)
+            return view.mapFromScene(item.mapToScene(spot))
+
+        middle, reach = pot.dials()["percent"]
+        QTest.mousePress(viewport, left, pos=point(pot, middle + QPointF(0, -reach * .8)))
+        QTest.mouseMove(viewport, point(pot, middle + QPointF(reach * .8, 0)), 5)
+        QTest.mouseRelease(viewport, left, pos=point(pot, middle + QPointF(reach * .8, 0)))
+        assert abs(pot.part.props["percent"] - (50 + 90 / 2.7)) < 3, pot.part.props["percent"]
+        before = pot.part.props["percent"]
+        assert scene.scroll_supply_dial(pot.mapToScene(middle), 1) and pot.part.props["percent"] == round(before + .1, 3)
+        QTest.mouseClick(viewport, left, pos=point(pot, middle))
+        assert pot.isSelected(), "A click on a knob that turns nothing chooses the part"
+
+        dials = generator.dials()
+        for hertz, after in ((1000, 1100), (5, 5.1), (250_000, 250_100), (1_000_000, 1_000_000)):
+            generator.part.set_prop("frequency", hertz)
+            assert scene.scroll_supply_dial(generator.mapToScene(dials["frequency"][0]), 1)
+            assert generator.part.props["frequency"] == after, (hertz, generator.part.props["frequency"])
+        assert generator.dial_value("frequency", 0) == 1 and generator.dial_value("frequency", .5) == 1000
+        assert generator.dial_value("frequency", 1) == 1_000_000 and generator.dial_value("offset", 0) == -5
+        QTest.mouseClick(viewport, left, pos=point(generator, generator.WAVES["sine"].center()))
+        assert generator.part.props["waveform"] == "sine"
+        window._update_circuit_editing(editable=False)
+        QTest.mouseClick(viewport, left, pos=point(generator, generator.SWITCH.center()))
+        assert not generator.part.props["enabled"], "Its switch works in a run, too"
+        assert scene.scroll_supply_dial(scope.mapToScene(scope.dials()["time"][0]), 1) and scope.part.props["time"] == "2 ms"
+        QTest.mouseClick(viewport, left, pos=point(switch, QPointF(40, 15)))
+        assert switch.part.props["position"] == "right"
+        window._update_circuit_editing(editable=True)
+
+        key = remote.keys()["5"].center()
+        QTest.mousePress(viewport, left, pos=point(remote, key))
+        assert scene._held is None and not remote.part.key, "Before Play a press on a key only takes the remote"
+        QTest.mouseRelease(viewport, left, pos=point(remote, key))
+        window._update_circuit_editing(editable=False)
+        window.engine.hub.live = True
+        QTest.mousePress(viewport, left, pos=point(remote, key))
+        assert remote.part.key == "5"
+        QTest.mouseRelease(viewport, left, pos=point(remote, key))
+        assert not remote.part.key
+        window.engine.hub.live = False
+        window._update_circuit_editing(editable=True)
+
+        window._set_properties(relays.part.id, {"channels": 16})
+        assert len(relays.pads()) == 2 + 16 * 4 and relays.wire_body().width() == relays.part.SIZE[0] > 600
+        kept, lost = (scene.wire((relays.part.id, pin), (MCU, "GND1")) for pin in ("IN2", "IN16"))
+        assert kept and lost
+        window._set_properties(relays.part.id, {"channels": 4})
+        app.processEvents()
+        assert kept in scene.wire_items and lost not in scene.wire_items and len(relays.pads()) == 2 + 4 * 4
+        assert (relays.part.id, "IN16") not in window.engine.hub.term_net and (relays.part.id, "IN2") in window.engine.hub.term_net
+        window._set_properties(relays.part.id, {"channels": 9})
+        spots = {(pad.pos.x(), pad.pos.y()) for pad in relays.pads()}
+        assert len(spots) == 2 + 9 * 4 and all(x % 5 == y % 5 == 0 for x, y in spots), "Each contact has its own place on the grid"
+    finally:
+        close_fixture(window)
+
+
 def check_power_and_pins(app) -> None:
     """Nothing has power before Play or after Stop, and the Pins page holds still while values change."""
     window = ghost_window()
@@ -2377,7 +2524,7 @@ def check_power_and_pins(app) -> None:
             assert not scene._power_flows and not scene._stress_badges
             assert scene.board is None or scene.board.lamps["l"] == 0
             assert all(net.level is None and net.rail_voltage is None for net in window.engine.hub.nets.values())
-            assert not screens()
+            assert screens()[:2] == [f"{supply.props['voltage']:.1f} V", "Target"], "While stopped its screens tell what it is set to"
 
         assert_dark()
         assert window.scene.board.power_note == "VIN · 7 V on Play"
@@ -2554,13 +2701,22 @@ def check_views(app) -> None:
                 assert not dialog.save_button.isEnabled(), "Nothing chosen, nothing to save"
                 for box in dialog.boxes.values():
                     box.setChecked(True)
+                assert dialog.use_default.isChecked() and dialog.place.text() == str(Path(folder) / "Exports"), dialog.place.text()
+                if other:
+                    with patch("gui.printout.QFileDialog.getExistingDirectory", return_value=""):
+                        dialog.use_other.click()
+                    assert not dialog.save_button.isEnabled(), "Another folder needs one"
+                    with patch("gui.printout.QFileDialog.getExistingDirectory", return_value=other):
+                        dialog.browse.click()
+                    assert dialog.place.text() == other
                 dialog.save_button.click()
                 assert dialog.open_button.isEnabled(), dialog.note.text()
                 dialog.reject()
 
-            for _ in range(2):
+            for other in ("", "", str(Path(folder) / "Mine")):
                 QTimer.singleShot(0, save)
                 window._print_btn.click()
+            assert (Path(folder) / "Mine" / "MyCircuit.pdf").is_file(), "The chosen folder gets the PDF"
             files = sorted((Path(folder) / "Exports").iterdir())
             assert {path.name for path in files} == {"MyCircuit.pdf", "MyCircuit (1).pdf"} and all(path.read_bytes().startswith(b"%PDF-") for path in files), files
             assert files[0].read_bytes().count(b"/Type /Page\n") == 3
@@ -2610,6 +2766,18 @@ def check_wire_colors(app) -> None:
                 window.scene.contextMenuEvent(event)
                 assert wire.color_override == (QColor(color) if color else None), wanted
         assert list(entries)[:10] == [name for name, _ in wire_colors.DEFAULTS] and "Edit colors…" in entries
+
+        # A wire is only its own color, also black on the dark map and white on the light one: no outline.
+        image = QImage(60, 20, QImage.Format.Format_RGB32)
+        for color in ("#000000", "#ffffff", "#e02020"):
+            for ground in ("#2a2b2d", "#ffffff"):
+                image.fill(QColor(ground))
+                line = QPainterPath(QPointF(0, 10))
+                line.lineTo(60, 10)
+                with QPainter(image) as painter:
+                    wire._paint_trace(painter, line, QColor(color))
+                low, high = sorted((QColor(color).lightnessF(), QColor(ground).lightnessF()))
+                assert all(low - .01 <= QColor(image.pixel(30, y)).lightnessF() <= high + .01 for y in range(20)), (color, ground)
 
         dialog = wire_colors.WireColorsDialog(window)
         with patch.object(dialog, "_ask", return_value=QColor("#123456")):
@@ -3337,6 +3505,8 @@ CHECKS = (
     check_short_routes,
     check_terminal_alignment,
     check_supply_controls,
+    check_sensor_controls,
+    check_new_instruments,
     check_rightward_wiring,
     check_rotated_led_wiring,
     check_connections,

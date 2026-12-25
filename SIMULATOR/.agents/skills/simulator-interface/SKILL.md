@@ -24,7 +24,7 @@ description: The window of MCU Simulator. Covers the layout, MCU, Components and
 | Which parts belong to which board | `gui/inspector.py::boards_by_part` |
 | Library cards | `gui/component_library.py::ComponentLibrary` |
 | The view Components, what the circuit is made of | `gui/parts_table.py::PartsTable` |
-| Print, one PDF in the Exports folder | `gui/printout.py::PrintDialog`, `gui/printout.py::save_pdf` |
+| Print, one PDF in the Exports folder or another one | `gui/printout.py::PrintDialog`, `gui/printout.py::save_pdf` |
 | The right side as a drawer, and its handle | `gui/drawer.py::Drawer` |
 | The colors for wires | `gui/wire_colors.py::add_menu`, `gui/wire_colors.py::WireColorsDialog` |
 | The cards of the router and the phone | `gui/wireless.py::RouterCard`, `gui/wireless.py::PhoneCard` |

@@ -33,6 +33,7 @@ On Windows the Python is `python.exe` in the local runtime named by `sim/host.py
 | `selftest/test_parts.py` | Nets, power, undervolt, damage, every part | Python only |
 | `selftest/test_components.py` | Every part, driven by a real Uno program | Python only, slow without the fast core |
 | `selftest/test_chips.py` | Timers, flip-flops, counters, op-amp, comparators, optocoupler, L293D, PCF8574 and regulators in the circuits of their datasheets | Python only |
+| `selftest/test_new_parts.py` | Transistors, regulators, batteries, motors, relays, sensors, segments, infrared, generator and oscilloscope, and a sketch with IRremote and Adafruit's LED Backpack | Python only |
 | `selftest/test_graphics_card.py` | The map drawn by the graphics card against the one drawn by the processor | PySide6. On Linux `xvfb-run`, which gives it a hidden screen. On Windows it opens a window |
 | `selftest/test_radio.py` | The ESP32's WiFi, Bluetooth, I2C and SPI link: the router's network, two boards and the phone | Python only. It uses sockets of this computer and no internet |
 | `selftest/test_bootstrap.py` | Setup: updates, checksums, repair, refused systems, shipped files | Python only |
@@ -52,7 +53,7 @@ On Windows the Python is `python.exe` in the local runtime named by `sim/host.py
 | You changed | Run |
 | --- | --- |
 | Anything | `selftest/test_skills.py` |
-| `sim/pinhub.py`, `sim/power.py`, `sim/usb_rail.py`, `sim/stress.py`, `sim/dc_load.py`, `sim/parts/` | `selftest/test_parts.py`, then `selftest/test_gui.py` and `selftest/test_wiring.py` |
+| `sim/pinhub.py`, `sim/power.py`, `sim/usb_rail.py`, `sim/stress.py`, `sim/dc_load.py`, `sim/parts/` | `selftest/test_parts.py`, `selftest/test_new_parts.py`, `selftest/test_chips.py`, then `selftest/test_gui.py` and `selftest/test_wiring.py` |
 | `sim/avr/` | `selftest/test_cpu.py`, `selftest/test_attiny.py`, `selftest/test_alu_flags.py`, `selftest/test_parts.py`, once with the plain core and once with the fast one |
 | `sim/engine.py`, `gui/main_window.py` | All of them |
 | `sim/esp32.py`, `gui/esp_session.py` | `selftest/test_esp32.py` with `--qemu` |

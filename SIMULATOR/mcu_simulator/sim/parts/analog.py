@@ -221,6 +221,7 @@ class OptocouplerIC(AnalogIC):
                 for branch in self.hub.part_branches[self.id]:
                     if branch.index == 1:
                         branch.siemens = 1 / ohms
+                self.hub.forget_solved()
                 self.switches[1] = None  # not what it was, so that it is worked out again
         self.hub.turn(self.id, {1: 0 if not shining else 1 if share > .999 else (share, self.hub.pwm_rate((self.id, "1"), (self.id, "2")))})
 
@@ -323,19 +324,39 @@ for model in ANALOG_MODELS:
         "KIND": model.kind, "LABEL": model.label, "SIZE": (len(model.pins) // 2 * 15 + 12, 55), "MODEL": model})
 
 
-class Regulator(PoweredPart):
+class Warms:
+    """A regulator turns what it takes away into heat, and rests while it is too hot."""
+    IDLE_AMPS = .005
+    HOT, COOL = 150.0, 130.0  # °C at which it switches itself off and on again
+    WARM_SECONDS = 3.0  # shortcut: a real one takes about a minute, which nobody waits for here
+    celsius, resting = 25.0, False
+
+    def tick(self, dt, cycles):
+        warmest = 25.0 + self.watts * self.KELVIN_PER_WATT
+        if abs(warmest - self.celsius) < .5 and not self.resting:
+            return
+        self.celsius += (warmest - self.celsius) * min(1.0, dt / self.WARM_SECONDS)
+        # Beyond its limit a real one gives less voltage. Here it gets hot and rests, which protects it just the same.
+        resting = self.celsius > (self.COOL if self.resting else self.HOT)
+        if resting != self.resting:
+            self.resting = resting
+            self._regulate()
+
+    def on_clock_reset(self):
+        self.celsius, self.resting = 25.0, False
+        if self.hub:
+            self._regulate()
+
+
+class Regulator(Warms, PoweredPart):
     """Makes a steady voltage out of a higher one. It hands on the current that it takes in and turns the rest into heat."""
     SIZE = (60, 110)  # a TO-220 case at its real size beside the breadboards
     SUPPLY_MIN = 3.0
     PINS = ()  # its legs from left to right: (terminal, label)
-    IDLE_AMPS = .005
-    HOT, COOL = 150.0, 130.0  # °C at which it switches itself off and on again
-    WARM_SECONDS = 3.0  # shortcut: a real one takes about a minute, which nobody waits for here
 
     def __init__(self, pid, props=None):
         super().__init__(pid, props)
         self.output_voltage, self.mode = None, ""
-        self.celsius, self.resting = 25.0, False
         self._conductance = 0.0
 
     def terminals(self):
@@ -398,32 +419,33 @@ class Regulator(PoweredPart):
             self.hub.turned = True  # the boards behind it may start or stop
             self.hub.outputs_changed(self.id, ("V+",))
 
-    def tick(self, dt, cycles):
-        warmest = 25.0 + self.watts * self.KELVIN_PER_WATT
-        if abs(warmest - self.celsius) < .5 and not self.resting:
-            return
-        self.celsius += (warmest - self.celsius) * min(1.0, dt / self.WARM_SECONDS)
-        # Beyond its limit a real one gives less voltage. Here it gets hot and rests, which protects it just the same.
-        resting = self.celsius > (self.COOL if self.resting else self.HOT)
-        if resting != self.resting:
-            self.resting = resting
-            self._regulate()
-
-    def on_clock_reset(self):
-        self.celsius, self.resting = 25.0, False
-        if self.hub:
-            self._regulate()
-
     def state(self):
         return {"volts": self.output_voltage or 0.0, "amps": self.amps if self.hub else 0.0, "celsius": self.celsius,
                 "resting": self.resting}
 
 
 class Lm7805Part(Regulator):
-    KIND, LABEL = "lm7805", "LM7805 regulator 5 V"
+    KIND, LABEL = "lm7805", "L7805 regulator 5 V"
     ART = "REGULATOR_LM7805"
     PINS = ("VCC", "IN"), ("GND", "GND"), ("V+", "OUT")
     VOLTS, DROPOUT, MOST_AMPS, KELVIN_PER_WATT, SUPPLY_MAX = 5.0, 2.0, 1.5, 62.0, 35.0
+
+
+class L7806Part(Lm7805Part):
+    KIND, LABEL, ART, VOLTS = "l7806", "L7806 regulator 6 V", "REGULATOR_L7806", 6.0
+
+
+class L7812Part(Lm7805Part):
+    KIND, LABEL, ART, VOLTS = "l7812", "L7812 regulator 12 V", "REGULATOR_L7812", 12.0
+
+
+class L7815Part(Lm7805Part):
+    KIND, LABEL, ART, VOLTS = "l7815", "L7815 regulator 15 V", "REGULATOR_L7815", 15.0
+
+
+class L7824Part(Lm7805Part):
+    KIND, LABEL, ART, VOLTS = "l7824", "L7824 regulator 24 V", "REGULATOR_L7824", 24.0
+    SUPPLY_MAX = 40.0
 
 
 class Ld1117Part(Regulator):
@@ -433,5 +455,5 @@ class Ld1117Part(Regulator):
     VOLTS, DROPOUT, MOST_AMPS, KELVIN_PER_WATT, SUPPLY_MAX = 3.3, 1.1, .8, 50.0, 15.0
 
 
-REGULATORS = Lm7805Part, Ld1117Part
+REGULATORS = Lm7805Part, L7806Part, L7812Part, L7815Part, L7824Part, Ld1117Part
 CATALOG.update({part.KIND: part for part in REGULATORS})

@@ -18,8 +18,9 @@ from PySide6.QtWidgets import (QApplication, QFrame, QGraphicsItem, QGraphicsPat
                                QWidget)
 
 from gui import look, theme, wire_colors
-from gui.canvas_items import (BreadboardItem, BoardItem, DCSupplyItem, LedItem, MultimeterItem, OledItem, PartItem,
+from gui.canvas_items import (BreadboardItem, BoardItem, DCSupplyItem, DialItem, LedItem, MultimeterItem, OledItem, PartItem,
                               ResistorItem, RgbLedItem, ServoItem, TftItem, WireItem, make_part_item)
+from gui.part_items import GearmotorItem, MotorItem, PotItem, SegmentItem
 from gui.canvas_items import DATA_HOLD_SECONDS, PWM_HOLD_SECONDS, BitTrain, painter_scale, pwm_label
 from gui.wire_routes import (GRID as WIRE_GRID, SEARCH_STEPS, follow_joint, join_routes, move_segment, project_on_segment,
                              route_through, route_via, route_wire, segment_at, slide_along, snap, snap_along, split_route,
@@ -33,7 +34,10 @@ from sim.parts import create_part  # noqa: F401  (re-export convenience)
 from sim.parts.capacitors import CAPACITORS
 from sim.parts.diodes import DiodePart
 from sim.parts.analog import Regulator
-from sim.parts.integrated import SUPPLIES, ACSupply, LogicIC
+from sim.parts.basic import RESISTIVE_SENSORS
+from sim.parts.integrated import ACSupply, LogicIC
+from sim.parts.motors import MOTORS
+from sim.parts.transistors import Transistor
 
 NOTHING = " "  # neither charge passes
 SEEN_AMPS = 1e-6
@@ -71,13 +75,21 @@ class JointGesture:
 
 
 @dataclass
-class SupplyGesture:
-    item: DCSupplyItem
+class DialGesture:
+    item: DialItem
     control: str
-    value: float
+    share: float  # how far the knob is turned, before its number is rounded
     screen_y: int
     circular: bool
     angle: float | None
+    pressed: QPoint
+
+
+@dataclass
+class HandleGesture:
+    """A control beside a part, or a key on it, that a person holds."""
+    item: PartItem
+    handle: str
 
 
 class _StressBadge(QGraphicsSimpleTextItem):
@@ -171,6 +183,7 @@ class CircuitScene(QGraphicsScene):
         self._flow_repeats = {}  # output of a chip: the input whose level it has
         self._flow_readings = ()
         self._flow_stores = ()
+        self._flow_transistors = ()
         self._flow_waves = False  # whether there is an AC supply
         self._flow_currents = {}  # which charges a part lets through from its first pin and from its second, on AC
         self._flow_drives = None
@@ -195,6 +208,7 @@ class CircuitScene(QGraphicsScene):
         self._temp_wire: QGraphicsPathItem | None = None
         self._cursor_pos = QPointF()
         self._pressed_button: str | None = None
+        self._held = None  # the HandleGesture that goes on
         self._hover_pin = None  # (part or board, pad) with the box around it
         self._hover_joint = None  # the joint under the pointer, which a drag slides along its wire
         self._supply_drag = None
@@ -275,7 +289,7 @@ class CircuitScene(QGraphicsScene):
         part.canvas_position = item.pos().toTuple()
         self.addItem(item)
         self.part_items[part.id] = item
-        if isinstance(item, (LedItem, RgbLedItem, ServoItem, OledItem, TftItem)):  # drawn as often as the window can
+        if isinstance(item, (LedItem, RgbLedItem, ServoItem, OledItem, TftItem, SegmentItem, MotorItem, GearmotorItem)):  # drawn as often as the window can
             self._animated_parts[part.id] = item
         self._route_wires()
         self.changed.emit()
@@ -572,8 +586,9 @@ class CircuitScene(QGraphicsScene):
                 neighbors[a].append((b, "", 0))
                 neighbors[b].append((a, "", 0))
             # Which charges a part lets through from its first pin to its second, and which the other way.
-            pins, there, back = (("1", "2"), "+−", "+−") if part.KIND == "resistor" else (
+            pins, there, back = (part.terminals(), "+−", "+−") if part.KIND == "resistor" or isinstance(part, (*RESISTIVE_SENSORS, *MOTORS)) else (
                 ("A", "K"), "+", "−") if isinstance(part, DiodePart) else (
+                part.conductors()[part.LOAD][:2] if part.conductors() else (), NOTHING, NOTHING) if isinstance(part, Transistor) else (
                 part.terminals(), *(self._flow_currents.get(part.id) or (NOTHING, NOTHING))) if isinstance(part, CAPACITORS) else ((), "", "")
             there, back = self._flow_currents.get(part.id) or (there, back)
             a, b = ((part.id, pin) for pin in pins) if pins else (None, None)
@@ -583,9 +598,10 @@ class CircuitScene(QGraphicsScene):
                 neighbors[b].append((a, back, weight))
         self._flow_neighbors = neighbors
         self._flow_waves = any(isinstance(item.part, ACSupply) for item in self.part_items.values())
+        self._flow_transistors = tuple(item.part for item in self.part_items.values() if isinstance(item.part, Transistor))
         self._flow_stores = tuple(item.part for item in self.part_items.values() if isinstance(item.part, CAPACITORS))
         self._flow_pins = tuple(point for point in neighbors if point[0] == MCU or (
-            point[0] in self.part_items and (isinstance(part := self.part_items[point[0]].part, SUPPLIES)
+            point[0] in self.part_items and ((part := self.part_items[point[0]].part).GIVES
                                              or isinstance(part, Regulator) and point[1] == "V+")))
         self._flow_servos = tuple(item.part for item in self.part_items.values()
                                   if isinstance(item, ServoItem) and (item.part.id, "SIG") in neighbors)
@@ -618,7 +634,7 @@ class CircuitScene(QGraphicsScene):
         """Each board pin that a part is read on, with the wires between them and which way each leads to the board."""
         nets = self.nets()
         held = {nets[point] for point in nets if native_pin(point[1]) in (UNO_VCC, UNO_3V3, UNO_GROUND, UNO_VIN)
-                or point[0] in self.part_items and isinstance(self.part_items[point[0]].part, (*SUPPLIES, Regulator))}
+                or point[0] in self.part_items and ((part := self.part_items[point[0]].part).GIVES or isinstance(part, Regulator))}
         between = defaultdict(list)
         for uid, (start, end) in self._flow_wires.items():
             between[start, end].append((uid, 1))
@@ -656,7 +672,7 @@ class CircuitScene(QGraphicsScene):
             supply = item.part
             if not isinstance(supply, ACSupply) or not supply.waves:
                 continue
-            half = int(2 * self._elapsed * supply.props["frequency"] ** (1 / 3) / 2.6) % 2
+            half = int(2 * self._elapsed * min(supply.props["frequency"], 1000) ** (1 / 3) / 2.6) % 2
             line, neutral = ((uid, pin) for pin in supply.terminals())
             halves = measured.edge(uid).halves() if measured is not None else (0.0, 0.0)
             rests = max(map(abs, halves)) > SEEN_AMPS and abs(halves[half]) <= SEEN_AMPS
@@ -664,15 +680,13 @@ class CircuitScene(QGraphicsScene):
             signs[line] = None if rests else "+−"[half]
             signs[neutral] = "−" if grounded else None if rests else "−+"[half]
         for uid, branches in hub.part_branches.items():
-            flows = branches[0].flows if branches else ()
+            load = getattr(self.part_items[uid].part, "LOAD", 0) if uid in self.part_items else 0
+            flows = next((branch.flows for branch in branches if branch.index == load), ())
             if len(flows) == AC_PHASES:
                 here = flows[half * AC_PHASES // 2:][:AC_PHASES // 2]
                 amps = sum(share * amps for flow in here for share, _, amps in flow) / len(here)
                 currents[uid] = ("+", "−") if amps > SEEN_AMPS else ("−", "+") if amps < -SEEN_AMPS else (NOTHING, NOTHING)
-        if currents != self._flow_currents:
-            self._flow_currents = currents
-            self._index_flows()
-        return signs
+        return signs, currents
 
     def _refresh_power_flows(self, hub=None) -> None:
         if not self._charge_flow:
@@ -692,7 +706,13 @@ class CircuitScene(QGraphicsScene):
                 duty = servo.signal_duty(self._elapsed)
                 if duty is not None:
                     pulse_values[hub.term_net[(servo.id, "SIG")]] = pwm_label(duty)
-        alternating = self._half_waves(hub) if hub is not None and self._flow_waves else {}
+        alternating, currents = self._half_waves(hub) if hub is not None and self._flow_waves else ({}, {})
+        if hub is not None:
+            for part in self._flow_transistors:
+                currents.setdefault(part.id, ("+", "−") if part.amps > SEEN_AMPS else (NOTHING, NOTHING))
+        if currents != self._flow_currents:
+            self._flow_currents = currents
+            self._index_flows()
         drives, pulls = [], []
         for store in self._flow_stores if hub is not None else ():
             if abs(store.volts) > .2:  # a charged capacitor keeps its side of the circuit going
@@ -728,7 +748,8 @@ class CircuitScene(QGraphicsScene):
             if point in self._trains:
                 label = self._trains[point]
             elif terminal == "V+":
-                label = "+" if self.part_items[point[0]].part.pin_drive(terminal)[0] else None
+                supply = self.part_items[point[0]].part
+                label = "+" if supply.pin_drive(terminal)[0] or supply.STACKS and hub is not None and not supply.broken else None
             elif point in alternating:
                 if (label := alternating[point]) is None:
                     continue  # nothing flows in this half of the wave, so a charged capacitor may show
@@ -739,6 +760,8 @@ class CircuitScene(QGraphicsScene):
                     continue  # nothing comes out of it, so it shows what other parts bring here
                 label = "+"
             elif terminal == UNO_GROUND:
+                if point[0] in self.part_items and not getattr(self.part_items[point[0]].part, "grounded", True):
+                    continue  # a battery that stands on another one
                 label = "−"
             elif hub is not None and hub.mcu[pin]["mode"] == "out":
                 state = hub.mcu[pin]
@@ -842,7 +865,7 @@ class CircuitScene(QGraphicsScene):
 
     def refresh_animation(self, cycles: int) -> None:
         for item in self._animated_parts.values():
-            if isinstance(item, (LedItem, RgbLedItem)):
+            if hasattr(item.part, "sample_light"):
                 item.part.sample_light(cycles)
             item.refresh()
 
@@ -922,6 +945,9 @@ class CircuitScene(QGraphicsScene):
         if self._hover_pin is not None:
             item, pad = self._hover_pin
             self._paint_on(painter, item, item.paint_pin_focus, pad)
+        for item in items:
+            if getattr(item, "control_shown", False) and not theme.is_paper():
+                self._paint_on(painter, item, item.paint_control)
         if (point := self._junctions.get(self._hover_joint)) is not None:
             painter.setPen(QPen(QColor(theme.accent()), 1.6))
             painter.setBrush(Qt.BrushStyle.NoBrush)
@@ -1183,6 +1209,28 @@ class CircuitScene(QGraphicsScene):
     def item_at_part(self, scene_pos: QPointF):
         return next((item for item in self.items(scene_pos) if isinstance(item, PartItem)), None)
 
+    def handle_under(self, scene_pos: QPointF):
+        """The control or key that a press takes hold of, as (item, handle). A control lies over everything else."""
+        shown = [item for item in self.part_items.values() if getattr(item, "control_shown", False)]
+        for item in (*reversed(shown), *filter(None, [self.item_at_part(scene_pos)])):
+            if (handle := item.handle_at(item.mapFromScene(scene_pos))) is not None:
+                return item, handle
+        return None, None
+
+    def _move_handle(self, scene_pos) -> None:
+        item = self._held.item
+        self._set_values(item, item.settings_at(self._held.handle, item.mapFromScene(scene_pos)))
+
+    def _set_values(self, item, values) -> None:
+        for name, value in values.items():
+            if value != item.part.props.get(name):
+                self.supply_changed.emit(item.part.id, name, value)
+
+    def _let_go(self) -> None:
+        held, self._held = self._held, None
+        if held is not None and held.handle != "grip":
+            self.supply_changed.emit(held.item.part.id, "key", "")
+
     def board_control_at(self, scene_pos: QPointF):
         """The board whose USB plug or reset button is under a point, and which of the two. A board can stand on a breadboard."""
         board = next((item for item in self.items(scene_pos) if isinstance(item, (PartItem, BoardItem))), None)
@@ -1257,6 +1305,14 @@ class CircuitScene(QGraphicsScene):
                 self.part_placed.emit(kind, position, rotation, mirrored)
                 event.accept()
                 return
+            if self._wire_start is None and not event.modifiers() & Qt.KeyboardModifier.ControlModifier:
+                item, handle = self.handle_under(scene_pos)
+                if item is not None:
+                    self._held = HandleGesture(item, handle)
+                    if handle != "grip":
+                        self._move_handle(scene_pos)
+                    event.accept()
+                    return
             part_item = self.item_at_part(scene_pos)
             board, control = self.board_control_at(scene_pos)
             if control == "usb":
@@ -1286,13 +1342,13 @@ class CircuitScene(QGraphicsScene):
                     self.supply_changed.emit(part_item.part.id, "mode", mode)
                     event.accept()
                     return
-            if self._wire_start is None and isinstance(part_item, DCSupplyItem):
+            if self._wire_start is None and pin is None and isinstance(part_item, DialItem):
                 local = part_item.mapFromScene(scene_pos)
                 control = part_item.control_at(local)
                 if control is not None:
                     angle = None if control == "enabled" else part_item.dial_angle(control, local)
-                    self._supply_drag = SupplyGesture(
-                        part_item, control, part_item.part.props[control], event.screenPos().y(), angle is not None, angle)
+                    self._supply_drag = DialGesture(part_item, control, 0.0 if control == "enabled" else part_item.dial_share(control),
+                                                    event.screenPos().y(), angle is not None, angle, event.screenPos())
                     part_item.show_setting(control if control != "enabled" else None)
                     event.accept()
                     return
@@ -1344,6 +1400,11 @@ class CircuitScene(QGraphicsScene):
 
     def mouseMoveEvent(self, event):
         self.show_pin(event.scenePos() if self._wire_start is not None or not event.buttons() else None)
+        if self._held is not None:
+            if self._held.handle == "grip":
+                self._move_handle(event.scenePos())
+            event.accept()
+            return
         if (gesture := self._supply_drag) is not None:
             if gesture.control != "enabled":
                 self._move_supply_dial(gesture, event)
@@ -1397,6 +1458,10 @@ class CircuitScene(QGraphicsScene):
             self._partial_routes = False
             self.schedule_wire_layout()
         if event.button() == Qt.MouseButton.LeftButton:
+            if self._held is not None:
+                self._let_go()
+                event.accept()
+                return
             if (gesture := self._supply_drag) is not None:
                 item, control = gesture.item, gesture.control
                 if control == "enabled":
@@ -1405,6 +1470,9 @@ class CircuitScene(QGraphicsScene):
                 else:
                     self._move_supply_dial(gesture, event)
                 self.finish_supply_drag(linger=control != "enabled")
+                if (not isinstance(item, DCSupplyItem)
+                        and (event.screenPos() - gesture.pressed).manhattanLength() < QApplication.startDragDistance()):
+                    self._choose(item)
                 event.accept()
                 return
             if (gesture := self._trace_gesture) is not None:
@@ -1449,42 +1517,55 @@ class CircuitScene(QGraphicsScene):
         clicked, self._clicked = self._clicked, None
         # Dragging a part into place is not a click, so it leaves the panel on the right alone.
         if clicked is not None and (event.screenPos() - clicked[1]).manhattanLength() < QApplication.startDragDistance():
-            if not self.editable:  # a run locks the circuit, but the part that the Inspector shows is still outlined
-                self.clearSelection()
-                if (item := self.part_items.get(clicked[0]) or self.boards.get(clicked[0])) is not None:
-                    item.setSelected(True)
-            self.inspected.emit(clicked[0])
+            item = self.part_items.get(clicked[0]) or self.boards.get(clicked[0])
+            if isinstance(item, PartItem):
+                self._set_values(item, item.click_settings(item.mapFromScene(event.scenePos())))
+            if not self.editable and item is not None:  # a run locks the circuit, but the part that the Inspector shows is still outlined
+                self._choose(item)
+            else:
+                self.inspected.emit(clicked[0])
+
+    def _choose(self, item) -> None:
+        self.clearSelection()
+        item.setSelected(True)
+        self.inspected.emit(item.part.id if isinstance(item, PartItem) else item.uid)
+
+    def pins_changed(self, item) -> None:
+        """A part has other pins now, such as a relay board with fewer channels. Its lost pins lose their wires."""
+        names = {pad.name for pad in item.pads()}
+        self._delete_wires([uid for uid, ends in self.wire_signatures.items()
+                            if any(end[0] == item.part.id and end[1] not in names for end in ends)])
+        self.schedule_wire_layout(item)
 
     def finish_supply_drag(self, *, linger=False) -> None:
+        self._let_go()
         if (gesture := self._supply_drag) is not None:
             self._supply_drag = None
             gesture.item.show_setting(gesture.control if linger else None, linger=linger)
 
     def _move_supply_dial(self, gesture, event):
         item, control = gesture.item, gesture.control
-        field = getattr(type(item.part), control)
         if gesture.circular:
             angle = item.dial_angle(control, item.mapFromScene(event.scenePos()))
             previous, gesture.angle = gesture.angle, angle
             if previous is None or angle is None:
                 return
             degrees = (angle - previous + 180) % 360 - 180
-            delta = degrees * (field.maximum - field.minimum) / item.KNOB_SWEEP
+            delta = degrees / item.KNOB_SWEEP
         else:
             y = event.screenPos().y()
             delta = (gesture.screen_y - y) * item.dial_step(control)
             gesture.screen_y = y
         if event.modifiers() & Qt.KeyboardModifier.ShiftModifier:
             delta *= .1
-        gesture.value = min(field.maximum, max(field.minimum, gesture.value + delta))
-        self._set_supply_dial(item, control, gesture.value)
+        if delta:
+            gesture.share = min(1.0, max(0.0, gesture.share + delta))
+            self._set_supply_dial(item, control, item.dial_value(control, gesture.share))
 
     def _set_supply_dial(self, item, control, value):
-        field = getattr(type(item.part), control)
-        value = round(value, 3 if field.step == .001 else 2)
         if value != item.part.props[control]:
             self.supply_changed.emit(item.part.id, control, value)
-            if not item.part.live:  # its screens are off, so name the new setting beside the pointer
+            if isinstance(item, PotItem):  # it has no screen, so name the new setting beside the pointer
                 QToolTip.showText(QCursor.pos(), item.setting_text(control))
 
     def scroll_supply_dial(self, scene_pos, steps):
@@ -1497,7 +1578,7 @@ class CircuitScene(QGraphicsScene):
                 self.supply_changed.emit(item.part.id, "mode", item.next_mode(1 if self._meter_turn > 0 else -1))
                 self._meter_turn = 0.0
             return True
-        if not isinstance(item, DCSupplyItem):
+        if not isinstance(item, DialItem):
             return False
         control = item.control_at(item.mapFromScene(scene_pos))
         if control is None or control == "enabled":
@@ -1518,7 +1599,11 @@ class CircuitScene(QGraphicsScene):
             self.mousePressEvent(event)  # two quick clicks are two clicks on a plug or a button
             return
         item = self.item_at_part(event.scenePos())
-        if self._wire_start is None and isinstance(item, DCSupplyItem):
+        if self._wire_start is None and (self.handle_under(event.scenePos())[0] is not None or item is not None
+                                         and item.click_settings(item.mapFromScene(event.scenePos()))):
+            self.mousePressEvent(event)  # two quick clicks on a key or a switch are two clicks
+            return
+        if self._wire_start is None and isinstance(item, DialItem):
             control = item.control_at(item.mapFromScene(event.scenePos()))
             if control == "enabled":
                 self.mousePressEvent(event)
@@ -1535,7 +1620,7 @@ class CircuitScene(QGraphicsScene):
             self._begin_wire(self.joint_at(event.scenePos()) or self._snap_trace(self._trace_at(event.scenePos())), event)
             event.accept()
             return
-        if item is not None and (self.editable or isinstance(item, ResistorItem) or isinstance(item.part, SUPPLIES)):
+        if item is not None and (self.editable or isinstance(item, ResistorItem) or item.part.GIVES):
             self.part_properties.emit(item.part.id)
             event.accept()
             return
@@ -2051,13 +2136,6 @@ class CircuitView(QGraphicsView):
         self.controls.move(self.width() - self.controls.width() - 10, self.height() - self.controls.height() - 10)
         if self._surface is not None:
             self._surface.setGeometry(self.viewport().geometry())
-
-    def circuit_rect(self) -> QRectF:
-        """Everything that is placed: boards, parts and wires."""
-        scene, area = self.scene(), QRectF()
-        for item in chain(scene.boards.values(), scene.part_items.values(), scene.wire_items.values()):
-            area = area.united(item.sceneBoundingRect())
-        return area
 
     def drawn_rect(self) -> QRectF:
         """What can be seen of the circuit, without the room that the items keep around themselves for labels."""

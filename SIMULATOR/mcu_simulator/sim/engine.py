@@ -253,8 +253,9 @@ class SimulatorEngine:
                 continue
             key = self.board_keys[uid]
             outputs = state.outputs()
-            if key in ATTINYS and state.source and self.hub.logic_volts.get(uid) != state.volts:
-                self.hub.logic_volts[uid] = state.volts  # its pins drive as high as its supply
+            high = state.volts if key in ATTINYS else min(USB_VOLTS, state.volts) if key == "uno" and state.source == UNO_VCC else USB_VOLTS
+            if uid not in self.esp_boards and state.source and self.hub.logic_volts.get(uid, USB_VOLTS) != high:
+                self.hub.logic_volts[uid] = high  # its pins drive as high as its supply
                 for pin in self._io_pins(uid):
                     self.hub.recompute(self.hub.nets[self.hub.term_net[MCU, board_pin(uid, pin)]])
             for pin in (UNO_VCC, UNO_3V3):
@@ -310,7 +311,7 @@ class SimulatorEngine:
         changed = set()
         for uid, (five, three) in boards.items():
             strengths = {UNO_VCC: led_drive(five, USB_VOLTS), UNO_3V3: led_drive(three, 3.3)}
-            pin_strength = strengths[UNO_3V3 if self.hub.logic_volts.get(uid, USB_VOLTS) < 4 else UNO_VCC]
+            pin_strength = strengths[UNO_3V3 if self.board_keys[uid] != "uno" and self.hub.logic_volts.get(uid, USB_VOLTS) < 4 else UNO_VCC]
             for pin in (*self._io_pins(uid), UNO_VCC, UNO_3V3):
                 terminal = board_pin(uid, pin)
                 if (state := self.hub.mcu.get(terminal)) is None:
@@ -593,7 +594,7 @@ class SimulatorEngine:
         # GPIO port writes → pin hub
         for cfg, port in machine.ports.items():
             port.listeners.append(self._make_port_listener(uno, cfg, port))
-        self._refresh_mcu_pin_states(uno)
+        self._read_pins(uno)
         self._rewire_i2c()
 
     def _on_watchdog_reset(self, uid, reason: str) -> None:
@@ -677,6 +678,12 @@ class SimulatorEngine:
         self.hub.rebuild(self.wires, keep=True)
         self._refresh_supply_loads()
 
+    def terminals_changed(self, part) -> None:
+        """A part has more or fewer pins now, such as a relay board with another number of channels."""
+        self.hub.register_part(part)
+        pins = part.terminals()
+        self.set_wires([wire for wire in self.wires if all(end[0] != part.id or end[1] in pins for end in wire)])
+
     def _refresh_supply_loads(self):
         self._measured = None
         for part in self.parts.values():
@@ -686,6 +693,11 @@ class SimulatorEngine:
 
     def part(self, part_id: str):
         return self.parts.get(part_id)
+
+    @property
+    def has_clock(self) -> bool:
+        """Whether a processor counts the cycles, so that a part can plan something for one of them."""
+        return any(map(self._executes, self.unos.values()))
 
     def add_scheduled(self, part_id: str, at_cycles: int, fn) -> None:
         """Parts schedule waveform events on the CPU clock. `at_cycles` is an
@@ -873,6 +885,12 @@ class SimulatorEngine:
             if num == chip.LIGHT_PIN:
                 light = level * self.hub.mcu[key].get("strength", 1.0) if info["mode"] == "out" else 0
                 uno.light.record(machine.cpu.cycles, light)
+
+    def _read_pins(self, uno) -> None:
+        """Give a chip that just started the levels that its pins already have. After that it hears of changes only."""
+        self._refresh_mcu_pin_states(uno)
+        for pin in uno.chip.PINS:
+            uno.machine.set_external_input(pin, bool(self.hub.mcu_input_level(board_pin(uno.uid, pin))))
 
     def _on_hub_input(self, key: int | str | tuple, level: int) -> None:
         if (reader := self._readers.get(key)) is not None:
@@ -1178,10 +1196,7 @@ class SimulatorEngine:
         if loaded:
             self.hub.recompute_all()
         for uno in loaded:
-            self._refresh_mcu_pin_states(uno)
-            for pin in uno.chip.PINS:
-                key = board_pin(uno.uid, pin)
-                uno.machine.set_external_input(pin, bool(self.hub.mcu_input_level(key)))
+            self._read_pins(uno)
             self._wire_soft_i2c(uno)
 
     def run_slice(self, cycles: int, *, track_stress=True) -> int:

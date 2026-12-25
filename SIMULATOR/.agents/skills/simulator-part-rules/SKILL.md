@@ -10,7 +10,7 @@ This is a part of `simulator-user-rules`. Current, power and damage are in `simu
 ### One scroll step on a knob is exactly 0.1
 
 - **Asked:** 2026-12-22, "Scroll Mouse on DC PSU should only increment/decrement exactly +0.1/-0.1". On 2026-12-25 for the knobs "of any components", when the AC supply still moved by 1 V and 1 Hz: "it should have +0.1/-0.1".
-- **Where:** `gui/canvas_items.py::DCSupplyItem.scroll_setting` and `gui/canvas_items.py::DCSupplyItem.SCROLL_STEP`.
+- **Where:** `gui/canvas_items.py::DialItem.scroll_setting` and `gui/canvas_items.py::DialItem.SCROLL_STEP`.
 - **Guard:** `selftest/test_wiring.py::check_supply_controls`.
 
 ### Each part works the way the real one does
@@ -65,7 +65,35 @@ This is a part of `simulator-user-rules`. Current, power and damage are in `simu
 - **Asked:** 2026-12-25, "Now focus on all IC after, have this included and working as intended" with a list, "Some of this already existing and working, those IC that not yet included please add them." Then: "Add timer ICs."
 - **Where:** `sim/parts/integrated.py::MODELS`, `sim/parts/analog.py::ANALOG_MODELS`, `sim/parts/analog.py::REGULATORS` and `gui/component_library.py::_chips`.
 - **Guard:** `selftest/test_chips.py::main` and `selftest/test_wiring.py::check_component_library`.
-- **Ours:** the list is 741, 555, 556, LM339, LM393, 4N35, L293D, thirteen gates, 74HC73, 74, 75, 93, 283, 595 and 4017, CD4511, PCF8574, LM7805 and LD1117V33. The library groups them as logic gates, digital, timer, and analog and driver ICs, with the regulators under Power. The 741 runs from one supply here, and there is no DC motor and no 7-segment display yet.
+- **Ours:** the list is 741, 555, 556, LM339, LM393, 4N35, L293D, thirteen gates, 74HC73, 74, 75, 93, 283, 595 and 4017, CD4511, PCF8574, LM7805 and LD1117V33. The library groups them as logic gates, digital, timer, and analog and driver ICs, with the regulators under Power. The 741 runs from one supply here.
+
+### Voltage regulators from 5 to 24 V, and an adjustable one
+
+- **Asked:** 2026-12-26, with a table of the L7805, L7806, L7812, L7815 and L7824 in a TO-220 case for 1.5 A, 35 V at the input and 40 V for the L7824: "and please do find the adjustable one".
+- **Where:** `sim/parts/analog.py::REGULATORS` and `sim/parts/transistors.py::Lm317Part`.
+- **Guard:** `selftest/test_new_parts.py::test_regulators`.
+- **Ours:** the adjustable one is the LM317. The LD1117V33 stays for 3.3 V.
+
+### NPN, PNP and MOSFET
+
+- **Asked:** 2026-12-26, "Additionally, add npn and pnp transistor and mosfet."
+- **Where:** `sim/parts/transistors.py`.
+- **Guard:** `selftest/test_new_parts.py::test_transistors`.
+- **Ours:** 2N2222, 2N2907, IRLZ44N and IRF9540N, which open as far as their base current or gate voltage tells.
+
+### Motors, resistive sensors, displays, batteries and relays
+
+- **Asked:** 2026-12-26, with a picture: "Add these DC Motor, Hobby Gearmotor, Photoresistor(the sliding should be present when only slected too). Also improved the design." Then: "Add the 3 Pin Ultrasonic Sensor too" and "MORE: Add Slide Switch, 7-Segment Hex Display and 7-Segment Clock Display, 9v & 1.5v & a Coin Cell 3V battery, IR Sensor and IR Remote, Flex and Force Sensor, 8-Pin Header, Gas Sensor, and a Relay Module & 4 to 16 Relay Channel(Confugurable)."
+- **Where:** `sim/parts/motors.py`, `sim/parts/sensors.py`, `sim/parts/segments.py`, `sim/parts/batteries.py`, `sim/parts/infrared.py`, `sim/parts/basic.py` and `gui/part_items.py`.
+- **Guard:** `selftest/test_new_parts.py::main`, and `selftest/test_wiring.py::check_new_instruments` for the relay board's channels.
+- **Ours:** the pictures of other simulators only say what is meant. Every drawing is our own. The hex display is one digit with a pin for each segment, and the sketch or a decoder gives it 0 to F.
+
+### An oscilloscope and a function generator, as an attempt
+
+- **Asked:** 2026-12-26, "THIS IS JUST AN ATTEMPT BUT I WANT TO ADD AN OSCILLOSCOPE TOGETHER WITH FUNCTIONAL GENERATOR", with a picture: 1 Hz to 1 MHz, 0 to 10 V, -5 to +5 V, square, sine and triangle, an ON switch, a red and a black jack.
+- **Where:** `sim/parts/instruments.py`, `gui/part_items.py::GeneratorItem` and `gui/part_items.py::ScopeItem`.
+- **Guard:** `selftest/test_new_parts.py::test_instruments` and `selftest/test_wiring.py::check_new_instruments`.
+- **Ours:** the oscilloscope has two channels and shows what the wires do, except the bytes of I2C and SPI hardware, which reach a display without their wires.
 
 ### There is an AC supply, and its charges change sides
 

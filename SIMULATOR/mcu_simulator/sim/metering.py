@@ -13,9 +13,11 @@ from math import copysign, sqrt
 from .circuit import LEAK_SIEMENS, invert
 from .parts.base import PoweredPart
 from .parts.analog import OptocouplerIC, Regulator
-from .parts.basic import BreadboardPart
+from .parts.basic import ButtonPart, SlideSwitchPart
 from .parts.integrated import SUPPLIES, ACSupply, LogicIC
-from .parts.meter import amount
+from .parts.transistors import Transistor
+from .parts.meter import MultimeterPart, amount
+from .parts.motors import RelayPart
 from .pinhub import AC_PHASES, MCU, board_pin, native_pin, net_roots
 from .power import BOARD_AMPS, usb_amps
 
@@ -71,11 +73,11 @@ class Currents:
     def __init__(self, engine):
         self.engine, self.hub = engine, engine.hub
         parts = engine.parts.values()
-        open_links = {(part.id, link) for part in parts if part.KIND in ("multimeter", "button")
-                      for link in part.internal_connections()}
-        # The nets again, with every ammeter and button taken out.
+        contacts = ButtonPart, MultimeterPart, SlideSwitchPart, RelayPart
+        open_links = {(part.id, link) for part in parts if isinstance(part, contacts) for link in part.internal_connections()}
+        # The nets again, with every ammeter, button, switch and relay contact taken out.
         links = (((part.id, a), (part.id, b)) for part in parts for a, b in (
-            part.fixed_connections() if part.KIND in ("multimeter", "button") else part.internal_connections()))
+            part.fixed_connections() if isinstance(part, contacts) else part.internal_connections()))
         self._roots = net_roots(chain(engine.wires, links))
         now = self.hub._now()
         self._lately = {branch: branch.lately(now) for branches in self.hub.part_branches.values() for branch in branches}
@@ -85,7 +87,7 @@ class Currents:
         for uid, (a, b) in open_links:
             fixed = {pair for pair in engine.parts[uid].fixed_connections()}
             if (a, b) not in fixed:
-                self._edges[uid] = self._row((uid, a)), self._row((uid, b))
+                self._edges[(uid, a) if isinstance(engine.parts[uid], RelayPart) else uid] = self._row((uid, a)), self._row((uid, b))
         self._add_parts()
         self._add_boards()
         self._solve()
@@ -242,23 +244,30 @@ class Currents:
         """What a part receives, or what a supply gives. None for one that only connects."""
         part = self.engine.parts[uid]
         if part.broken or not self.hub.live:
-            return Reading(0.0, 0.0, 0.0, gives=isinstance(part, SUPPLIES))
+            return Reading(0.0, 0.0, 0.0, gives=part.GIVES)
         if isinstance(part, SUPPLIES):
             return self._supply(part)
-        if part.KIND == "button":
+        if isinstance(part, (ButtonPart, SlideSwitchPart)):
             amps, ac = self.edge(uid).shown()
             return Reading(0.0, abs(amps), 0.0, ac)
-        if isinstance(part, BreadboardPart) or part.KIND == "multimeter":
+        if part.ONLY_JOINS or part.KIND == "multimeter":
             return None
+        if isinstance(part, Transistor):  # what lies across it, what it lets through, and the heat
+            waves = [wave for wave in self._waves_of.get(uid, ()) if wave[0].index == part.LOAD]
+            (volts, ac), (amps, _) = (waves[0][1].shown(), waves[0][2].shown()) if waves else ((0.0, False), (0.0, False))
+            return Reading(volts, amps, part.watts, ac)
+        if part.STACKS:
+            state = part.state()
+            return Reading(state["volts"], state["amps"], state["volts"] * state["amps"], gives=True)
         if (waves := self._waves_of.get(uid)) and (not isinstance(part, LogicIC) or isinstance(part, OptocouplerIC)):
             shown = [(volts.shown(), amps.shown(), volts.mean(amps)) for _, volts, amps in waves]
             (volts, ac), _, _ = max(shown, key=lambda row: abs(row[0][0]))
             if part.STORES:  # it gives back what it took, so a whole cycle only costs what its own resistance loses
                 (_, _, amps), = waves
                 return Reading(volts, amps.shown()[0], abs(volts * amps.mean()) + part.OHMS * amps.mean(amps), ac)
-            if part.KIND in ("rgbled", "pot"):
-                total = sum if part.KIND == "rgbled" else max
-                return Reading(volts if part.KIND == "rgbled" else sum(row[0][0] for row in shown),
+            if part.KIND in ("rgbled", "seven-segment", "pot"):
+                total = max if part.KIND == "pot" else sum
+                return Reading(sum(row[0][0] for row in shown) if part.KIND == "pot" else volts,
                                total(abs(row[1][0]) for row in shown), sum(row[2] for row in shown), ac)
             return Reading(volts, sum(abs(row[1][0]) if row[1][1] else row[1][0] * (1 if branch.pins[0] == waves[0][0].pins[0] else -1)
                                       for (branch, *_), row in zip(waves, shown)), abs(sum(row[2] for row in shown)), ac)

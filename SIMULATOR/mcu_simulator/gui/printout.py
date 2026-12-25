@@ -1,4 +1,4 @@
-"""Print: the circuit, the schematic and the list of components as one PDF, in the Exports folder of MCU Flasher's data."""
+"""Print: the circuit, the schematic and the list of components as one PDF, in the Exports folder or one that the person chooses."""
 
 from datetime import date
 from pathlib import Path
@@ -6,7 +6,7 @@ from pathlib import Path
 from PySide6.QtCore import QMarginsF, QIODevice, QRectF, QSaveFile, QUrl, Qt
 from PySide6.QtGui import (QColor, QDesktopServices, QFont, QFontMetricsF, QImage, QPageLayout, QPageSize, QPainter, QPainterPath,
                            QPdfWriter, QPen)
-from PySide6.QtWidgets import QCheckBox, QHBoxLayout, QLabel, QPushButton, QVBoxLayout
+from PySide6.QtWidgets import QCheckBox, QFileDialog, QHBoxLayout, QLabel, QLineEdit, QPushButton, QRadioButton, QVBoxLayout
 
 from gui import look, theme
 from gui.component_library import _artwork
@@ -201,11 +201,11 @@ def save_pdf(path: Path, project: str, scene, area: QRectF, chosen) -> None:
 
 
 class PrintDialog(GlassDialog):
-    """Asks what goes into the PDF, saves it, and says where it is."""
+    """Asks what goes into the PDF and which folder it goes to, saves it, and says where it is."""
 
-    def __init__(self, parent, write):
+    def __init__(self, parent, write, folder: Path):
         super().__init__(parent)
-        self._write, self.saved = write, None
+        self._write, self._default, self.saved = write, folder, None
         self.setWindowTitle("Print")
         self.setModal(True)
         page = QVBoxLayout(self)
@@ -220,7 +220,27 @@ class PrintDialog(GlassDialog):
             box.setChecked(True)
             box.toggled.connect(self._refresh)
             page.addWidget(box)
-        self.note = QLabel(f"Saved as a PDF in {exports_folder()}", self)
+        title = QLabel("Where should it be saved?", self)
+        title.setProperty("role", "title")
+        page.addWidget(title)
+        self.use_default = QRadioButton("Default folder", self)
+        self.use_other = QRadioButton("Another folder", self)
+        self.use_default.setChecked(True)
+        page.addWidget(self.use_default)
+        page.addWidget(self.use_other)
+        place = QHBoxLayout()
+        self.place = QLineEdit(self)
+        self.place.setReadOnly(True)
+        self.place.setAccessibleName("Folder of the PDF")
+        self.browse = QPushButton("Browse…", self)
+        self.browse.setAutoDefault(False)
+        self.browse.clicked.connect(self._browse)
+        place.addWidget(self.place, 1)
+        place.addWidget(self.browse)
+        page.addLayout(place)
+        self._other = theme.saved_settings().value("pdf_folder", "", str)
+        self.use_other.toggled.connect(self._folder_changed)
+        self.note = QLabel(self)
         self.note.setWordWrap(True)
         self.note.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
         self.note.setMinimumWidth(420)
@@ -241,13 +261,37 @@ class PrintDialog(GlassDialog):
         for button in (close, self.open_button, self.save_button):
             row.addWidget(button)
         page.addLayout(row)
+        self._folder_changed()
+
+    def folder(self) -> Path | None:
+        """Where the PDF goes, or None while no other folder is chosen."""
+        if self.use_default.isChecked():
+            return self._default
+        return Path(self._other) if self._other else None
+
+    def _folder_changed(self) -> None:
+        if self.use_other.isChecked() and not self._other:
+            self._browse()
+        folder = self.folder()
+        self.place.setText(str(folder or ""))
+        self.place.setToolTip(str(folder or ""))
+        self.browse.setEnabled(self.use_other.isChecked())
+        self._refresh()
+
+    def _browse(self) -> None:
+        chosen = QFileDialog.getExistingDirectory(self, "Save the PDF in", self._other or str(Path.home()))
+        if chosen:
+            self._other = chosen
+            theme.saved_settings().setValue("pdf_folder", chosen)
+            self.place.setText(chosen)
+        self._refresh()
 
     def _refresh(self) -> None:
-        self.save_button.setEnabled(any(box.isChecked() for box in self.boxes.values()))
+        self.save_button.setEnabled(self.folder() is not None and any(box.isChecked() for box in self.boxes.values()))
 
     def _save(self) -> None:
         try:
-            self.saved = self._write({name for name, box in self.boxes.items() if box.isChecked()})
+            self.saved = self._write({name for name, box in self.boxes.items() if box.isChecked()}, self.folder())
         except OSError as exc:
             self.note.setText(f"The PDF could not be saved: {exc}")
             return

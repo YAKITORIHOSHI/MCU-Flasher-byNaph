@@ -30,6 +30,7 @@ The hub keeps what it solved, because a sketch repeats the same states all the t
 
 - A board or module also runs from a net behind a diode, a rectifier, a regulator or a resistor. `sim/pinhub.py::PinHub.feed` tells the lowest voltage that such a net kept through its ripple, and `sim/engine.py::SimulatorEngine._feed` decides from it what runs.
 - What runs is a load on that net, as large as `sim/engine.py::SimulatorEngine._takes` says, so the voltage sags as on a bench. What is off or burned takes next to nothing.
+- The 5V pin starts a board from 4.0 V, `sim/power.py::BOARD_5V`, because the regulators of real boards make 3 V or more from it. An Uno's own pins then drive no higher than that.
 - Something that already runs keeps going down to `sim/power.py::KEEPS_RUNNING` of its lowest voltage, or a board would switch on and off with its own load.
 - A pressed button or a turned meter builds the nets anew. `sim/pinhub.py::PinHub._paths` carries the last reading of every path over, because a path without a reading counts as 0 V and would restart the board.
 - When USB is unplugged, `sim/pinhub.py::PinHub.release` stops driving each supply pin and reads it at once, so a board whose supply is up runs on without a restart, and so does every display on that net. A voltage below `sim/pinhub.py::FEED_STEP` counts as none, or the rest in a capacitor would keep USB away.

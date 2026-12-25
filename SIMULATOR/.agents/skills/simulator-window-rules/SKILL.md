@@ -34,6 +34,7 @@ This is a part of `simulator-user-rules`. The same goes here: only the owner can
 - **Where:** `gui/parts_table.py::PartsTable`, `gui/printout.py::PrintDialog`, `gui/printout.py::save_pdf` and `gui/printout.py::exports_folder`.
 - **Guard:** `selftest/test_wiring.py::check_views`.
 - **Asked:** 2026-12-25, about a PDF, "the component table were cutted and not full." `gui/printout.py` now lays out each page for its own direction, and the guard reads the page sizes.
+- **Asked:** 2026-12-26, "Everytime the user exports the pdf of the project let them choose if on the default folder or another directory." The same window asks for it each time and starts at the default folder.
 - **Ours:** the table counts equal parts in one row. A PDF never replaces an older one, and the schematic in it is drawn as lines, so it stays sharp.
 
 ### The workspace on the right slides away

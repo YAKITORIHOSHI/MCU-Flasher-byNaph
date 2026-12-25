@@ -11,7 +11,8 @@ from sim.parts.base import choice_text
 from sim.parts.wireless import WIRELESS
 
 # The Inspector's card has a control for these already.
-HAVE_CONTROLS = {"pressed", "percent", "lux", "temperature", "humidity", "distance", "mode"}
+HAVE_CONTROLS = {"pressed", "percent", "lux", "temperature", "humidity", "distance", "mode",
+                 "bend", "force", "ppm", "show_control"}
 WIDTH, EDGE = 300, 8
 
 
@@ -42,7 +43,7 @@ class PartCard(_Sheet, QWidget):
         view.viewport().installEventFilter(self)
         self.hide()
 
-    def show_part(self, part, editable=True) -> None:
+    def show_part(self, part, editable=True, live=False) -> None:
         """Show one part, or nothing."""
         if part is self.part:
             return
@@ -75,7 +76,7 @@ class PartCard(_Sheet, QWidget):
         for button in card.findChildren(QPushButton):
             if button.property("circuitEdit") and self._editors:
                 button.hide()  # the rows above do the same without a dialog
-        self.refresh(editable)
+        self.refresh(editable, live)
         self._place()
 
     def _changed(self, name) -> None:
@@ -83,13 +84,14 @@ class PartCard(_Sheet, QWidget):
         if (value := property_value(info, editor)) != self.part.props.get(name, info.default):
             self.edited.emit(self.part.id, name, value)
 
-    def refresh(self, editable) -> None:
+    def refresh(self, editable, live=False) -> None:
         """Bring the readings up to date, and the values that changed somewhere else, such as on the part's own dial."""
         if self.part is None or self.isHidden():
             return
         for name, (info, editor) in self._editors.items():
-            editor.setEnabled(editable)
-            editor.setToolTip("" if editable else "Stop the simulation to change this")
+            changeable = editable or live and name in self.part.LIVE
+            editor.setEnabled(changeable)
+            editor.setToolTip("" if changeable else "Stop the simulation to change this")
             value = self.part.props.get(name, info.default)
             if property_value(info, editor) != value and not editor.hasFocus():
                 editor.blockSignals(True)

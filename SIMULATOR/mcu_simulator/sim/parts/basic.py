@@ -216,6 +216,49 @@ class ButtonPart(Part):
         return {"pressed": self.is_down, "held": self.held}
 
 
+class SlideSwitchPart(Part):
+    """Its middle pin connects to the one on the side where the slider is."""
+    KIND, LABEL = "slide-switch", "Slide switch"
+    SIZE = (80, 45)
+    RATED_AMPS = .5
+    LIVE = "position",
+    position = PropDef("choice", "left", "Slider", choices=["left", "right"])
+
+    def __init__(self, pid: str, props=None):
+        super().__init__(pid, props)
+        self._engine = None
+
+    def terminals(self):
+        return {"1": {"kind": "digital", "label": "1 (left)"}, "C": {"kind": "digital", "label": "Common"},
+                "2": {"kind": "digital", "label": "2 (right)"}}
+
+    def internal_connections(self):
+        return (("C", "1" if self.props["position"] == "left" else "2"),)
+
+    def fixed_connections(self):
+        return ()
+
+    def on_attached(self, engine) -> None:
+        self._engine = engine
+
+    def on_prop(self, name, value):
+        if self._engine is not None:
+            self._engine.contact_changed()
+
+    def state(self):
+        return {"position": self.props["position"]}
+
+
+class HeaderPart(Part):
+    """A row of sockets that stands in a breadboard and takes wires on top."""
+    KIND, LABEL = "header-8", "8-pin header"
+    SIZE = (125, 20)
+    ONLY_JOINS = True
+
+    def terminals(self):
+        return {str(pin): {"label": str(pin)} for pin in range(1, 9)}
+
+
 class _AnalogSupplyPart(PoweredPart):
     def _apply(self) -> None:
         voltage = self.supply_voltage
@@ -239,6 +282,7 @@ class PotPart(_AnalogSupplyPart):
     percent = PropDef("float", 50.0, "Position", minimum=0.0, maximum=100.0, step=1.0)
     SIZE = (115, 115)
     OUTPUT = "W"
+    LIVE = "percent",
     READINGS = OUTPUT,
     OHMS = 10_000.0
 
@@ -359,6 +403,67 @@ class ResistorPart(Part):
 
     def state(self):
         return {"ohms": self.resistance, "watts": self.props["watts"]}
+
+
+class _VariableResistor(Part):
+    """Two legs, and a resistance that follows what it measures."""
+    SIZE = (45, 90)
+    WATTS = .1
+
+    def terminals(self):
+        return {"1": {"kind": "digital", "label": "1"}, "2": {"kind": "digital", "label": "2"}}
+
+    def conductors(self):
+        return (("1", "2", self.resistance, 0.0),)
+
+    def on_prop(self, name, value):
+        if self.hub is not None and name in self.LIVE:
+            self.hub.resistance_changed(self.id)
+
+    def state(self):
+        return {**{name: self.props[name] for name in self.LIVE}, "ohms": self.resistance}
+
+
+class PhotoresistorPart(_VariableResistor):
+    KIND, LABEL = "photoresistor", "Photoresistor GL5528"
+    SIZE = (45, 75)
+    LIVE = "lux", "show_control"
+    lux = PropDef("float", 50.0, "Light level", minimum=0.0, maximum=100.0, step=1.0)
+    show_control = PropDef("bool", False, "Show control")
+
+    @property
+    def resistance(self) -> float:
+        """1 MΩ in the dark, 14 kΩ in a room and 200 Ω in the sun."""
+        return 10 ** (6 - 3.7 * self.props["lux"] / 100)
+
+
+class FlexSensorPart(_VariableResistor):
+    KIND, LABEL = "flex", "Flex sensor"
+    SIZE = (45, 330)
+    LIVE = "bend", "show_control"
+    bend = PropDef("float", 0.0, "Bend (°)", minimum=0.0, maximum=90.0, step=1.0)
+    show_control = PropDef("bool", False, "Show control")
+
+    @property
+    def resistance(self) -> float:
+        return 25_000 + 75_000 * self.props["bend"] / 90
+
+
+class ForceSensorPart(_VariableResistor):
+    KIND, LABEL = "force", "Force sensor FSR402"
+    SIZE = (105, 300)
+    LIVE = "force", "show_control"
+    force = PropDef("float", 0.0, "Force (N)", minimum=0.0, maximum=20.0, step=.1)
+    show_control = PropDef("bool", False, "Show control")
+
+    @property
+    def resistance(self) -> float:
+        """It feels nothing below 0.2 N. From there on its resistance falls about as the force grows."""
+        force = self.props["force"]
+        return 10e6 if force < .2 else 10_000 / force ** .9
+
+
+RESISTIVE_SENSORS = PhotoresistorPart, FlexSensorPart, ForceSensorPart
 
 
 class BreadboardPart(Part):
@@ -502,8 +607,10 @@ class BuzzerPart(Part):
 
 class LdrPart(_AnalogSupplyPart):
     KIND = "ldr"
-    LABEL = "Photoresistor"
+    LABEL = "Photoresistor module"
+    LIVE = "lux", "show_control"
     lux = PropDef("float", 50.0, "Light level", minimum=0.0, maximum=100.0, step=1.0)
+    show_control = PropDef("bool", False, "Show control")
     SIZE = (265, 94)
     OUTPUT = "S"
     READINGS = OUTPUT,
@@ -547,4 +654,4 @@ CATALOG.update({
     BuzzerPart.KIND: BuzzerPart,
     LdrPart.KIND: LdrPart,
 })
-CATALOG.update((board.KIND, board) for board in BREADBOARD_VARIANTS)
+CATALOG.update((part.KIND, part) for part in (*BREADBOARD_VARIANTS, *RESISTIVE_SENSORS, SlideSwitchPart, HeaderPart))

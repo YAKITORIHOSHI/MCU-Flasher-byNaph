@@ -37,7 +37,7 @@ from sim.pinhub import JUNCTION, MCU, board_pin
 
 PRACTICE = Path(__file__).resolve().parents[1] / "assistant" / "skills" / "simulator-parts" / "SKILL.md"
 LONGEST = 100  # seconds one command may wait, less than the time limit of the assistants' own tools
-LIVE = {"pot": {"percent"}, "ldr": {"lux"}, "dht11": {"temperature", "humidity"}, "dht22": {"temperature", "humidity"}, "hcsr04": {"distance"}}
+LIVE = {kind: {"temperature", "humidity"} for kind in ("dht11", "dht22")}
 
 
 class Refused(Exception):
@@ -617,7 +617,7 @@ class Commands:
     def _set(self, uid, values):
         window, part = self.window, self._part(uid)
         values = self._parsed(part, values)
-        if not self.scene.editable and values.keys() <= LIVE.get(part.KIND, set()):
+        if not self.scene.editable and values.keys() <= {*part.LIVE, *LIVE.get(part.KIND, ())}:
             for name, value in values.items():  # its slider in the Inspector
                 window._prop_changed(uid, name, value)
             return
@@ -919,6 +919,8 @@ class Commands:
         """screenshot [circuit|schematic|window]
         Save a picture of the whole map, the whole schematic or the window, and print its path."""
         if what == "window":
+            with self.window.engine_thread.lock:
+                self.window.view.draw_picture()  # a change that Qt still has to report would leave the map black here
             image = self.window.grab().toImage()
         elif what == "circuit":
             image = self._drawn(self.scene.itemsBoundingRect().adjusted(-20, -20, 20, 20), theme.map_color(),

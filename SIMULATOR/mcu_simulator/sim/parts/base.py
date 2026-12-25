@@ -37,7 +37,10 @@ class Part:
     on_esp_bus = False  # an ESP32 did
     READINGS = ()  # the pins that a board reads this part from
     LOAD_AMPS, SUPPLY_MIN = 0.0, 0.0  # a typical supply current, from the datasheet
+    GIVES = False  # a supply, so its readings are what it delivers
+    STACKS = False  # a battery: on the plus of another supply it adds to it
     STORES = False  # a capacitor: what lies between its terminals holds a charge
+    LIVE = ()  # the properties that a person changes on the map or in the Inspector while the circuit runs
     WATCHES = False  # acts at the moment when a charging net gets to one of its thresholds()
 
     def __init__(self, pid: str, props: dict | None = None):

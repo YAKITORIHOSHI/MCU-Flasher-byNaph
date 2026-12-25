@@ -39,6 +39,7 @@ This is a part of `simulator-user-rules`. The parts themselves are in `simulator
 - **Asked:** 2026-12-22, "DON'T START COMPONENTS OR DISPLAY ANYTHING IF THE SIMULATION WAS NOT YET RUNNING. E.g. DC PSU and LED".
 - **Where:** `gui/main_window.py::MainWindow._circuit_on` decides, `sim/engine.py::SimulatorEngine.set_live` switches the circuit, and a part asks `sim/parts/base.py::Part.live`.
 - **Guard:** `selftest/test_wiring.py::check_power_and_pins`.
+- **Also:** 2026-12-26, "Changes for AC/DC PSU behavior, they should have lighter color when the simulation is not running so that user may see what is the configuration of their external power." So a stopped supply shows what it is set to, on a paler display: `gui/canvas_items.py::paint_setting`. The function generator does the same.
 - **Ours:** Pause keeps the picture as it is, and the supply's knobs can be set while stopped.
 
 ### Boards have a red power light, and TX and RX lights that work
@@ -126,7 +127,7 @@ This is a part of `simulator-user-rules`. The parts themselves are in `simulator
 - **Where:** `sim/pinhub.py::PinHub.feed`, `sim/engine.py::SimulatorEngine._feed` and `sim/power.py::resolve_power`.
 - **Guard:** `selftest/test_components.py::test_supply_behind_parts` and `selftest/test_wiring.py::check_alternating_charges`.
 - **Ours:** the board loads the supply, so a resistor that is too large leaves it off, and the board says which voltage it gets.
-- **Also:** 2026-12-25, "Everytime I interact on other components such as Push Button or even Multimeter, the TFT blinks or throttle." The board behind the rectifier restarted at each click. The same test turns a meter and checks that it runs on.
+- **Also:** 2026-12-25, "Everytime I interact on other components such as Push Button or even Multimeter, the TFT blinks or throttle." The board behind the rectifier restarted at each click. The same test turns a meter and checks that it runs on. On 2026-12-26, with a picture of 4.56 V at the VIN of an ESP32-S3: "The ESP32-S3 or other MCU cannot be powered this way but NO it should be powered on stable just like this". A board now starts from 4.0 V at its 5V pin, `sim/power.py::BOARD_5V`, and the same test runs every board from 5 V AC.
 
 ### A board goes on when USB comes and goes beside another supply
 

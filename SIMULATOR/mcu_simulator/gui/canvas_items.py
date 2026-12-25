@@ -32,7 +32,6 @@ from sim.esp32 import ESP_BOARDS
 from sim.pinhub import MCU
 from sim.power import ATTINYS
 from sim.parts import create_part
-from sim.parts.analog import REGULATORS
 from sim.parts.basic import BreadboardPart
 from sim.parts.diodes import DIODES
 from sim.parts.integrated import ACSupply, DCSupply, LogicIC
@@ -50,7 +49,7 @@ WOKWI_VERSION = _ATLAS["version"]
 WOKWI_ART = _ATLAS["assets"]
 
 PIN_NAMES = {
-    "led": {"K": "C"}, "button": {"P": "1.l", "P2": "1.r", "C": "2.r", "C2": "2.l"}, "pot": {"W": "SIG"},
+    "led": {"K": "C"}, "button": {"P": "1.l", "P2": "1.r", "C": "2.r", "C2": "2.l"},
     "ldr": {"S": "AO"}, "buzzer": {"S": "2", "GND": "1"},
     "servo": {"SIG": "PWM", "VCC": "V+", "GND": "GND"},
     "dht22": {"DATA": "SDA"},
@@ -309,6 +308,15 @@ class PartItem(StressMarks, QGraphicsObject):
 
     def pads(self) -> list[Pad]:
         return self._pads
+
+    # What a person moves on the map itself. Each gives the properties to change, as {name: value}.
+    def handle_at(self, local) -> str | None:
+        """What a press here takes hold of, until the button is let go."""
+        return None
+
+    def click_settings(self, local) -> dict:
+        """What a click here changes."""
+        return {}
 
     def refresh(self) -> None:
         state, live = self.part.state(), self.part.live
@@ -604,21 +612,6 @@ class ButtonItem(PartItem):
             painter.drawEllipse(rect.center(), 13, 13)
 
 
-class PotItem(PartItem):
-    def draw_body(self, painter, rect):
-        state = self.part.state()
-        box = _art_box("pot", rect)
-        _paint_art(painter, "pot", box)
-        pivot = _art_point("pot", box, WOKWI_ART["pot"]["pivot"])
-        start, end = WOKWI_ART["pot"]["degrees"]
-        painter.save()
-        painter.translate(pivot)
-        painter.rotate(start + (end - start) * state["percent"] / 100)
-        painter.translate(-pivot)
-        _paint_art(painter, "pot-mark", box)
-        painter.restore()
-
-
 class PrintedItem(PartItem):
     """A part whose drawing follows from its values, in `gui/component_art.py`."""
 
@@ -900,19 +893,21 @@ class ServoItem(PartItem):
             painter.restore()
 
 
+def row(x, y, *names) -> dict:
+    """Pins in one row, a breadboard's hole apart."""
+    return {name: (x + PITCH * place, y) for place, name in enumerate(names)}
+
+
 class ModuleItem(PartItem):
-    """A module with one row of pins. In its drawing a unit is a unit of the map."""
-    ART = {  # the drawing, the first pin, and the names of the row
-        "dht11": ("SENSORS/dht11.svg", (15, 125), ("VCC", "DATA", "NC", "GND")),
-        "hcsr04": ("SENSORS/hc-sr04.svg", (105, 140), ("VCC", "TRIG", "ECHO", "GND")),
-        "oled": ("OLED/ssd1306-0.96.svg", (60, 10), ("GND", "VCC", "SCL", "SDA")),
-        **{part.KIND: (f"INTEGRATED-CIRCUITS/{part.ART}.svg", (15, 105), tuple(pin for pin, _ in part.PINS)) for part in REGULATORS},
+    """A part with its own drawing, in which a unit is a unit of the map."""
+    ART = {  # the drawing, and where its pins are
+        "dht11": ("SENSORS/dht11.svg", row(15, 125, "VCC", "DATA", "NC", "GND")),
+        "oled": ("OLED/ssd1306-0.96.svg", row(60, 10, "GND", "VCC", "SCL", "SDA")),
     }
 
     def _layout_pads(self) -> None:
-        _, (x, y), row = self.ART[self.part.KIND]
-        self._pads = [Pad(name, QPointF(x + PITCH * row.index(name), y), info["label"])
-                      for name, info in self.part.terminals().items()]
+        spots = self.ART[self.part.KIND][1]
+        self._pads = [Pad(name, QPointF(*spots[name]), info["label"]) for name, info in self.part.terminals().items()]
 
     def draw_body(self, painter, rect):
         _draw_svg(painter, _component_svg(self.ART[self.part.KIND][0]), rect)
@@ -1083,19 +1078,15 @@ PART_ITEM_CLASSES = {
     "led": LedItem,
     "rgbled": RgbLedItem,
     "button": ButtonItem,
-    "pot": PotItem,
     "resistor": ResistorItem,
     **{diode.KIND: DiodeItem for diode in DIODES},
     **dict.fromkeys(CapacitorItem.CASES, CapacitorItem),
     "buzzer": BuzzerItem,
-    "ldr": PartItem,
     "servo": ServoItem,
     "servo-360": ServoItem,
     "dht11": ModuleItem,
     "dht22": PartItem,
-    "hcsr04": ModuleItem,
     "oled": OledItem,
-    **{part.KIND: ModuleItem for part in REGULATORS},
     "lcd": LcdItem,
     "lcd-i2c": LcdItem,
 }
@@ -1134,6 +1125,23 @@ class ICItem(PartItem):
         _draw_svg(painter, _component_svg(f"INTEGRATED-CIRCUITS/{self.part.MODEL.asset}.svg"), self.art_rect())
 
 
+def paint_setting(painter, display: QRectF, setting: str, label: str, chosen=False) -> None:
+    """The screen of an instrument while the circuit is stopped: paler than in a run, with what it is set to."""
+    painter.setPen(Qt.PenStyle.NoPen)
+    painter.setBrush(QColor(255, 255, 255, 120))
+    painter.drawRoundedRect(display, .5, .5)
+    font = QFont(painter.font())
+    font.setWeight(QFont.Weight.DemiBold)
+    font.setPixelSize(15)
+    painter.setFont(font)
+    painter.setPen(QColor("#2b6cb0" if chosen else "#5d6b71"))
+    painter.drawText(display.adjusted(0, 1, 0, -12), Qt.AlignmentFlag.AlignCenter, setting)
+    font.setPixelSize(10)
+    painter.setFont(font)
+    painter.setPen(QColor("#8b979c"))
+    painter.drawText(display.adjusted(0, 19, 0, 0), Qt.AlignmentFlag.AlignCenter, label)
+
+
 def supply_reading(value, unit):
     if value is None:
         return f"— {unit}"
@@ -1142,16 +1150,11 @@ def supply_reading(value, unit):
     return f"{value:.1f} {unit}"
 
 
-class DCSupplyItem(PartItem):
-    PLUGS = False
-    KNOBS = (("voltage", "volts", "V", "CV", 116),
-             ("current_limit", "amps", "A", "CC", 274),
-             ("power_limit", "watts", "W", "CP", 432))
-    KNOB_X = 486
-    KNOB_SWEEP = 270
-    SCROLL_STEP = .1  # what one wheel notch changes, on every knob of every supply
-    DIAL_STEPS = {"power_limit": 1.0}
-    PANEL = {}  # texts of the drawing that this supply prints differently
+class DialItem(PartItem):
+    """A part with knobs. The rim turns them, and so does a drag from the middle or the wheel."""
+    KNOB_SWEEP = 270  # degrees from one end to the other
+    SCROLL_STEP = .1  # what one wheel notch changes, on every knob of every part
+    LOGARITHMIC = ()  # the knobs whose number grows tenfold over equal parts of the way
 
     def __init__(self, part, parent=None):
         super().__init__(part, parent)
@@ -1161,33 +1164,43 @@ class DCSupplyItem(PartItem):
         self._readout_timer.setSingleShot(True)
         self._readout_timer.timeout.connect(lambda: self.show_setting(None))
 
-    def _panel_point(self, x, y):
-        w, h = self.part.SIZE
-        return QPointF(w * x / 640, h * y / 650)
-
-    def _layout_pads(self):
-        self._pads = [Pad(name, self._panel_point(x, 580), info["label"])
-                      for x, (name, info) in zip((289, 342), self.part.terminals().items())]
-
-    def _panel_coords(self, local):
-        w, h = self.part.SIZE
-        return local.x() * 640 / w, local.y() * 650 / h
+    def dials(self) -> dict:
+        """{property: (the middle of its knob, how far from there a press takes it)}"""
+        raise NotImplementedError
 
     def control_at(self, local):
-        x, y = self._panel_coords(local)
-        if QRectF(56, 555, 132, 50).contains(x, y):
-            return "enabled"
-        return next((name for name, _, _, _, row in self.KNOBS if math.hypot(x - self.KNOB_X, y - row) <= 60), None)
+        return next((name for name, (middle, reach) in self.dials().items()
+                     if math.hypot(local.x() - middle.x(), local.y() - middle.y()) <= reach), None)
 
     def dial_angle(self, control, local):
-        row = next(row for name, _, _, _, row in self.KNOBS if name == control)
-        x, y = self._panel_coords(local)
-        dx, dy = x - self.KNOB_X, y - row
-        return math.degrees(math.atan2(dy, dx)) if math.hypot(dx, dy) >= 22 else None
+        middle, reach = self.dials()[control]
+        away = local - middle
+        return math.degrees(math.atan2(away.y(), away.x())) if math.hypot(away.x(), away.y()) >= .37 * reach else None
 
-    @classmethod
-    def dial_step(cls, control):
-        return cls.DIAL_STEPS.get(control, .1)
+    def _field(self, control):
+        return getattr(type(self.part), control)
+
+    def dial_share(self, control) -> float:
+        """How far the knob is turned, from 0 to 1."""
+        field, value = self._field(control), self.part.props[control]
+        if field.choices:
+            return field.choices.index(value) / (len(field.choices) - 1)
+        if control in self.LOGARITHMIC:
+            return math.log(value / field.minimum) / math.log(field.maximum / field.minimum)
+        return (value - field.minimum) / (field.maximum - field.minimum)
+
+    def dial_value(self, control, share):
+        """What the knob sets there."""
+        field, share = self._field(control), min(1.0, max(0.0, share))
+        if field.choices:
+            return field.choices[round(share * (len(field.choices) - 1))]
+        if control in self.LOGARITHMIC:
+            return float(f"{field.minimum * (field.maximum / field.minimum) ** share:.3g}")
+        return round(field.minimum + share * (field.maximum - field.minimum), 3 if field.step == .001 else 2)
+
+    def dial_step(self, control) -> float:
+        """The share of the way for each point of a drag from the middle."""
+        return .005
 
     def show_setting(self, control, *, linger=False):
         self.adjusting = control
@@ -1198,9 +1211,8 @@ class DCSupplyItem(PartItem):
         self.update()
 
     def setting_text(self, control):
-        field = getattr(type(self.part), control)
-        unit = next(unit for name, _, unit, _, _ in self.KNOBS if name == control)
-        return f"{field.label.partition(' (')[0]} · {self.part.props[control]:g} {unit}"
+        value = self.part.props[control]
+        return f"{self._field(control).label.partition(' (')[0]} · {value if isinstance(value, str) else format(value, 'g')}"
 
     def scroll_setting(self, control, steps):
         """Move one exact step per wheel notch, however finely or quickly the wheel reports it."""
@@ -1210,8 +1222,13 @@ class DCSupplyItem(PartItem):
         if abs(notch) < 1 - 1e-6:
             self._scroll_notch = notch
             return value
-        field = getattr(type(self.part), control)
-        return min(field.maximum, max(field.minimum, round(value + math.copysign(self.SCROLL_STEP, notch), 3)))
+        field = self._field(control)
+        if field.choices:
+            return field.choices[min(len(field.choices) - 1, max(0, field.choices.index(value) + (1 if notch > 0 else -1)))]
+        return min(field.maximum, max(field.minimum, round(value + math.copysign(self.scroll_step(control), notch), 3)))
+
+    def scroll_step(self, control) -> float:
+        return self.SCROLL_STEP
 
     def hoverMoveEvent(self, event):
         super().hoverMoveEvent(event)
@@ -1221,11 +1238,54 @@ class DCSupplyItem(PartItem):
             self.setToolTip("Turn output off" if self.part.props["enabled"] else "Turn output on")
         elif control is not None:
             self.setCursor(Qt.CursorShape.PointingHandCursor)
-            label = getattr(type(self.part), control).label
-            self.setToolTip(f"{label} · {self.part.props[control]:g}\nTurn the rim, drag the center, or scroll by "
-                            f"{self.SCROLL_STEP:g}. Double-click for exact values.")
+            scroll = "one position" if self._field(control).choices else f"{self.SCROLL_STEP:g}"
+            self.setToolTip(f"{self.setting_text(control)}\nTurn the rim, drag the center, or scroll by "
+                            f"{scroll}. Double-click for exact values.")
         else:
+            self.unsetCursor()
             self.setToolTip("")
+
+    def paint_marker(self, painter, control, away, size=1.25):
+        """The dot on a knob, this far from its middle."""
+        middle = self.dials()[control][0]
+        angle = math.radians(135 + self.KNOB_SWEEP * self.dial_share(control))
+        painter.setPen(QPen(QColor("#c5c9cd"), .28))
+        painter.setBrush(QColor("#484c50"))
+        painter.drawEllipse(middle + QPointF(away * math.cos(angle), away * math.sin(angle)), size, size)
+
+
+class DCSupplyItem(DialItem):
+    PLUGS = False
+    KNOBS = (("voltage", "volts", "V", "CV", 116),
+             ("current_limit", "amps", "A", "CC", 274),
+             ("power_limit", "watts", "W", "CP", 432))
+    KNOB_X = 486
+    DIAL_STEPS = {"power_limit": 1.0}
+    PANEL = {}  # texts of the drawing that this supply prints differently
+
+    def _panel_point(self, x, y):
+        w, h = self.part.SIZE
+        return QPointF(w * x / 640, h * y / 650)
+
+    def _layout_pads(self):
+        self._pads = [Pad(name, self._panel_point(x, 580), info["label"])
+                      for x, (name, info) in zip((289, 342), self.part.terminals().items())]
+
+    def dials(self):
+        reach = self.part.SIZE[0] * 60 / 640
+        return {name: (self._panel_point(self.KNOB_X, row), reach) for name, _, _, _, row in self.KNOBS}
+
+    def control_at(self, local):
+        if QRectF(self._panel_point(56, 555), self._panel_point(188, 605)).contains(local):
+            return "enabled"
+        return super().control_at(local)
+
+    def dial_step(self, control):
+        field = self._field(control)
+        return self.DIAL_STEPS.get(control, .1) / (field.maximum - field.minimum)
+
+    def setting_text(self, control):
+        return f"{super().setting_text(control)} {next(unit for name, _, unit, _, _ in self.KNOBS if name == control)}"
 
     @classmethod
     @cache
@@ -1260,21 +1320,15 @@ class DCSupplyItem(PartItem):
         setting_font.setWeight(QFont.Weight.DemiBold)
         setting_font.setPixelSize(11)
         for (control, output, unit, mode, row), setting in zip(self.KNOBS, state["settings"]):
-            limit = getattr(type(self.part), control).maximum
-            angle = math.radians(135 + self.KNOB_SWEEP * setting / limit)
-            marker = self._panel_point(self.KNOB_X + 32 * math.cos(angle), row + 32 * math.sin(angle))
-            painter.setPen(QPen(QColor("#c5c9cd"), .28))
-            painter.setBrush(QColor("#484c50"))
-            painter.drawEllipse(marker, 1.25, 1.25)
+            self.paint_marker(painter, control, 8.85)
             if state["mode"] and mode == state["mode"]:
                 painter.setPen(Qt.PenStyle.NoPen)
                 painter.setBrush(QColor("#186e45"))
                 painter.drawEllipse(self._panel_point(548, row - 56), 1.55, 1.55)
             display = QRectF(self._panel_point(64, row - 58), self._panel_point(378, row + 58))
+            label = "Limit" if control.endswith("limit") else "Target"
             if not self.part.live:
-                painter.setPen(Qt.PenStyle.NoPen)
-                painter.setBrush(QColor("#23292c"))  # an unlit screen
-                painter.drawRoundedRect(display, .5, .5)
+                paint_setting(painter, display, supply_reading(setting, unit), label, self.adjusting == control)
                 continue
             painter.setFont(reading_font)
             painter.setPen(QColor("#123721"))
@@ -1282,7 +1336,6 @@ class DCSupplyItem(PartItem):
                              supply_reading(state[output], unit))
             painter.setFont(setting_font)
             painter.setPen(QColor("#193a60" if self.adjusting == control else "#3c4c51"))
-            label = "Limit" if control.endswith("limit") else "Target"
             painter.drawText(display.adjusted(0, 19, 0, 0), Qt.AlignmentFlag.AlignCenter,
                              f"{label} {supply_reading(setting, unit)}")
 
@@ -1427,9 +1480,9 @@ def make_part_item(part) -> PartItem:
         return BreadboardItem(part)
     if isinstance(part, LogicIC):
         return ICItem(part)
-    if isinstance(part, DCSupply):
+    if part.KIND == DCSupply.KIND:
         return DCSupplyItem(part)
-    if isinstance(part, ACSupply):
+    if part.KIND == ACSupply.KIND:
         return ACSupplyItem(part)
     if isinstance(part, MultimeterPart):
         return MultimeterItem(part)
@@ -2153,9 +2206,6 @@ class WireItem(QGraphicsItem):
         pen.setJoinStyle(Qt.PenJoinStyle.RoundJoin)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
         painter.setBrush(Qt.BrushStyle.NoBrush)
-        if abs(color.lightnessF() - theme.map_color().lightnessF()) < .2:
-            painter.setPen(QPen(QColor(theme.muted_color()), 4.2, Qt.PenStyle.SolidLine, pen.capStyle(), pen.joinStyle()))
-            painter.drawPath(path)  # white on a light map, or black on a dark one, would not be seen without an edge
         painter.setPen(pen)
         painter.drawPath(path)
 
@@ -2170,3 +2220,6 @@ class WireItem(QGraphicsItem):
         painter.setBrush(color)
         for x, y in self._junctions:
             painter.drawEllipse(QPointF(x, y), 4, 4)
+
+
+from gui import part_items  # noqa: E402,F401  the parts with moving pieces, which add themselves to PART_ITEM_CLASSES

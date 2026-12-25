@@ -6,7 +6,6 @@ from PySide6.QtWidgets import QFormLayout, QGroupBox, QLabel, QPushButton, QVBox
 from gui import theme
 from gui.panels import SteadyLabel
 from sim.parts.basic import BreadboardPart
-from sim.parts.integrated import SUPPLIES
 from sim.pinhub import MCU, native_pin
 
 SIGNAL, SUPPLY, GROUND = range(3)
@@ -30,7 +29,7 @@ def boards_by_part(hub, parts, wired) -> dict:
                for uid, part in parts.items()}
     joined = {}
     for uid, nets in nets_of.items():
-        if isinstance(parts[uid], SUPPLIES):
+        if parts[uid].GIVES:
             rails |= nets
         elif not isinstance(parts[uid], BreadboardPart):
             for net in nets:

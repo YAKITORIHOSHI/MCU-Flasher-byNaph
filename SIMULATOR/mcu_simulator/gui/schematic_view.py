@@ -8,7 +8,7 @@ from math import hypot
 from statistics import median
 
 from PySide6.QtCore import QPointF, QRectF, Qt
-from PySide6.QtGui import QColor, QFontMetricsF, QPainterPath, QPen, QTransform
+from PySide6.QtGui import QColor, QFont, QFontMetricsF, QPainterPath, QPen, QTransform
 from PySide6.QtSvg import QSvgRenderer
 
 from gui.canvas_items import MODEL_ART
@@ -17,11 +17,16 @@ from gui.schematic_routes import (CHOICES, LEAD, Link, Tree, attach, blocked, do
 from gui.wire_routes import project_on_segment, route_via, route_wire
 from main.qt.sketch_tools.wiring_scene import Segment, _label, _trace_paths
 from sim.avr.machine import BOARD_PINS, UNO_3V3, UNO_GROUND, UNO_RESET, UNO_VCC, UNO_VIN
-from sim.parts.basic import BreadboardPart, ResistorPart
+from sim.parts.basic import RESISTIVE_SENSORS, BreadboardPart, ResistorPart
+from sim.parts.batteries import BATTERIES
 from sim.parts.capacitors import CAPACITORS
 from sim.parts.diodes import DIODES
 from sim.parts.analog import Regulator
+from sim.parts.instruments import FunctionGeneratorPart
 from sim.parts.integrated import SUPPLIES, ACSupply, DCSupply, LogicIC
+from sim.parts.motors import MOTORS, RELAYS
+from sim.parts.segments import SevenSegmentPart
+from sim.parts.transistors import TRANSISTORS, Lm317Part
 from sim.parts.wireless import WIRELESS
 from sim.pinhub import MCU, board_pin
 
@@ -45,10 +50,29 @@ _LEAD_ART = {
     "diode-tvs": "Diode-COM-Zener",
     **{part.KIND: f"Capacitor-IEEE-{'P' if part.POLARIZED else 'NonP'}olarized" for part in CAPACITORS},
     "button": "Switch-COM-Pushbutton-NO",
+    "slide-switch": "Switch-COM-SPDT",
+    "npn": "Transistor-COM-BJT-NPN",
+    "pnp": "Transistor-COM-BJT-PNP",
+    "nmos": "Transistor-COM-MOSFET-N-Enhancement",
+    "pmos": "Transistor-COM-MOSFET-P-Enhancement",
+    "photoresistor": "Resistor-IEEE-Photoresistor",
+    "flex": "Resistor-IEEE-Rheostat",
+    "force": "Resistor-IEEE-Rheostat",
+    "battery-9v": "Source-COM-Battery-Multiple",
+    "battery-aa": "Source-COM-Battery-Single",
+    "battery-cr2032": "Source-COM-Battery-Single",
+    **{motor.KIND: "Motor-COM-DC" for motor in MOTORS},
     "pot": "Resistor-IEEE-Potentiometer",
     "buzzer": "Audio-COM-Buzzer",
     DCSupply.KIND: "Source-COM-DC",
     ACSupply.KIND: "Source-COM-AC",
+    FunctionGeneratorPart.KIND: "Source-COM-AC",
+}
+# Where a symbol's pins are, from its middle, when they are not on its left, right and bottom side in that order.
+_LEADS = {
+    "slide-switch": {"C": (-1, 0), "1": (1, -.5), "2": (1, .5)},
+    **{kind: {"B": (-1, 0), up: (1 / 3, -1), down: (1 / 3, 1)} for kind, up, down in (("npn", "C", "E"), ("pnp", "E", "C"))},
+    **{kind: {"G": (-1, 0), up: (1 / 3, -1), down: (1 / 3, 1)} for kind, up, down in (("nmos", "D", "S"), ("pmos", "S", "D"))},
 }
 _MODULE_ART = {"ldr": "Resistor-IEEE-Photoresistor", "rgbled": "Diode-COM-LED"}
 
@@ -59,7 +83,10 @@ _PIN_LABELS = {
 _UNO_PINS = (UNO_VIN, UNO_VCC, UNO_3V3, UNO_RESET, UNO_GROUND, *BOARD_PINS)
 _REFERENCES = {"resistor": "R", "ldr": "R", "pot": "R", "led": "D", "rgbled": "D",
                **{diode.KIND: "D" for diode in DIODES}, **{capacitor.KIND: "C" for capacitor in CAPACITORS},
-               "button": "SW", "servo": "M", "servo-360": "M", "buzzer": "BZ",
+               "button": "SW", "slide-switch": "SW", "servo": "M", "servo-360": "M", "buzzer": "BZ", "header-8": "J",
+               **{part.KIND: "R" for part in RESISTIVE_SENSORS}, **{part.KIND: "Q" for part in TRANSISTORS},
+               **{part.KIND: "M" for part in MOTORS}, **{part.KIND: "K" for part in RELAYS},
+               **{part.KIND: "BT" for part in BATTERIES}, FunctionGeneratorPart.KIND: "V",
                **{supply.KIND: "V" for supply in SUPPLIES}}
 
 
@@ -227,6 +254,9 @@ def _device_symbol(part, reference):
     if isinstance(part, Regulator):
         pads = {pin: ((part.id, pin), label, str(number)) for number, (pin, label) in enumerate(part.PINS, 1)}
         return _boxed_symbol(f"{reference} · {part.LABEL.partition(' ')[0]}", "ic-regulator", [pads["VCC"], pads["GND"]], [pads["V+"]], 90)
+    if isinstance(part, Lm317Part):
+        pads = {pin: ((part.id, pin), label, str(number)) for number, (pin, label) in enumerate(part.PINS, 1)}
+        return _boxed_symbol(f"{reference} · LM317", "ic-regulator", [pads["IN"], pads["ADJ"]], [pads["OUT"]], 90)
     name = part.spec().partition(",")[0] if isinstance(part, (ResistorPart, *CAPACITORS)) else part.LABEL
     title = f"{reference} · {name}"
     if kind in SERVO_KINDS:
@@ -239,9 +269,13 @@ def _device_symbol(part, reference):
     if kind in _LEAD_ART:
         half = SYMBOL_SIZE / 2
         keys = part.terminals()
+        if (leads := _LEADS.get(kind)) is not None:
+            pins = [_Pin((part.id, key), key, QPointF(x, y) * half, QPointF(0, y) if abs(y) == 1 else QPointF(x, 0))
+                    for key, (x, y) in leads.items()]
+            return _Symbol(title, kind, QRectF(-half, -half, SYMBOL_SIZE, SYMBOL_SIZE), pins)
         if kind == "pot":
             keys = ("VCC", "GND", "W")
-        elif isinstance(part, SUPPLIES) or getattr(part, "POLARIZED", False):
+        elif part.GIVES or getattr(part, "POLARIZED", False):
             keys = reversed(keys)  # the symbol has its plus on the right
         elif kind == "button":
             # Both legs of a side are one contact, so the symbol shows the one that has a wire.
@@ -252,6 +286,11 @@ def _device_symbol(part, reference):
                 for key, direction in zip(keys, (QPointF(-1, 0), QPointF(1, 0), QPointF(0, 1)))]
         return _Symbol(title, kind, QRectF(-half, -half, SYMBOL_SIZE, SYMBOL_SIZE), pins,
                        rotation=90 if kind == "button" else 0)
+    if isinstance(part, (*RELAYS, SevenSegmentPart)):  # its contacts are on the other side
+        sides = [], []
+        for key in part.terminals():
+            sides[key.startswith(("NO", "COM", "NC"))].append(((part.id, key), key, ""))
+        return _boxed_symbol(title, kind, *sides, max(138, 20 + QFontMetricsF(QFont()).horizontalAdvance(title)))
     return _boxed_symbol(title, kind, [((part.id, key), key, "") for key in part.terminals()], [], 138)
 
 
@@ -378,7 +417,7 @@ class CircuitSchematic:
         for uid, symbol in zip(circuit.boards, boards):
             symbol.uid = uid
         parts = [item.part for item in circuit.part_items.values()  # nothing joins a wireless part to the drawing
-                 if not isinstance(item.part, (BreadboardPart, *WIRELESS))]
+                 if item.part.terminals() and not isinstance(item.part, (BreadboardPart, *WIRELESS))]
         devices, names = [], references(circuit)
         for part in parts:
             devices.append(_device_symbol(part, names[part.id]))
@@ -410,11 +449,13 @@ class CircuitSchematic:
         self.nets = {net: [] for net, ends in grouped.items() if len(ends) > 1}
         self.pin_nets = {key: net for net, ends in grouped.items() if net in self.nets for key in ends}
         ground_pins = [(MCU, board_pin(uid, UNO_GROUND)) for uid in circuit.boards]
-        ground_pins.extend((part.id, "GND") for part in parts if isinstance(part, (*SUPPLIES, Regulator)))
+        ground_pins.extend((part.id, "GND") for part in parts
+                           if isinstance(part, (*SUPPLIES, Regulator, FunctionGeneratorPart, *BATTERIES)) and getattr(part, "grounded", True))
         self.ground_nets = {str(terminal_nets[pin]) for pin in ground_pins if pin in terminal_nets} & self.nets.keys()
         supply_pins = [(MCU, board_pin(uid, pin)) for uid in circuit.boards for pin in (UNO_VIN, UNO_VCC, UNO_3V3)]
-        supply_pins.extend((part.id, next(iter(part.terminals()))) for part in parts if isinstance(part, SUPPLIES))
+        supply_pins.extend((part.id, next(iter(part.terminals()))) for part in parts if part.GIVES)
         supply_pins.extend((part.id, "V+") for part in parts if isinstance(part, Regulator))
+        supply_pins.extend((part.id, "OUT") for part in parts if isinstance(part, Lm317Part))
         supply_nets = self.ground_nets | {str(terminal_nets[pin]) for pin in supply_pins if pin in terminal_nets}
         self._supply_nets = supply_nets
         _layout_devices(boards, devices, self.pin_nets, supply_nets, direct)
@@ -860,6 +901,9 @@ class CircuitSchematic:
                 painter.save()
                 painter.setTransform(symbol.transform(), combine=True)
                 svg.render(painter, symbol.body)
+                if svg_name == "Motor-COM-DC":  # its letter stays upright
+                    painter.setTransform(symbol.transform().inverted()[0], combine=True)
+                    _label(painter, symbol.rect, "M", colors["ink"], size=15, bold=True, align=Qt.AlignmentFlag.AlignHCenter)
                 if symbol.kind == "button" and len(symbol.pins) == 1:
                     # The grounded contact is opposite the pin, so its mark turns with the symbol.
                     painter.translate(symbol.body.right(), 0)
