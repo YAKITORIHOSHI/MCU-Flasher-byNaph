@@ -3,7 +3,7 @@
 from PySide6.QtCore import QPointF, QRectF, Qt, Signal
 from PySide6.QtGui import QColor, QPainter, QPen, QTransform
 
-from gui import theme
+from gui import look, theme
 from main.qt.sketch_tools.wiring_canvas import WiringCanvas, _Viewport, _ZOOM_RATIO
 
 HINT = "Drag parts and wires to move them. Drag a pin's wire to another pin to rewire it. R rotates, M mirrors."
@@ -283,9 +283,11 @@ class SchematicViewport(_Viewport):
         with QPainter(self) as painter:
             painter.fillRect(event.rect(), theme.map_color())
         super().paintEvent(event)
+        with QPainter(self) as painter:
+            look.paint_well(painter, QRectF(self.rect()))
         if self.scene is None:
             return
-        accent = QColor(self.colors["accent"])
+        accent = QColor(theme.accent())
         with QPainter(self) as painter:
             painter.setRenderHint(QPainter.RenderHint.Antialiasing)
             painter.setWorldTransform(self.view_transform())

@@ -106,10 +106,8 @@ def main() -> int:
     out_dir = Path(__file__).resolve().parent
     for mode, name in (("light", "window_light.png"), ("default", "window_dark.png")):
         if mode != "light":
-            for i in range(window._theme_combo.count()):
-                if window._theme_combo.itemData(i) == mode:
-                    with patch.object(theme, "remember_theme"):
-                        window._theme_combo.setCurrentIndex(i)
+            with patch.object(theme, "remember_theme"):
+                window._theme_toggle.set_mode(mode)
             for _ in range(4):
                 app.processEvents()
         pix = window.grab()

@@ -62,6 +62,7 @@ class RouterCard(QWidget):
         self._boards.setSpacing(4)
         layout.addLayout(self._boards)
         self.settings = QPushButton("Network settings…")
+        self.settings.setProperty("look", "quiet")
         self.settings.setProperty("circuitEdit", True)
         self.settings.clicked.connect(settings)
         layout.addWidget(self.settings)
@@ -89,6 +90,7 @@ class RouterCard(QWidget):
             line.addWidget(name, 1)
             if one.page:
                 page = QPushButton("Open page")
+                page.setProperty("look", "quiet")
                 page.setToolTip("Open the web page of this board in your browser")
                 page.clicked.connect(lambda _on=False, uid=uid: open_board_page(part.air, uid))
                 line.addWidget(page)

@@ -79,6 +79,7 @@ Parts and ESP32 boards also stand in a breadboard: drop one on the holes and its
 | Undo, redo, copy, paste, delete | `Ctrl+Z`, `Ctrl+Y`, `Ctrl+C`, `Ctrl+V`, `Delete` |
 | Choose a wire's color | Right-click the wire. **Edit colors…** changes the list |
 | Hide the panel on the right | Click the slim handle beside it |
+| Switch between light and dark | Click the sun or the moon at the upper right |
 | Print | `Ctrl+P` |
 | Play or pause, reset, save, open | `F5`, `Ctrl+R`, `Ctrl+S`, `Ctrl+O` |
 

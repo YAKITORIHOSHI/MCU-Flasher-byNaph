@@ -180,7 +180,7 @@ def check_monaco(app) -> None:
         assert not text().startswith("//2"), "The undo steps stay with the board"
 
         for mode in ("light", "default"):
-            window._theme_combo.setCurrentIndex(window._theme_combo.findData(mode))
+            window._theme_toggle.set_mode(mode)
             QTest.qWait(50)
             ink = "getComputedStyle(document.querySelector('.view-line .mtk1') ?? document.body).color"
             assert script(ink), mode

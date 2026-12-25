@@ -13,11 +13,12 @@ description: The window of MCU Simulator. Covers the layout, MCU, Components and
   - Inspector follows the chosen board. It shows the board first, then a card for each part wired to it, then the wireless parts.
   - Components has the library and nothing else, at full height.
   - AI has MCU Flasher's assistant. See `simulator-assistant`.
-- Toolbar: project, Resources, Play, Pause, Stop, Reset, speed, theme, charge flow, the BETA tag and the status.
+- Toolbar: project, Resources, Play, Pause, Stop and Reset on a dark dock with the BETA tag, then speed and charge flow, and on the right the sun and moon and the status.
 
 | Piece | Code |
 | --- | --- |
 | Everything joined | `gui/main_window.py::MainWindow._build_ui` |
+| The toolbar with its dock, and the sun and moon | `gui/top_bar.py::TopBar`, `gui/top_bar.py::ThemeToggle` |
 | Scrolling board tabs | `gui/board_tabs.py::BoardTabs` |
 | Board Inspector, and the MCU tab without a board | `gui/inspector.py::BoardPanel`, `gui/inspector.py::NoBoard` |
 | Which parts belong to which board | `gui/inspector.py::boards_by_part` |
@@ -87,13 +88,18 @@ Compilers, emulators and the radio have their own processes or threads. `sim/net
 - `gui/code_editor.py::MonacoHost.fit` tells the page its size when it shows or resizes. Monaco measures once and then keeps the old width.
 - The last keystrokes reach the text field a moment after they are typed. Call `gui/code_editor.py::CodeEditor.sync` before you save, compile or compare a sketch.
 - Monaco itself is `../src/editor/bundle.js` and belongs to MCU Flasher. Change only the simulator's page, `gui/code_editor.html`.
-- `main.py` draws web pages without the graphics card, by setting QT_QUICK_BACKEND to `software`. The glass shows through Monaco that way, and it needs no graphics driver. Keep that setting.
+- `main.py` draws web pages without the graphics card, by setting QT_QUICK_BACKEND to `software`. The panel shows through Monaco that way, and it needs no graphics driver. Keep that setting.
 
 ## Look
 
-- Colors, glass and fonts come from `gui/theme.py`, which uses MCU Flasher's own theme so that the two apps match. Never write a color for text or a panel by hand.
+- `gui/palette.py` has every color of the light and the dark look, and `gui/theme.py` hands them out by what they are for, such as `gui/theme.py::accent` and `gui/theme.py::map_color`. Never write a color for text or a panel by hand.
+- `gui/look.py::stylesheet` styles the controls and comes after MCU Flasher's own stylesheet. `gui/look.py::install` puts our painters and tokens in place of MCU Flasher's glass, in this program alone, so its dialogs match too. It runs when `gui/theme.py` is imported, so import that before any window of `../main/qt`.
+- Give a button the property `look`: `key` for the one main action, `quiet` for a dotted outline. Without it, a button is a raised grey key.
+- `gui/look.py::paint_well` and `gui/look.py::paint_groove` draw a pressed-in area and an etched line on what we paint ourselves.
+- Red, green, orange and the one accent are for states and for small things. Everything else is grey.
 - `gui/theme.py::sim_icon` is the simulator's own icon, and `gui/theme.py::application` gives its windows their own taskbar button.
-- The map and the schematic have a nearly solid background, so that parts and wires stand out.
+- The map and the schematic have a solid background, so that parts and wires stand out. `gui/canvas_items.py::WireItem` draws an edge around a wire whose color is close to it, such as black on the dark map.
+- A PDF goes on white paper: draw what goes there inside `gui/theme.py::on_paper`, with the colors in `gui/look.py`'s PAPER.
 - Every change must be readable in all of `gui/theme.py::THEMES`.
 - Pictures of parts and boards are shown as they are, with no tint for hover or selection.
 

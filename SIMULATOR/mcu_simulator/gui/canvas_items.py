@@ -2019,9 +2019,9 @@ class WireItem(QGraphicsItem):
         pen.setJoinStyle(Qt.PenJoinStyle.RoundJoin)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
         painter.setBrush(Qt.BrushStyle.NoBrush)
-        if self.color_override is not None and abs(color.lightnessF() - theme.map_color().lightnessF()) < .1:
+        if abs(color.lightnessF() - theme.map_color().lightnessF()) < .2:
             painter.setPen(QPen(QColor(theme.muted_color()), 4.2, Qt.PenStyle.SolidLine, pen.capStyle(), pen.joinStyle()))
-            painter.drawPath(path)  # white on a light map would not be seen without an edge
+            painter.drawPath(path)  # white on a light map, or black on a dark one, would not be seen without an edge
         painter.setPen(pen)
         painter.drawPath(path)
 

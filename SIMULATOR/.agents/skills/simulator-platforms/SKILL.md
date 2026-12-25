@@ -41,7 +41,7 @@ Some things are built by us and shipped in `prebuilt/`, because a person's compu
 
 - One folder can be used by a Windows VM and its Linux host at the same time. `sim/host.py::runs_here` therefore looks inside a program before using it, and `sim/host.py::TAG` keeps the tools apart. Find tools through `sim/host.py::private_tool`, never by a fixed path.
 - `sim/host.py::PRIVATE_RUNTIME` holds prepared tools. `sim/host.py::build_cache` holds finished builds, and deleting it is safe. `sim/host.py::ESP_RUNTIME` holds the ESP32 compiler. Keep that path short on Windows, where the compiler cannot open a path over 260 characters.
-- The theme choice is kept by `gui/theme.py::remember_theme`, and the Charge flow choice is in the same `gui/theme.py::saved_settings`. A selftest that changes either gives QSettings a folder of its own.
+- The choice of light or dark is kept by `gui/theme.py::remember_theme`, as "light" or "default", and the Charge flow choice is in the same `gui/theme.py::saved_settings`. A selftest that changes either gives QSettings a folder of its own.
 
 ## Settings
 
@@ -57,7 +57,7 @@ Some things are built by us and shipped in `prebuilt/`, because a person's compu
 
 ## Shared with MCU Flasher
 
-Many files in `gui/` import from `../main` for the glass look, icons, menus, dialogs, wiring drawing area, project window, Resources and taskbar helpers. The sketch editor loads Monaco from `../src/editor/bundle.js`. Those files belong to the other app. Use them as they are. If one must change, ask the owner, because it changes that app too. `sim/host.py::arduino_cli` tries the Simulator's private Arduino CLI, MCU Flasher's copy, then PATH. The setup window lives in `bootstrap_window.py`.
+Many files in `gui/` import from `../main` for the icons, menus, dialogs, wiring drawing area, project window, Resources and taskbar helpers. The sketch editor loads Monaco from `../src/editor/bundle.js`. Those files belong to the other app. Use them as they are. If one must change, ask the owner, because it changes that app too. `sim/host.py::arduino_cli` tries the Simulator's private Arduino CLI, MCU Flasher's copy, then PATH. The setup window lives in `bootstrap_window.py`.
 
 ## Habits that keep it working everywhere
 
