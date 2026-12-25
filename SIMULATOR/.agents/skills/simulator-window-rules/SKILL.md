@@ -101,7 +101,7 @@ This is a part of `simulator-user-rules`. The same goes here: only the owner can
 
 - **Asked:** 2026-12-25, "Let's revise how '/exit' works on AI CLI, instead of restarting it just make it return to the AI CLI selection and then dispose that session."
 - **Where:** MCU Flasher's own panels, which this window uses: `../main/qt/posix_ai_panel.py`, `../main/qt/ai_panel.py` and `../src/modules/dedicated_AI.py`.
-- **Guard:** MCU Flasher's `../direct/verify_ubuntu_ai_panel.py` and `../direct/verify_assistant_startup.py`.
+- **Guard:** No test yet in this folder, because the panels are MCU Flasher's. `../direct/verify_ubuntu_ai_panel.py` and `../direct/verify_assistant_startup.py` check them there.
 - **Ours:** `/quit` and Ctrl+D count too. Only an assistant that crashed starts again by itself.
 
 ### The assistant's terminal belongs to the window
