@@ -26,6 +26,7 @@ from PySide6.QtWidgets import (
     QFrame, QApplication, QMessageBox, QScrollArea, QSizePolicy, QLayout,
     QAbstractItemView, QStyledItemDelegate, QToolButton,
 )
+from main.qt.frameless import move_window, remove_frame, round_corners
 from main.qt.icons import ActionButton as QPushButton, IconLabel as QLabel, app_icon, icon
 from main.qt.setup_components import GlassCard
 from main.qt.glass import GlassDialog, WorkspaceTabBar, paint_scene
@@ -286,6 +287,7 @@ class ProjectDialog(GlassDialog):
             self._foreground_timers.append(timer)
 
         self.setWindowTitle("MCU Flasher — Select Project")
+        remove_frame(self, resizable=True)
 
         from main.qt.responsive import fit_dialog, ScreenWatcher
         fit_dialog(self, (720, 560), (360, 280))
@@ -294,6 +296,13 @@ class ProjectDialog(GlassDialog):
         self._setup_ui()
         self._screen_watcher = ScreenWatcher(self)
         self._load_recents()
+
+    def paintEvent(self, event) -> None:
+        super().paintEvent(event)
+        round_corners(self)
+
+    def mousePressEvent(self, event) -> None:
+        move_window(self, event)
 
     def show_open_problem(self, message: str, path: str = "") -> None:
         if path:
@@ -452,6 +461,9 @@ class ProjectDialog(GlassDialog):
             "Start a temporary sketch. Compile and upload now; choose its permanent folder when saving.")
         ghost_actions.addWidget(self._btn_ghost_sketch)
         ghost_actions.addStretch(1)
+        self._btn_close = self._action("Close", "secondary", self.reject, self)
+        self._btn_close.setAutoDefault(False)
+        ghost_actions.addWidget(self._btn_close)
         root.addLayout(ghost_actions)
         self._apply_dialog_theme()
         try:

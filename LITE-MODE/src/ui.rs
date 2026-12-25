@@ -628,6 +628,8 @@ const STARTING_TOOLS: &str = "Starting Python tools";
 const FINISHING_START: &str = "Finishing start";
 /// Open sketch and Resources share one roomy size, bounded by the workspace.
 const DIALOG_SIZE: Vec2 = egui::vec2(1040.0, 640.0);
+/// The round corners of every window without a title bar, as main/qt/frameless.py has them.
+pub const FRAMELESS_RADIUS: u8 = 22;
 
 /// Same sketch folder, ignoring trailing separators (and case on Windows).
 fn same_folder(a: &str, b: &str) -> bool {
@@ -942,20 +944,43 @@ fn fitted_picker_window(
     preferred: Vec2,
     minimum_height: f32,
 ) -> (egui::Window<'static>, Vec2, Vec2) {
-    let bounds = ctx.content_rect().shrink(8.0);
     let frame = card(ctx, PAPER).inner_margin(8);
     let style = ctx.style();
     let title_font = egui::TextStyle::Heading.resolve(&style);
     let title_height = ctx
         .fonts_mut(|fonts| fonts.row_height(&title_font))
         .max(style.spacing.interact_size.y);
+    let title_bar = title_height + frame.inner_margin.sum().y + frame.stroke.width;
+    framed_picker_window(ctx, title, preferred, minimum_height, frame, title_bar)
+}
+
+/// A picker that looks like the setup windows: no title bar and round corners. Any empty part drags it.
+fn frameless_picker_window(
+    ctx: &egui::Context,
+    title: &'static str,
+    preferred: Vec2,
+    minimum_height: f32,
+) -> egui::Window<'static> {
+    let frame = card(ctx, PAPER)
+        .corner_radius(FRAMELESS_RADIUS)
+        .inner_margin(14);
+    framed_picker_window(ctx, title, preferred, minimum_height, frame, 0.0)
+        .0
+        .title_bar(false)
+}
+
+fn framed_picker_window(
+    ctx: &egui::Context,
+    title: &'static str,
+    preferred: Vec2,
+    minimum_height: f32,
+    frame: egui::Frame,
+    title_bar: f32,
+) -> (egui::Window<'static>, Vec2, Vec2) {
+    let bounds = ctx.content_rect().shrink(8.0);
     // Window sizes refer to its body. Reserve the frame, title bar and
     // separator before laying out the body, leaving the shadow in the inset.
-    let chrome = frame.total_margin().sum()
-        + egui::vec2(
-            0.0,
-            title_height + frame.inner_margin.sum().y + frame.stroke.width,
-        );
+    let chrome = frame.total_margin().sum() + egui::vec2(0.0, title_bar);
     let body = (bounds.size() - chrome).max(Vec2::ZERO).floor();
     let window = egui::Window::new(title)
         .order(egui::Order::Foreground)
@@ -2770,15 +2795,15 @@ impl LiteApp {
 
     fn project_picker(&mut self, ctx: &egui::Context) -> bool {
         let palette = Palette::from_context(ctx);
-        let mut open = self.project_dialog;
-        let mut browse = false;
-        let window = picker_window(ctx, PROJECT_DIALOG, DIALOG_SIZE, 300.0)
-            .open(&mut open)
+        let (mut browse, mut close) = (false, false);
+        let window = frameless_picker_window(ctx, PROJECT_DIALOG, DIALOG_SIZE, 340.0)
             .enabled(self.folder_picker.is_none() && !self.action_running())
             .show(ctx, |ui| {
                 let help = "Open an Arduino sketch or a MicroPython folder with main.py.";
-                if ui.available_height() >= 180.0 {
-                    ui.add(egui::Label::new(help).truncate());
+                if ui.available_height() >= 270.0 {
+                    let heading = RichText::new(PROJECT_DIALOG).heading();
+                    ui.add(egui::Label::new(heading).selectable(false));
+                    ui.add(egui::Label::new(help).selectable(false).truncate());
                 }
                 let path = ui
                     .add(
@@ -2872,7 +2897,8 @@ impl LiteApp {
                     );
                 }
                 let mut selected = None;
-                if ui.available_height() >= 36.0 {
+                let footer = 36.0 + ui.spacing().item_spacing.y;
+                if ui.available_height() >= footer + 36.0 {
                     if !one_row {
                         ui.horizontal(|ui| {
                             if tab(ui, !self.cloud_tab, "Recently opened").clicked() {
@@ -2883,7 +2909,7 @@ impl LiteApp {
                             }
                         });
                     }
-                    let height = (ui.available_height() - 2.0).max(1.0);
+                    let height = (ui.available_height() - footer - 2.0).max(1.0);
                     if self.cloud_tab {
                         self.cloud_section(ui, height);
                     } else {
@@ -2906,6 +2932,16 @@ impl LiteApp {
                             });
                     }
                 }
+                ui.with_layout(egui::Layout::bottom_up(Align::Max), |ui| {
+                    close = button(
+                        ui,
+                        "Close",
+                        "",
+                        Tone::Secondary,
+                        egui::vec2(88.0, 36.0),
+                    )
+                    .clicked();
+                });
                 if let Some(path) = selected.or_else(|| submit.then(|| self.project_input.clone()))
                 {
                     self.open_project(path);
@@ -2917,8 +2953,8 @@ impl LiteApp {
         }
         #[cfg(not(test))]
         let _ = window;
-        self.project_dialog = open;
-        browse && open
+        self.project_dialog = !close;
+        browse
     }
 
     /// Sends one Cloud request; the worker answers each with one "cloud" event.
@@ -6425,6 +6461,63 @@ mod verification {
             frame(&mut app, Vec::new());
         }
         assert!(ctx.memory(|m| m.allows_interaction(egui::LayerId::background())));
+    }
+
+    #[test]
+    fn open_sketch_looks_like_the_setup_windows_and_keeps_what_its_title_bar_did() {
+        let ctx = egui::Context::default();
+        let mut app = LiteApp::with_context(&ctx, true);
+        app.project_dialog = true;
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1400.0, 1000.0));
+        let frame = |app: &mut LiteApp, events: Vec<egui::Event>| {
+            let input = egui::RawInput {
+                screen_rect: Some(screen),
+                events,
+                ..Default::default()
+            };
+            ctx.run(input, |ctx| app.update_ui(ctx, None)).shapes
+        };
+        let press = |pos, pressed| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: Default::default(),
+        };
+        let mut shapes = Vec::new();
+        for _ in 0..4 {
+            shapes = frame(&mut app, Vec::new());
+        }
+        let window = app.project_geometry.unwrap();
+        let round = egui::CornerRadius::same(FRAMELESS_RADIUS);
+        fn rounded(shape: &egui::Shape, radius: egui::CornerRadius) -> bool {
+            match shape {
+                egui::Shape::Rect(rect) => rect.corner_radius == radius,
+                egui::Shape::Vec(shapes) => shapes.iter().any(|shape| rounded(shape, radius)),
+                _ => false,
+            }
+        }
+        assert!(shapes.iter().any(|shape| rounded(&shape.shape, round)));
+
+        // The heading is an empty part: it moves the window, as its title bar did.
+        let start = window.left_top() + egui::vec2(60.0, 26.0);
+        let end = start + egui::vec2(50.0, 40.0);
+        frame(&mut app, vec![egui::Event::PointerMoved(start)]);
+        frame(&mut app, vec![press(start, true)]);
+        frame(&mut app, vec![egui::Event::PointerMoved(end)]);
+        frame(&mut app, vec![press(end, false)]);
+        frame(&mut app, Vec::new());
+        let moved = app.project_geometry.unwrap();
+        assert!(
+            (moved.min - window.min - (end - start)).length() < 2.0,
+            "{window:?} did not move with the pointer: {moved:?}"
+        );
+        assert!(app.project_dialog);
+
+        let close = moved.right_bottom() - egui::vec2(60.0, 34.0);
+        frame(&mut app, vec![egui::Event::PointerMoved(close)]);
+        frame(&mut app, vec![press(close, true)]);
+        frame(&mut app, vec![press(close, false)]);
+        assert!(!app.project_dialog, "Close closes the window");
     }
 
     #[test]

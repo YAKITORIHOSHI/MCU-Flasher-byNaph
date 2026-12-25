@@ -1,5 +1,13 @@
 # Lite verification
 
+## Open sketch without a title bar (main app round of 2026-12-25)
+
+- 91 Rust tests pass (one is ignored) and strict Clippy has no warnings.
+  `open_sketch_looks_like_the_setup_windows_and_keeps_what_its_title_bar_did` checks the round corners, moves the window
+  by its heading and closes it with **Close**.
+- `tools/verify_layout.py` renders all previews with the new `UBUNTU`, down to `smallest-project` (360x240).
+- All three programs are rebuilt with zig 0.14.1; `UBUNTU` and `UBUNTU_ARM64` need nothing newer than GLIBC_2.39.
+
 ## Code editor, terminal, file view, key priority and icon (main app round of 2026-12-22)
 
 - 88 Rust tests pass (one is ignored) and strict Clippy has no warnings. They cover the editor's undo, find,

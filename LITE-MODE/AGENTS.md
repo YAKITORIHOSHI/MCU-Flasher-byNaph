@@ -134,6 +134,8 @@ dimmed backdrop, the board picker stays above
 Resources and Escape closes the top one. Dialog action rows use `action_row()`;
 a centered layout given a scrolling window's remaining height would spread its
 buttons across it. Use `picker_window` for the full frame and title-bar budget.
+Open sketch looks like the setup windows, by the owner's wish: `frameless_picker_window` gives it no title bar and
+`FRAMELESS_RADIUS` corners, any empty part drags it, its edges resize it, and Close sits at its bottom right.
 Open sketch's Cloud tab (`python/cloud.py`) runs the main app's `CloudSketchService` on its
 own thread, one request at a time, each answered by one `cloud` event; `cloud:open` sends the
 downloaded folder through the ordinary `project` path. Its source root is the main app's

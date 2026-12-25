@@ -81,6 +81,13 @@ Here are the rules about building, running and projects. The others have their o
 - **Where:** `gui/projects.py::ProjectPicker`.
 - **Guard:** `selftest/test_projects.py::check_picker` and `selftest/test_projects.py::check_cloud_picker`.
 
+### The project window has round corners and no title bar
+
+- **Asked:** 2026-12-25, "As for project selector for ALL APP (LITE, MAIN, & SIMULATOR) make the window undecorated and have it on rounded endge. Just like the bootstrap."
+- **Where:** `gui/projects.py::ProjectPicker` has it from MCU Flasher's `../main/qt/project_dialog.py` and `../main/qt/frameless.py`.
+- **Guard:** `selftest/test_projects.py::check_picker` and MCU Flasher's `../direct/verify_projects.py`.
+- **Ours:** any empty part drags the window, its edges resize it, and **Close** is at the bottom right, beside Save Project when a project is open.
+
 ### Cloud and Recent have a section for simulator projects and one for sketches
 
 - **Asked:** 2026-12-25, "there should be two sections for cloud, one is the core for simulators which stores the simulators project folder, and the other one is the sketch project cloud which the user can use directly to the simulator - this should work also even on local since on this simulator we should have per sketch on each board used."
