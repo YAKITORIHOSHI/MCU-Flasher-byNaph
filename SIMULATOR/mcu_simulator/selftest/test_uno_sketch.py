@@ -60,8 +60,8 @@ def save_as(window, parent, name) -> Path:
 
 def check_sketch_syntax(window) -> None:
     editor = window.sketch_panel.editor
-    combo = window._theme_combo
-    original_theme, original_source = combo.currentIndex(), editor.toPlainText()
+    toggle = window._theme_toggle
+    original_theme, original_source = toggle.mode(), editor.toPlainText()
     source = ('#include <Servo.h>\n/* Sweep\n😀 comment */ void setup() {\n'
               '    if (HIGH) delay(500);\n    Serial.print(R"msg(// part of the string\n'
               'more)msg"); // done\n}')
@@ -70,19 +70,19 @@ def check_sketch_syntax(window) -> None:
     editor.insertPlainText("\n")
     position = editor.textCursor().position()
     samples = (
-        (0, "#include", "#7b6654", "#65a2d8"),
-        (0, "<Servo.h>", "#005c5f", "#7fcbcd"),
-        (2, "comment", "#606d6f", "#959fa0"),
-        (2, "void", "#00767b", "#22b0b5"),
-        (3, "if", "#5d7300", "#c688c1"),
-        (3, "delay", "#b74700", "#f39c12"),
-        (3, "500", "#005c5f", "#7fcbcd"),
-        (5, "more", "#005c5f", "#7fcbcd"),
-        (5, "// done", "#606d6f", "#959fa0"),
+        (0, "#include", "#5e4c3c", "#65a2d8"),
+        (0, "<Servo.h>", "#00494b", "#7fcbcd"),
+        (2, "comment", "#515b5d", "#959fa0"),
+        (2, "void", "#00565a", "#22b0b5"),
+        (3, "if", "#465700", "#c688c1"),
+        (3, "delay", "#8f3600", "#f39c12"),
+        (3, "500", "#00494b", "#7fcbcd"),
+        (5, "more", "#00494b", "#7fcbcd"),
+        (5, "// done", "#515b5d", "#959fa0"),
     )
     try:
-        for mode in ("default", "solarized_dark", "light"):
-            combo.setCurrentIndex(combo.findData(mode))
+        for mode in ("default", "light"):
+            toggle.set_mode(mode)
             QApplication.processEvents()
             for line, token, light, dark in samples:
                 block = editor.document().findBlockByNumber(line)
@@ -95,7 +95,7 @@ def check_sketch_syntax(window) -> None:
         editor.undo()
         assert editor.toPlainText() == source
     finally:
-        combo.setCurrentIndex(original_theme)
+        toggle.set_mode(original_theme)
         editor.setPlainText(original_source)
 
 
@@ -267,11 +267,11 @@ def check_blink(window) -> None:
     secret_keys.store("global", "SIM_BLINK_DELAY", "500", type_="int")
     panel.editor.setPlainText(BLINK.replace("delay(500)", "delay(SIM_BLINK_DELAY)"))
     panel.compile_button.click()
-    combo = window._theme_combo
-    original_theme = combo.currentIndex()
-    combo.setCurrentIndex(combo.findData("default"))
+    toggle = window._theme_toggle
+    original_theme = toggle.mode()
+    toggle.set_mode("default")
     until(window, panel.compile_button.isEnabled, 30)
-    combo.setCurrentIndex(original_theme)
+    toggle.set_mode(original_theme)
     assert "Compilation succeeded" in panel.console.toPlainText(), panel.console.toPlainText()
     window._play_btn.click()
     assert window.engine.machine is not None

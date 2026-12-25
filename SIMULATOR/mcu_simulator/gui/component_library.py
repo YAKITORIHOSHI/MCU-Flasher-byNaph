@@ -2,12 +2,12 @@
 
 from functools import lru_cache
 
-from PySide6.QtCore import QEvent, QPointF, QSize, Qt, Signal
-from PySide6.QtGui import QColor, QFontMetricsF, QIcon, QPainter, QPen, QPixmap
+from PySide6.QtCore import QEvent, QSize, Qt, Signal
+from PySide6.QtGui import QColor, QFont, QFontMetricsF, QIcon, QPainter, QPixmap
 from PySide6.QtWidgets import (QComboBox, QLabel, QLineEdit, QListView, QListWidget, QListWidgetItem, QStyledItemDelegate,
                                QVBoxLayout, QWidget)
 
-from gui import theme
+from gui import look, theme
 from gui.canvas_items import BoardItem, make_part_item
 from sim.esp32 import ESP_BOARDS
 from sim.parts import create_part
@@ -46,22 +46,20 @@ HEADING_HEIGHT = 30
 
 
 class _Rows(QStyledItemDelegate):
-    """Draws a category's heading across the whole list: its name in the accent color, then a thin line."""
+    """Draws a category's heading across the whole list: its name, then an etched line."""
 
     def paint(self, painter, option, index):
         if index.data(Qt.ItemDataRole.UserRole) is not None:
             return super().paint(painter, option, index)
         painter.save()
         font = option.font
-        font.setBold(True)
+        font.setWeight(QFont.Weight.Medium)
         painter.setFont(font)
-        painter.setPen(QColor(theme.accent()))
+        painter.setPen(QColor(theme.muted_color()))
         box, name = option.rect.adjusted(4, 4, -6, 0), index.data()
         painter.drawText(box, Qt.AlignmentFlag.AlignVCenter, name)
-        painter.setPen(QPen(QColor(theme.Theme.BORDER), 1))
-        middle = box.center().y() + .5
-        painter.drawLine(QPointF(box.left() + QFontMetricsF(font).horizontalAdvance(name) + 10, middle),
-                         QPointF(box.right(), middle))
+        start = box.left() + QFontMetricsF(font).horizontalAdvance(name) + 10
+        look.paint_groove(painter, start, box.right(), box.center().y() + .5)
         painter.restore()
 
 
@@ -107,8 +105,8 @@ def _thumbnail(kind, mode, width):
         with QPainter(image) as painter:
             painter.setRenderHint(QPainter.RenderHint.Antialiasing)
             painter.setPen(Qt.PenStyle.NoPen)
-            painter.setBrush(QColor(theme.pane_bg()))
-            painter.drawRoundedRect(image.rect(), 14, 14)
+            painter.setBrush(theme.tile_color())
+            painter.drawRoundedRect(image.rect(), 18, 18)
             painter.setOpacity(opacity)
             painter.drawPixmap((image.width() - art.width()) // 2, 0, art)
         image.setDevicePixelRatio(2)

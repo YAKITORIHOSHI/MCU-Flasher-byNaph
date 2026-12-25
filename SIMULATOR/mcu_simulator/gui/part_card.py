@@ -4,7 +4,7 @@ from PySide6.QtCore import QEvent, QRectF, QSize, Qt, Signal
 from PySide6.QtWidgets import QComboBox, QFormLayout, QLineEdit, QPushButton, QToolButton, QVBoxLayout, QWidget
 
 from gui import theme
-from gui.build_status import _Glass, _ink
+from gui.build_status import _Sheet, _ink
 from gui.panels import PartsPanel, property_editor, property_value
 from main.qt.icons import icon
 from sim.parts.base import choice_text
@@ -15,7 +15,7 @@ HAVE_CONTROLS = {"pressed", "percent", "lux", "temperature", "humidity", "distan
 WIDTH, EDGE = 300, 8
 
 
-class PartCard(_Glass, QWidget):
+class PartCard(_Sheet, QWidget):
     """Floats in the upper right corner of the map while one part is chosen, so a click never changes the pages
     on the right. When the part itself is in that corner, the card takes the left one."""
 
@@ -25,7 +25,7 @@ class PartCard(_Glass, QWidget):
         super().__init__(view)
         self.setObjectName("sim-part-card")
         self.setAccessibleName("Selected part")
-        self._lay_glass()
+        self._lay_sheet()
         self._view, self.part, self._editors = view, None, {}
         self.panel = PartsPanel(self)
         page = QVBoxLayout(self)
@@ -122,7 +122,7 @@ class PartCard(_Glass, QWidget):
         self.close_button.move(self.width() - 28, 8)
         self.close_button.setIcon(icon("close", _ink(theme.muted_color()), size=12))
         self.close_button.raise_()
-        self._refresh_glass()
+        self._refresh_sheet()
         self.raise_()
 
     def eventFilter(self, watched, event) -> bool:

@@ -1,4 +1,4 @@
-"""The simulator's main window — same frosted-glass system as MCU Flasher."""
+"""The Simulator's main window."""
 
 from __future__ import annotations
 
@@ -13,9 +13,8 @@ from types import SimpleNamespace
 from PySide6.QtCore import (QEvent, QObject, QPoint, QPointF, QRect, QSize, Qt, QSignalBlocker, QThreadPool, QTimer,
                             Signal)
 from PySide6.QtGui import QAction, QIcon, QKeySequence, QShortcut
-from PySide6.QtWidgets import (QApplication, QCheckBox, QComboBox, QFrame, QHBoxLayout, QLabel, QMainWindow, QMessageBox,
-                               QPushButton, QSizePolicy,
-                               QSplitter, QStackedWidget, QTabWidget, QToolBar, QVBoxLayout, QWidget)
+from PySide6.QtWidgets import (QApplication, QCheckBox, QComboBox, QHBoxLayout, QLabel, QMainWindow, QMessageBox,
+                               QPushButton, QSizePolicy, QSplitter, QStackedWidget, QTabWidget, QVBoxLayout, QWidget)
 
 from gui import board_sketches, schematic, theme
 from gui.assistant import AssistantPage
@@ -36,6 +35,7 @@ from gui.projects import GHOST, Project, ProjectPicker, SaveProject, cloud_servi
 from gui.schematic_editor import HINT as SCHEMATIC_HINT, SchematicCanvas
 from gui.schematic_view import CircuitSchematic
 from gui.sketch_project import BoardSketch, GhostFolder, ProjectFolder, Sketch
+from gui.top_bar import ThemeToggle, TopBar, dock_icon
 from gui.uno_sketch import ArduinoSketchPanel, BuiltSketch, empty_sketch
 from gui.wire_routes import PITCH
 from gui.wireless import open_board_page
@@ -228,13 +228,7 @@ class MainWindow(QMainWindow):
         self._root_layout.setSpacing(6)
 
         # ── toolbar ──────────────────────────────────────────────────────────
-        bar = QToolBar()
-        bar.setObjectName("sim-toolbar")
-        bar.setMovable(False)
-        bar.setFloatable(False)
-        bar.setIconSize(QSize(16, 16))
-        bar.setContentsMargins(0, 0, 0, 0)
-        self._toolbar = bar
+        bar = self._toolbar = TopBar()
 
         self._brand_icon = QLabel()
         self._brand_icon.setFixedSize(26, 26)
@@ -256,9 +250,7 @@ class MainWindow(QMainWindow):
         self._resources_btn.clicked.connect(self._open_resources)
         bar.addWidget(self._resources_btn)
 
-        line = QFrame(bar)  # Windows draws the toolbar's own separator as a black bar
-        line.setObjectName("separator-vertical")
-        bar.addWidget(line)
+        bar.separator()
 
         self._play_btn = QPushButton("Play", bar)
         self._pause_btn = QPushButton("Pause", bar)
@@ -269,15 +261,18 @@ class MainWindow(QMainWindow):
             (self._stop_btn, self._stop_simulation, "Stop and reset the simulation"),
         ):
             button.setToolTip(tip)
+            button.setProperty("run", True)
             button.setEnabled(False)
             button.clicked.connect(action)
             bar.addWidget(button)
 
-        self._reset_btn = QPushButton("Reset")
+        self._reset_btn = QPushButton("Reset", bar)
+        self._reset_btn.setProperty("run", True)
         self._reset_btn.setToolTip("Reset the simulation (Ctrl+R)")
         self._reset_btn.setEnabled(False)
         self._reset_btn.clicked.connect(self._reset)
         bar.addWidget(self._reset_btn)
+        bar.dock(self._brand_icon, self._reset_btn)
 
         self._speed_combo = QComboBox()
         for label, _factor in SPEEDS:
@@ -299,16 +294,9 @@ class MainWindow(QMainWindow):
         theme.no_background(spacer)
         bar.addWidget(spacer)
 
-        self._theme_combo = QComboBox()
-        for label, mode in theme.THEMES:
-            self._theme_combo.addItem(label, mode)
-        active = getattr(theme.Theme, "active_theme", "light")
-        for i in range(self._theme_combo.count()):
-            if self._theme_combo.itemData(i) == active:
-                self._theme_combo.setCurrentIndex(i)
-                break
-        self._theme_combo.currentIndexChanged.connect(self._theme_selected)
-        bar.addWidget(self._theme_combo)
+        self._theme_toggle = ThemeToggle(bar)
+        self._theme_toggle.chosen.connect(self._theme_chosen)
+        bar.addWidget(self._theme_toggle)
 
         self._status_chip = QLabel(self._status_text)
         self._status_chip.setObjectName("sim-status")
@@ -329,10 +317,12 @@ class MainWindow(QMainWindow):
         self.view.engine_lock = self.engine_thread.lock
         self._canvas_tabs = QTabWidget(split)
         self._canvas_tabs.setObjectName("workspace-tabs")
+        self._canvas_tabs.setProperty("views", True)
         self._canvas_tabs.tabBar().setObjectName("sim-view-tabs")
         self._canvas_tabs.setUsesScrollButtons(False)
         self._print_btn = QPushButton("Print", self._canvas_tabs)
         self._print_btn.setObjectName("sim-print")
+        self._print_btn.setProperty("look", "quiet")
         self._print_btn.setToolTip("Save the circuit, the schematic and the components table as a PDF (Ctrl+P)")
         self._print_btn.setEnabled(False)
         self._print_btn.clicked.connect(self._print)
@@ -350,10 +340,12 @@ class MainWindow(QMainWindow):
         schematic_actions.addSpacing(4)
         schematic_actions.addWidget(hint, 1)
         self._rotate_symbol_btn = QPushButton("Rotate", self._schematic_tab)
+        self._rotate_symbol_btn.setProperty("look", "quiet")
         self._rotate_symbol_btn.setToolTip("Rotate the selected component (R, or Shift+R the other way)")
         self._rotate_symbol_btn.setEnabled(False)
         schematic_actions.addWidget(self._rotate_symbol_btn)
         self._auto_arrange_btn = QPushButton("Auto arrange", self._schematic_tab)
+        self._auto_arrange_btn.setProperty("look", "quiet")
         self._auto_arrange_btn.setToolTip("Lay the schematic out automatically again (Ctrl+Z brings your version back)")
         self._auto_arrange_btn.setEnabled(False)
         self._auto_arrange_btn.clicked.connect(self._auto_arrange)
@@ -442,9 +434,8 @@ class MainWindow(QMainWindow):
         split.setSizes([980, 480])
 
         from main.qt.combo_popup import install_combo_popup
-        for combo in (self._speed_combo, self._theme_combo):
-            combo.ensurePolished()
-            install_combo_popup(combo)
+        self._speed_combo.ensurePolished()
+        install_combo_popup(self._speed_combo)
 
         # ── scene + panel signals ────────────────────────────────────────────
         self._connect_scene()
@@ -498,10 +489,11 @@ class MainWindow(QMainWindow):
         self.setWindowIcon(theme.sim_icon())
         self._brand_icon.setPixmap(theme.sim_icon().pixmap(24, 24))
         for button, glyph in ((self._reset_btn, "reload"), (self._project_btn, "file"), (self._resources_btn, "package"),
-                              (self._play_btn, "resume"), (self._pause_btn, "pause"), (self._stop_btn, "stop"),
-                              (self._print_btn, "print")):
-            button.setIcon(icon(glyph, accent, size=16))
+                              (self._play_btn, "resume"), (self._pause_btn, "pause"), (self._stop_btn, "stop")):
+            button.setIcon(dock_icon(glyph))
+        self._print_btn.setIcon(icon("print", accent, size=16))
         # Room for the longest usual status, so the toolbar stays still when the text changes.
+        self._status_chip.ensurePolished()  # its own font, or the width would change with the first change of look
         self._status_chip.setMinimumWidth(
             self._status_chip.fontMetrics().horizontalAdvance("running · 1 burned out") + 28)
         from main.qt.theme import glass_tokens
@@ -1690,10 +1682,7 @@ class MainWindow(QMainWindow):
         if enabled:
             self._refresh_live()
 
-    def _theme_selected(self, index: int) -> None:
-        mode = self._theme_combo.itemData(index)
-        if not mode:
-            return
+    def _theme_chosen(self, mode: str) -> None:
         app = QApplication.instance()
         if app is not None:
             if not theme.remember_theme(theme.apply_application_theme(app, mode)):
@@ -2175,7 +2164,7 @@ class MainWindow(QMainWindow):
         return {"WiFi": "\n".join(filter(None, (joined, own))), "Bluetooth": "On" if status.bluetooth else "",
                 "page": status.page}
 
-    # ── glass painting ───────────────────────────────────────────────────────
+    # ── painting ─────────────────────────────────────────────────────────────
     def _glass_panes(self) -> list:
         from main.qt.glass import pane_radius
         radius = pane_radius(self.height())

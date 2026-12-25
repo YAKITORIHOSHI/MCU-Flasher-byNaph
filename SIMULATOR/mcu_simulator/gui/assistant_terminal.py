@@ -1,4 +1,4 @@
-"""The assistant's terminal on Windows: MCU Flasher's helper program, drawn in the glass of the simulator's window.
+"""The assistant's terminal on Windows: MCU Flasher's helper program, in the light or dark look of the simulator's window.
 
 ``gui/windows_assistant.py`` starts this instead of ``src/modules/dedicated_AI.py``. The helper runs outside the window and
 would take MCU Flasher's saved theme, so the window writes its own look into the helper's private folder, also while it runs.

@@ -8,14 +8,12 @@ from PySide6.QtGui import (QColor, QDesktopServices, QFont, QFontMetricsF, QImag
                            QPdfWriter, QPen)
 from PySide6.QtWidgets import QCheckBox, QHBoxLayout, QLabel, QPushButton, QVBoxLayout
 
-from gui import theme
+from gui import look, theme
 from gui.component_library import _artwork
 from gui.parts_table import parts_rows, totals
 from gui.schematic_view import CircuitSchematic
 from main.core.project_scaffold import sanitized_project_name
-from main.core.theme import get_palette
 from main.qt.glass import GlassDialog
-from main.qt.sketch_tools.wiring_theme import drawing_theme
 
 CIRCUIT, SCHEMATIC, PARTS = "Circuit", "Schematic", "Components"
 WIDTH = {QPageLayout.Orientation.Landscape: 1000, QPageLayout.Orientation.Portrait: 700}  # page widths in drawing units
@@ -43,7 +41,7 @@ class _Page:
 
     def __init__(self, writer, painter, project: str, count: int):
         self.writer, self.painter, self.project, self.count = writer, painter, project, count
-        self.number, self.ink = 0, get_palette("light")
+        self.number, self.ink = 0, look.PAPER
         self.logo = theme.sim_icon().pixmap(256, 256)
 
     def font(self, size, weight=QFont.Weight.Normal) -> QFont:
@@ -153,7 +151,7 @@ def _photo(scene, area: QRectF) -> QImage:
     size = area.size() * min(4.0, 5000 / max(area.width(), area.height()))
     image = QImage(size.toSize(), QImage.Format.Format_RGB32)
     image.fill(Qt.GlobalColor.white)
-    with QPainter(image) as painter:
+    with theme.on_paper(), QPainter(image) as painter:
         painter.setRenderHints(QPainter.RenderHint.Antialiasing | QPainter.RenderHint.SmoothPixmapTransform)
         scene.render(painter, QRectF(image.rect()), area)
     return image
@@ -194,7 +192,7 @@ def save_pdf(path: Path, project: str, scene, area: QRectF, chosen) -> None:
         if diagram is not None:
             painter.setFont(pages.font(12))
             pages.picture(SCHEMATIC, diagram.bounds,
-                          lambda canvas: diagram.paint(canvas, drawing_theme("light"), diagram.bounds))
+                          lambda canvas: diagram.paint(canvas, look.PAPER_DRAWING, diagram.bounds))
         if PARTS in chosen:
             pages.table(rows)
     del writer

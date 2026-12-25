@@ -15,7 +15,7 @@ from PySide6.QtGui import QBrush, QColor, QContextMenuEvent, QCursor, QFont, QPa
 from PySide6.QtWidgets import (QApplication, QFrame, QGraphicsItem, QGraphicsPathItem,
                                QGraphicsScene, QGraphicsSimpleTextItem, QGraphicsView, QHBoxLayout, QToolTip, QWidget)
 
-from gui import theme, wire_colors
+from gui import look, theme, wire_colors
 from gui.canvas_items import (BreadboardItem, BoardItem, DCSupplyItem, LedItem, MultimeterItem, OledItem, PartItem,
                               ResistorItem, RgbLedItem, ServoItem, TftItem, WireItem, make_part_item)
 from gui.canvas_items import PWM_HOLD_SECONDS, painter_scale, pwm_label
@@ -1880,6 +1880,8 @@ class CircuitView(QGraphicsView):
             began = time.perf_counter()
             super().paintEvent(event)
             self.frame_seconds = time.perf_counter() - began
+        with QPainter(self.viewport()) as painter:
+            look.paint_well(painter, QRectF(self.viewport().rect()))
 
     def showEvent(self, event):
         super().showEvent(event)
@@ -2049,7 +2051,7 @@ class CircuitView(QGraphicsView):
         if self._grid_tile is None or self._grid_tile[0] != key:
             tile = QPixmap(size, size)
             tile.fill(Qt.GlobalColor.transparent)
-            strong = QColor(20, 60, 96, 40) if key[0] else QColor(255, 255, 255, 28)
+            strong = theme.grid_color()
             faint = QColor(strong)
             faint.setAlpha(strong.alpha() // 2)
             dot = max(1, min(3, round(scale)))

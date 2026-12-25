@@ -3,8 +3,10 @@
 from collections import defaultdict
 from dataclasses import dataclass
 
-from PySide6.QtCore import QSize, Qt
-from PySide6.QtWidgets import QAbstractItemView, QHeaderView, QLabel, QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget
+from PySide6.QtCore import QRectF, QSize, Qt
+from PySide6.QtGui import QColor, QFontMetricsF, QPainter
+from PySide6.QtWidgets import (QAbstractItemView, QHeaderView, QLabel, QStyledItemDelegate, QTableWidget, QTableWidgetItem,
+                               QVBoxLayout, QWidget)
 
 from gui import theme
 from gui.canvas_items import BoardItem
@@ -42,6 +44,29 @@ def totals(rows) -> str:
     return f"{count} component{'' if count == 1 else 's'} of {len(rows)} kind{'' if len(rows) == 1 else 's'}"
 
 
+class _Count(QStyledItemDelegate):
+    """Shows how many there are in a round badge."""
+
+    def initStyleOption(self, option, index):
+        super().initStyleOption(option, index)
+        option.text = ""
+
+    def paint(self, painter, option, index):
+        super().paint(painter, option, index)
+        painter.save()
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        text, height = index.data(), 24
+        badge = QRectF(option.rect.left() + 10, 0, max(height, QFontMetricsF(option.font).horizontalAdvance(text) + 14), height)
+        badge.moveTop(option.rect.center().y() + .5 - height / 2)
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(theme.tile_color())
+        painter.drawRoundedRect(badge, height / 2, height / 2)
+        painter.setPen(QColor(theme.ink()))
+        painter.setFont(option.font)
+        painter.drawText(badge, Qt.AlignmentFlag.AlignCenter, text)
+        painter.restore()
+
+
 class PartsTable(QWidget):
     PICTURE = 96
 
@@ -74,6 +99,7 @@ class PartsTable(QWidget):
                                         else QHeaderView.ResizeMode.Fixed)
         table.setColumnWidth(0, self.PICTURE)
         table.setColumnWidth(2, 86)
+        table.setItemDelegateForColumn(2, _Count(table))
         page.addWidget(table, 1)
 
     def show_circuit(self, scene) -> None:

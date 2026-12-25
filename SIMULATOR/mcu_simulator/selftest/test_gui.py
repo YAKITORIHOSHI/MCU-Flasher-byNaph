@@ -30,6 +30,64 @@ def check(name: str, cond: bool, detail: str = "") -> None:
         print(f"  FAIL  {name}  {detail}")
 
 
+def check_look(app, theme) -> None:
+    """The two looks: which one a saved choice gives, and that everything in them can be read."""
+    from PySide6.QtCore import QRectF, Qt
+    from PySide6.QtGui import QColor, QImage, QPainter
+
+    from gui import look, palette
+    from gui.arduino_syntax import INKS
+    from main.core.log_colors import contrast_ratio
+
+    check("there is a light and a dark look and nothing else", theme.THEMES == (("Light", "light"), ("Dark", "default")))
+    settings, landed = theme.saved_settings(), {}
+    for saved in ("light", "default", "solarized_dark", "frost", "smoke", ""):
+        settings.setValue("theme", saved)
+        settings.sync()
+        landed[saved] = theme.apply_application_theme(app, theme.saved_theme())
+    settings.remove("theme")
+    settings.sync()
+    landed[None] = theme.saved_theme()
+    check("a theme saved by an older version lands in light or dark", landed == {
+        "light": "light", "default": "default", "solarized_dark": "default", "frost": "light", "smoke": "light",
+        "": "light", None: "light"}, landed)
+
+    faint = []
+    for name, colors in palette.PALETTES.items():
+        inks = [colors[ink] for ink in ("TEXT", "TEXT_DIM", "TEXT_BRIGHT", "GREEN", "YELLOW", "RED", "ORANGE", "BLUE", "PURPLE")]
+        for ground in (palette.SURFACES[name]["sheet"], palette.SURFACES[name]["reading"], palette.MAP[name]):
+            faint += [(name, ink, ground) for ink in (*inks, palette.ACCENT[name]) if contrast_ratio(ink, ground) < 4.5]
+        reading = palette.SURFACES[name]["reading"]
+        faint += [(name, ink, reading) for ink in INKS[name == "light"].values() if contrast_ratio(ink, reading) < 4.5]
+    check("every ink can be read on the panels, the pages and the map", not faint, faint)
+    check("what goes on paper keeps MCU Flasher's light colors", look.PAPER["BG_DARKEST"] != palette.PALETTES["light"]["BG_DARKEST"]
+          and contrast_ratio(look.PAPER["TEXT"], "#ffffff") > 7)
+    for mode in ("light", "default"):  # a drawing area is a well with round corners in the color of its panel
+        theme.apply_application_theme(app, mode)
+        picture = QImage(200, 120, QImage.Format.Format_ARGB32_Premultiplied)
+        picture.fill(Qt.GlobalColor.magenta)
+        with QPainter(picture) as painter:
+            look.paint_well(painter, QRectF(picture.rect()))
+        check(f"the map has round corners on its panel ({mode})", picture.pixelColor(0, 0) == QColor(theme.Theme.BG_DARK)
+              and picture.pixelColor(100, 60) == QColor(Qt.GlobalColor.magenta))
+
+
+def check_toggle(window, theme) -> None:
+    """The sun and the moon switch the look at once, and the choice is kept."""
+    from PySide6.QtCore import Qt
+    from PySide6.QtTest import QTest
+
+    toggle, start = window._theme_toggle, (window._play_btn.geometry(), window._status_chip.geometry())
+    for mode in ("default", "light", "default"):
+        QTest.mouseClick(toggle, Qt.MouseButton.LeftButton)
+        ground = window.view.grab().toImage().pixelColor(window.view.width() // 2, 6)
+        check(f"the sun and moon button switches to {'light' if mode == 'light' else 'dark'}",
+              toggle.mode() == theme.Theme.active_theme == theme.saved_theme() == mode and (ground.lightness() > 127) == (mode == "light"),
+              (toggle.mode(), theme.Theme.active_theme, theme.saved_theme(), ground.name()))
+    check("the toolbar stays as it is when the look changes", window._toolbar.height() == 46 and
+          (window._play_btn.geometry(), window._status_chip.geometry()) == start, (start, window._status_chip.geometry()))
+
+
 def main() -> int:
     from PySide6.QtCore import QSettings, QTimer
     from PySide6.QtWidgets import QApplication, QDoubleSpinBox, QMessageBox, QPushButton
@@ -38,13 +96,14 @@ def main() -> int:
     settings_directory = tempfile.TemporaryDirectory()
     QSettings.setPath(QSettings.Format.IniFormat, QSettings.Scope.UserScope, settings_directory.name)
     from gui import theme
-    theme.apply_application_theme(app, "solarized_dark")
+    check_look(app, theme)
+    theme.apply_application_theme(app, "default")
 
     from gui.main_window import MainWindow
     from gui.projects import new_project
     from sim.tools import AvrAssembler
 
-    check("loading MCU Flasher's settings keeps the chosen theme", theme.Theme.active_theme == "solarized_dark")
+    check("loading MCU Flasher's settings keeps the chosen theme", theme.Theme.active_theme == "default")
     theme.apply_application_theme(app, "light")
     window = MainWindow()
     window._replace_project(new_project(board_key="uno"))
@@ -327,12 +386,7 @@ def main() -> int:
     check("serial panel text", "hello\nworld" in window.serial_panel.view.toPlainText())
 
     # theme switching
-    for i in range(window._theme_combo.count()):
-        window._theme_combo.setCurrentIndex(i)
-        app.processEvents()
-    window._theme_combo.setCurrentIndex(window._theme_combo.findData("default"))
-    app.processEvents()
-    check("theme switches", window._theme_combo.currentData() == "default")
+    check_toggle(window, theme)
 
     window._replace_project(new_project(board_key="uno"))
     check("hovering a part repeats nothing that is on the screen",
@@ -384,7 +438,7 @@ def main() -> int:
     theme.apply_application_theme(app, theme.saved_theme())
     restarted = MainWindow()
     try:
-        check("theme survives close and reopen", restarted._theme_combo.currentData() == "default")
+        check("theme survives close and reopen", restarted._theme_toggle.mode() == "default")
         restarted._replace_project(new_project(board_key="uno"))
         check("charge flow stays off after close and reopen",
               not restarted._charge_flow_check.isChecked() and not restarted.scene._charge_flow)

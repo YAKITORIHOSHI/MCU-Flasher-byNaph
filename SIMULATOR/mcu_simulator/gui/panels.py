@@ -90,6 +90,7 @@ class SerialPanel(QWidget):
         self.input.returnPressed.connect(self._send)
         row.addWidget(self.input, 1)
         self.send_button = QPushButton("Send")
+        self.send_button.setProperty("look", "key")
         self.send_button.setObjectName("btn-serial-send")
         self.send_button.clicked.connect(self._send)
         row.addWidget(self.send_button)
@@ -385,7 +386,7 @@ class PartsPanel(QWidget):
             form = QFormLayout()
             form.setContentsMargins(0, 0, 0, 0)
             form.setSpacing(6)
-            temp = QDoubleSpinBox()
+            temp = number_field(QDoubleSpinBox)
             temp.setRange(-40.0, 80.0)
             temp.setDecimals(1)
             temp.setSingleStep(0.5)
@@ -393,7 +394,7 @@ class PartsPanel(QWidget):
             temp.setValue(float(part.props.get("temperature", 24.0)))
             temp.valueChanged.connect(
                 lambda v, pid=part.id: self.prop_changed.emit(pid, "temperature", float(v)))
-            hum = QDoubleSpinBox()
+            hum = number_field(QDoubleSpinBox)
             hum.setRange(0.0, 100.0)
             hum.setDecimals(1)
             hum.setSingleStep(1.0)
@@ -427,7 +428,7 @@ class PartsPanel(QWidget):
         if kind == "hcsr04":
             form = QFormLayout()
             form.setContentsMargins(0, 0, 0, 0)
-            dist = QDoubleSpinBox()
+            dist = number_field(QDoubleSpinBox)
             dist.setRange(2.0, 400.0)
             dist.setDecimals(0)
             dist.setSingleStep(1.0)
@@ -498,6 +499,7 @@ class PartsPanel(QWidget):
                     s.setText("silent")
         elif kind == "resistor":
             edit = QPushButton("Set resistance and power…")
+            edit.setProperty("look", "quiet")
             edit.setProperty("circuitEdit", True)
             edit.setEnabled(self._editable)
             edit.clicked.connect(lambda _checked, pid=part.id: self.property_requested.emit(pid))
@@ -613,6 +615,13 @@ class PartsPanel(QWidget):
 
 
 # ── Properties dialog ────────────────────────────────────────────────────────
+def number_field(kind):
+    """A field for a number. Qt puts its text on the edge of a styled field, whatever the padding, so it moves here."""
+    field = kind()
+    field.lineEdit().setTextMargins(8, 0, 8, 0)
+    return field
+
+
 def property_editor(pd, current) -> QWidget:
     """The field for one property of a part, with its value now."""
     if pd.ptype == "choice":
@@ -624,7 +633,7 @@ def property_editor(pd, current) -> QWidget:
         editor.addItems(["False", "True"])
         editor.setCurrentText("True" if current else "False")
     elif pd.ptype == "int":
-        editor = QSpinBox()
+        editor = number_field(QSpinBox)
         editor.setRange(int(pd.minimum if pd.minimum is not None else -9999),
                         int(pd.maximum if pd.maximum is not None else 9999))
         editor.setValue(int(current))
@@ -632,7 +641,7 @@ def property_editor(pd, current) -> QWidget:
         editor = QLineEdit(str(current))
         editor.setMaxLength(TEXT_LIMIT)
     else:
-        editor = QDoubleSpinBox()
+        editor = number_field(QDoubleSpinBox)
         editor.setRange(float(pd.minimum if pd.minimum is not None else -1e6),
                         float(pd.maximum if pd.maximum is not None else 1e6))
         editor.setSingleStep(float(pd.step or 1.0))
@@ -695,6 +704,7 @@ class PropertyDialog(QDialog):
         cancel = QPushButton("Cancel")
         cancel.clicked.connect(self.reject)
         apply_btn = QPushButton("Apply")
+        apply_btn.setProperty("role", "primary")
         apply_btn.setDefault(True)
         apply_btn.clicked.connect(self._apply)
         buttons.addWidget(cancel)
