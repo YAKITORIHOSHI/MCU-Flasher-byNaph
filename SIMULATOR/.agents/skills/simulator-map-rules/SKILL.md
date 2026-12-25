@@ -101,6 +101,13 @@ This is a part of `simulator-user-rules`. The same goes here: only the owner can
 - **Where:** `gui/canvas_items.py::BoardItem._load_esp_pads` puts terminals on the holes that the drawing marks. The Uno's drawing stays as it is.
 - **Guard:** `selftest/test_wiring.py::check_board_artwork` and `selftest/test_uno_sketch.py::check_board_art`.
 
+### Modules have their real size, and their pins fit the holes
+
+- **Asked:** 2026-12-25, "Rework the Display OLED SSD1306, please improve the design. Rework on ULTRASONIC SENSOR too. [...] they might have the wrong size to make it work aligned for wirings and such."
+- **Where:** `gui/canvas_items.py::ModuleItem.ART` has the drawing and the pins of the DHT11, the HC-SR04 and the OLED. One unit of the drawing is one unit of the map.
+- **Guard:** `selftest/test_wiring.py::check_breadboard_pitch` for the pins, and `selftest/test_wiring.py::check_older_sizes` for old projects.
+- **Ours:** the OLED is the common module of 0.96 inch with GND, VCC, SCL and SDA in a row. Its pins were elsewhere before, so `gui/schematic.py::_replace_old_oleds` gives an older project wires to the holes that its OLED stood in.
+
 ### Wires do not lie on each other, and a crossing has a hop
 
 - **Asked:** 2026-12-24, with a picture of a circuit that the AI wired, "Optimize AI wirings! don't make them overlap each other and where is the hop when wires looks like intersect?"

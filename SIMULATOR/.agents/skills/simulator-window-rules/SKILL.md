@@ -182,6 +182,12 @@ This is a part of `simulator-user-rules`. The same goes here: only the owner can
 - **Where:** `gui/component_library.py::_thumbnail` gives Qt the same picture for a selected card, so it adds no tint.
 - **Guard:** `selftest/test_wiring.py::check_board_tabs_and_cards`.
 
+### A component's picture fits its cell
+
+- **Asked:** 2026-12-25, with a picture of an HC-SR04 that was cut off: "Make sure that components fit on their container on Component Table."
+- **Where:** `gui/component_library.py::_thumbnail`, for the cards and for `gui/parts_table.py::PartsTable`.
+- **Guard:** `selftest/test_wiring.py::check_whole_pictures`.
+
 ### The cards fill the Components panel
 
 - **Asked:** 2026-12-22, "How do we handle this certain graphics issue for components section?" We read this as the empty strip beside the cards.

@@ -30,7 +30,7 @@ class Ssd1306Part(PoweredPart):
     address = PropDef("choice", "0x3C", "I2C address", choices=["0x3C", "0x3D"])
     driver = PropDef("choice", "ssd1306", "Driver", choices=["ssd1306", "sh1106"])
     height = PropDef("choice", "64", "Height", choices=["64", "32"])
-    SIZE = (235, 182)
+    SIZE = (165, 165)
 
     def __init__(self, pid: str, props=None):
         super().__init__(pid, props)

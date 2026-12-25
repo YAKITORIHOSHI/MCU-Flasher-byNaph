@@ -37,7 +37,7 @@ from sim.pinhub import JUNCTION, MCU, board_pin
 
 PRACTICE = Path(__file__).resolve().parents[1] / "assistant" / "skills" / "simulator-parts" / "SKILL.md"
 LONGEST = 100  # seconds one command may wait, less than the time limit of the assistants' own tools
-LIVE = {"pot": {"percent"}, "ldr": {"lux"}, "dht22": {"temperature", "humidity"}, "hcsr04": {"distance"}}
+LIVE = {"pot": {"percent"}, "ldr": {"lux"}, "dht11": {"temperature", "humidity"}, "dht22": {"temperature", "humidity"}, "hcsr04": {"distance"}}
 
 
 class Refused(Exception):

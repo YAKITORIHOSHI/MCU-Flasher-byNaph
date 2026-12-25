@@ -149,6 +149,8 @@ CASES = {
                [*through("s", 9, ("a", "SIG")), (10, ("b", "SIG")), *power("a"), *power("b")], servos, 1.0, [150, 30]),
     "dht": ({"d": ("dht22", {"temperature": -7.5, "humidity": 61.2})}, [(2, ("d", "DATA")), *power("d")],
             printed, 1.2, "61.20 -7.50"),
+    "dht11": ({"d": ("dht11", {"temperature": 23.6, "humidity": 61.2})}, [(2, ("d", "DATA")), *power("d")],
+              printed, 1.3, "silent 61.0 24.0"),
     "sonar": ({"h": ("hcsr04", {"distance": 58})}, [(7, ("h", "TRIG")), (8, ("h", "ECHO")), *power("h")],
               lambda engine: round(float(printed(engine))), .3, 58),
     "io": ({"b": ("button", None), "p": ("pot", {"percent": 25}), "q": ("ldr", None), "z": ("buzzer", None),
@@ -194,6 +196,35 @@ def test_sketch(name):
     run(engine, seconds)
     seen = look(engine)
     assert seen == expected, f"{name} after Reset: {seen} instead of {expected}"
+
+
+def test_dht_limits():
+    """Both sensors in the same air: each tells what it can measure, and measures only as often as it can."""
+    air = {"temperature": 61.27, "humidity": 12.34}
+    small, large = (create_part(kind, kind, air) for kind in ("dht11", "dht22"))
+    assert small.reading() == (50, 20) and large.reading() == (61.3, 12.3)
+    small.props["temperature"] = large.props["temperature"] = -7.5
+    assert small.reading() == (0, 20) and large.reading() == (-7.5, 12.3)
+    parts, wires, look, _, _ = CASES["dht"]
+    engine = bench(parts, wires)
+    engine.load_firmware(HERE / "sketches" / "dht.hex")  # it asks twice a second
+    run(engine, 1.2)
+    engine.part("d").set_prop("temperature", 30.0)
+    engine.serial.clear()
+    run(engine, .6)
+    assert look(engine) == "61.20 -7.50", f"measured again too soon: {look(engine)}"
+    run(engine, 1.4)
+    assert look(engine) == "61.20 30.00", f"kept an old reading: {look(engine)}"
+
+
+def test_memory():
+    """The EEPROM keeps its bytes over a reset, and an analog reading fits in ten bits and in eight."""
+    engine = bench({"p": ("pot", {"percent": 80})}, [(14, ("p", "W")), *power("p")])
+    engine.load_firmware(HERE / "sketches" / "eeprom.hex")
+    run(engine, .1)
+    assert bytes(engine.serial) == b"42 7 255 123456789 818 204\r\n", bytes(engine.serial)
+    engine.reset(preserve_circuit=True)
+    assert engine.machine.eeprom.mem[3:6] == b"\x2a\x07\xff"
 
 
 def test_display_pins():
@@ -917,7 +948,7 @@ def main() -> int:
              "inputs": test_inputs, "shorts": test_shorts, "RGB mix": test_rgb_mix, "gates": test_gates, "AC": test_ac,
              "capacitors": test_capacitors, "supply behind parts": test_supply_behind_parts,
              "supply beside USB": test_supply_beside_usb, "multimeter": test_multimeter, "fast signals": test_fast_signals,
-             "display pins": test_display_pins, "shifted display": test_shifted_display, "ESP32 limit": test_esp_limit, "ESP32 buses": test_esp_buses, "display speed": test_display_speed, "two Unos": test_two_unos}
+             "DHT limits": test_dht_limits, "memory": test_memory, "display pins": test_display_pins, "shifted display": test_shifted_display, "ESP32 limit": test_esp_limit, "ESP32 buses": test_esp_buses, "display speed": test_display_speed, "two Unos": test_two_unos}
     for name in sys.argv[1:] or tests:
         try:
             tests[name]()

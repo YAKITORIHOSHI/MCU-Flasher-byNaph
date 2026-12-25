@@ -316,6 +316,9 @@ class Dht22Part(PoweredPart):
     LOAD_AMPS = .0015
     READINGS = "DATA",
     FAST_SIGNALS = True
+    SPECS = "Measures −40 to 80 °C (±0.5) and 0 to 100 % (±2) in steps of 0.1, every 2 seconds."
+    START_US = 500  # how long a sketch has to pull DATA low to ask for a reading
+    EVERY = 2  # seconds; asked sooner, it repeats the last reading
     temperature = PropDef("float", 24.0, "Temperature °C", minimum=-40.0, maximum=80.0, step=0.1)
     humidity = PropDef("float", 55.0, "Humidity %", minimum=0.0, maximum=100.0, step=0.1)
     SIZE = (89, 182)
@@ -325,6 +328,7 @@ class Dht22Part(PoweredPart):
         self._level = 0
         self._low_start = None
         self._bytes = [0] * 5
+        self._measured = None  # the cycle of the last reading
         self._responding = False
         self.schedule = None  # engine injects: fn(delay_cycles, callback)
 
@@ -335,12 +339,12 @@ class Dht22Part(PoweredPart):
         self.schedule = lambda delay, fn: engine.add_scheduled(self.id, delay, fn)
 
     def on_clock_reset(self) -> None:
-        self._low_start = None
+        self._low_start = self._measured = None
         self._finish()
 
     def on_net(self, pin_name, net, cycles):
         if not self.powered:
-            self._low_start = None
+            self._low_start = self._measured = None
             self._level = 0
             if pin_name in ("VCC", "GND"):
                 self._drive(None)
@@ -356,22 +360,25 @@ class Dht22Part(PoweredPart):
             # is on, so the width counts from the falling edge.
             low_us = (cycles - self._low_start) / FREQ * 1e6
             self._low_start = None
-            if low_us >= 500 and not self._responding:
+            if low_us >= self.START_US and not self._responding:
                 # release detected: begin the response waveform
                 self._responding = True
-                self._pack()
+                if self._measured is None or cycles - self._measured >= self.EVERY * FREQ:
+                    self._measured = cycles
+                    self._bytes = self._pack()
+                    self._bytes.append(sum(self._bytes) & 0xFF)
                 self._respond(cycles)
         self._level = level
 
-    def _pack(self) -> None:
-        hum = int(round(float(self.props.get("humidity", 55.0)) * 10))
-        temp_i = int(round(abs(float(self.props.get("temperature", 24.0))) * 10))
-        temp_sign = 0x80 if float(self.props.get("temperature", 24.0)) < 0 else 0
-        self._bytes = [
-            (hum >> 8) & 0xFF, hum & 0xFF,
-            (temp_sign | ((temp_i >> 8) & 0x7F)) & 0xFF, temp_i & 0xFF, 0,
-        ]
-        self._bytes[4] = sum(self._bytes[:4]) & 0xFF
+    def reading(self) -> tuple[float, float]:
+        """What it tells a sketch: the temperature and the humidity, in its own range and steps."""
+        return round(self.props["temperature"], 1), round(self.props["humidity"], 1)
+
+    def _pack(self) -> list[int]:
+        """The reading as it goes over the wire, before its checksum."""
+        temperature, humidity = (round(value * 10) for value in self.reading())
+        size = abs(temperature)
+        return [humidity >> 8, humidity & 0xFF, (0x80 if temperature < 0 else 0) | size >> 8, size & 0xFF]
 
     def _respond(self, start_cycle: int) -> None:
         t = start_cycle
@@ -403,8 +410,28 @@ class Dht22Part(PoweredPart):
 
     def state(self):
         return {"temperature": float(self.props.get("temperature", 24.0)),
-                "humidity": float(self.props.get("humidity", 55.0)),
+                "humidity": float(self.props.get("humidity", 55.0)), "reading": self.reading(),
                 "responding": self._responding and self.powered, "powered": self.powered}
+
+
+class Dht11Part(Dht22Part):
+    """The DHT22's cheaper sister: the same wire, in whole degrees and a smaller range."""
+
+    KIND = "dht11"
+    LABEL = "DHT11 sensor"
+    LOAD_AMPS = .0025
+    SPECS = "Measures 0 to 50 °C (±2) and 20 to 90 % (±5) in whole numbers, every second."
+    START_US = 17_000  # the datasheet asks for 18 ms, and delay(18) can end a little sooner
+    EVERY = 1
+    SIZE = (75, 126)
+
+    def reading(self):
+        return (float(round(min(max(self.props["temperature"], 0), 50))),
+                float(round(min(max(self.props["humidity"], 20), 90))))
+
+    def _pack(self):
+        temperature, humidity = map(int, self.reading())
+        return [humidity, 0, temperature, 0]
 
 
 class Hcsr04Part(PoweredPart):
@@ -483,6 +510,7 @@ class Hcsr04Part(PoweredPart):
 CATALOG.update({
     ServoPart.KIND: ServoPart,
     ContinuousServoPart.KIND: ContinuousServoPart,
+    Dht11Part.KIND: Dht11Part,
     Dht22Part.KIND: Dht22Part,
     Hcsr04Part.KIND: Hcsr04Part,
 })

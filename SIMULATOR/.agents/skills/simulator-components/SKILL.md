@@ -15,7 +15,7 @@ Each part has one class for how it behaves and one for how it looks. They meet o
 | --- | --- |
 | LED, RGB LED, button, potentiometer, resistor, breadboards, buzzer, photoresistor | `sim/parts/basic.py` |
 | Diodes: rectifier, signal, Schottky, Zener, TVS | `sim/parts/diodes.py` |
-| Servo, 360° servo, DHT22, HC-SR04 | `sim/parts/sensors.py` |
+| Servo, 360° servo, DHT11, DHT22, HC-SR04 | `sim/parts/sensors.py` |
 | Capacitors: ceramic, film, electrolytic, tantalum, super | `sim/parts/capacitors.py` |
 | OLED, LCD with and without I2C, TFT GMT130 | `sim/parts/displays.py` |
 | Multimeter | `sim/parts/meter.py` |

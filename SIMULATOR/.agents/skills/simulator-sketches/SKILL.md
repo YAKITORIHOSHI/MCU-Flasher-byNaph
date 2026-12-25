@@ -61,7 +61,7 @@ Not possible with this emulator today. Say so plainly instead of faking it:
 - `analogRead` on GPIO5 of an ESP32-C3, which Espressif's own library refuses.
 - GPIO interrupts from the circuit, continuous ADC, and fades driven by interrupts.
 - Classic Bluetooth, ESP-NOW, and pairing with a code.
-- Fast signals on single pins, such as a DHT22, an HC-SR04, a shift register or an LCD without I2C.
+- Fast signals on single pins, such as a DHT11 or DHT22, an HC-SR04, a shift register or an LCD without I2C.
 - The radio, I2C and SPI in a finished image that this app did not compile.
 
 ## WiFi, Bluetooth, I2C and SPI of the ESP32 boards

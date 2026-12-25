@@ -40,7 +40,7 @@ A new board gets a folder when you add it. The Simulator runs Arduino C++ only, 
   (`BluetoothSerial`) and ESP-NOW do not. An Uno has neither.
 - `{sim} inspect BOARD` shows the board's address, and a link to its web page for this computer.
 - `Wire` and `SPI` of an ESP32 reach the OLED, the LCD with I2C and the TFT on any pins. Use the library's hardware bus, because
-  the ESP32 boards read and set single pins only every few milliseconds. Use an Uno for the DHT22, the ultrasonic sensor, the LCD
+  the ESP32 boards read and set single pins only every few milliseconds. Use an Uno for the DHT sensors, the ultrasonic sensor, the LCD
   without I2C and shift registers, whose signals are faster. The Inspector says so on such a part.
 - A sketch with WiFi and Bluetooth together is often too large for the usual partitions. The build then uses Huge APP by itself.
 - Print short lines at a slow pace, such as one every 500 ms, so that you can read them.

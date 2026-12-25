@@ -50,7 +50,7 @@ PIN_NAMES = {
     "led": {"K": "C"}, "button": {"P": "1.l", "P2": "1.r", "C": "2.r", "C2": "2.l"}, "pot": {"W": "SIG"},
     "ldr": {"S": "AO"}, "buzzer": {"S": "2", "GND": "1"},
     "servo": {"SIG": "PWM", "VCC": "V+", "GND": "GND"},
-    "dht22": {"DATA": "SDA"}, "oled": {"SDA": "DATA", "SCL": "CLK", "VCC": "VIN"},
+    "dht22": {"DATA": "SDA"},
 }
 
 
@@ -66,11 +66,6 @@ def _art_point(key: str, box: QRectF, point) -> QPointF:
     width, height = WOKWI_ART[key]["size"]
     x, y = point
     return QPointF(box.x() + x * box.width() / width, box.y() + y * box.height() / height)
-
-
-def _art_region(key: str, box: QRectF, name: str) -> QRectF:
-    x, y, width, height = WOKWI_ART[key][name]
-    return QRectF(_art_point(key, box, (x, y)), _art_point(key, box, (x + width, y + height)))
 
 
 @lru_cache(maxsize=48)
@@ -148,6 +143,7 @@ def _trace_color(style, color=None) -> QColor:
 
 PULSES = ((5, 8.5), (5, 3.5), (8, 3.5), (8, 8.5), (11, 8.5), (11, 3.5), (14, 3.5), (14, 8.5))  # the square wave of a PWM marker
 PWM_HOLD_SECONDS = 0.5  # keep showing 0/255 when analogWrite() hits either end
+DATA_HOLD_SECONDS = 1.0  # keep showing the bits of a data wire between two bytes
 
 
 def pwm_label(duty: float) -> str:
@@ -157,6 +153,27 @@ def pwm_label(duty: float) -> str:
 
 def is_pwm_label(label) -> bool:
     return isinstance(label, str) and label.isdigit()
+
+
+class BitTrain:
+    """The bits on a data wire, slow enough to read. A real wire carries a million in a second, so the charges are samples:
+    each byte on them was the newest one as it set off, and each charge keeps the sign of its bit on the whole way."""
+    KEPT = 256  # enough charges for the longest wire
+
+    def __init__(self, bits: str, now: int):
+        self.bits = bits  # of the newest byte
+        self.heard = 0.0  # when it came
+        self._signs, self._end = bits * (self.KEPT // len(bits)), now
+
+    def advance(self, now: int) -> None:
+        """Send off bytes until the charge that starts now has its bit. From a wire's far end one may start a little sooner."""
+        while self._end <= now + 1:
+            self._signs = self._signs[-self.KEPT:] + self.bits
+            self._end += len(self.bits)
+
+    def sign(self, number: int) -> str:
+        back = min(max(self._end - number, 1), len(self._signs))
+        return "+" if self._signs[-back] == "1" else "−"
 
 
 @lru_cache(maxsize=96)
@@ -844,16 +861,34 @@ class ServoItem(PartItem):
             painter.restore()
 
 
-class OledItem(PartItem):
+class ModuleItem(PartItem):
+    """A module with one row of pins. In its drawing a unit is a unit of the map."""
+    ART = {  # the drawing, the first pin, and the names of the row
+        "dht11": ("SENSORS/dht11.svg", (15, 125), ("VCC", "DATA", "NC", "GND")),
+        "hcsr04": ("SENSORS/hc-sr04.svg", (105, 140), ("VCC", "TRIG", "ECHO", "GND")),
+        "oled": ("OLED/ssd1306-0.96.svg", (60, 10), ("GND", "VCC", "SCL", "SDA")),
+    }
+
+    def _layout_pads(self) -> None:
+        _, (x, y), row = self.ART[self.part.KIND]
+        self._pads = [Pad(name, QPointF(x + PITCH * row.index(name), y), info["label"])
+                      for name, info in self.part.terminals().items()]
+
+    def draw_body(self, painter, rect):
+        _draw_svg(painter, _component_svg(self.ART[self.part.KIND][0]), rect)
+
+
+class OledItem(ModuleItem):
+    GLASS = QRectF(18, 40, 128, 64)
+
     def __init__(self, part, parent=None):
         super().__init__(part, parent)
         self._image_source = None
         self._image = None
 
     def draw_body(self, painter, rect):
+        super().draw_body(painter, rect)
         state = self.part.state()
-        box = _art_box("oled", rect)
-        _paint_art(painter, "oled", box)
         if not state["on"]:
             return
         source = (state["fb"], state["height"], state["invert"], state["all_on"])
@@ -861,7 +896,7 @@ class OledItem(PartItem):
             self._image_source = source
             fb, height, invert, all_on = source
             self._image = QImage(128, height, QImage.Format.Format_RGB32)
-            off, on = QColor("#1a1a1a"), QColor("#cfefff")
+            off, on = QColor("#050608"), QColor("#cfefff")
             self._image.fill(on if invert or all_on else off)
             if not all_on:
                 ink = (off if invert else on).rgb()
@@ -871,8 +906,7 @@ class OledItem(PartItem):
                             if bits & (1 << bit):
                                 self._image.setPixel(offset % 128, offset // 128 * 8 + bit, ink)
         painter.save()
-        area = self._upright_display(painter, _art_region("oled", box, "screen"))
-        painter.drawImage(area, self._image)
+        painter.drawImage(self._upright_display(painter, self.GLASS), self._image)
         painter.restore()
 
 
@@ -1015,8 +1049,9 @@ PART_ITEM_CLASSES = {
     "ldr": PartItem,
     "servo": ServoItem,
     "servo-360": ServoItem,
+    "dht11": ModuleItem,
     "dht22": PartItem,
-    "hcsr04": PartItem,
+    "hcsr04": ModuleItem,
     "oled": OledItem,
     "lcd": LcdItem,
     "lcd-i2c": LcdItem,
@@ -1892,6 +1927,7 @@ class WireItem(QGraphicsItem):
     """A selectable trace between two pads."""
 
     MARKER_SPACING = 30
+    CHARGE_SPEED = 45  # units in a second
     MARKER_MARGIN = 10
     MARKER_PADDING = 18
 
@@ -1999,7 +2035,7 @@ class WireItem(QGraphicsItem):
         flow = None
         if marker is not None and not self.style.get("short"):
             label, direction = marker
-            flow = label, elapsed * 45 * direction
+            flow = label, elapsed * self.CHARGE_SPEED * direction, direction
         if flow != self._flow:
             self._flow = flow
             self.update()
@@ -2008,18 +2044,26 @@ class WireItem(QGraphicsItem):
         room = self._path_length - 2 * self.MARKER_MARGIN
         if self._flow is None or room <= 0:
             return
-        label, moved = self._flow
-        badge = _flow_badge(label, _resolution(scale))
+        label, moved, direction = self._flow
+        bits = label if isinstance(label, BitTrain) else None
+        badges = {sign: _flow_badge(sign, _resolution(scale)) for sign in ("+−" if bits else (label,))}
+        badge = next(iter(badges.values()))
         half_width = badge.deviceIndependentSize().width() / 2
         # Value tags are wider than a sign, so they sit further apart. A small map has no room for every charge.
         spacing = self.MARKER_SPACING * (1.6 if is_pwm_label(label) else 1) * (1 if scale >= .5 else 2 if scale >= .25 else 4)
         spacing = max(1.0, min(spacing, room))
-        distance, end = self.MARKER_MARGIN + moved % spacing, self._path_length - self.MARKER_MARGIN
+        turns, moved = divmod(moved, spacing)
+        distance, end = self.MARKER_MARGIN + moved, self._path_length - self.MARKER_MARGIN
+        if bits is not None:  # the charges count up from the first, and the next one always sets off at the wire's source
+            number, step = (turns, -1) if direction >= 0 else (-turns - room // spacing, 1)
         left, top, right, bottom = visible.adjusted(-half_width, -6, half_width, 6).getCoords()
         for piece_end, start, x, y, along_x, along_y in self._straight_pieces():
             while distance < piece_end and distance < end:
                 at_x, at_y = x + (distance - start) * along_x, y + (distance - start) * along_y
                 distance += spacing
+                if bits is not None:
+                    badge = badges[bits.sign(math.floor(number * spacing / self.MARKER_SPACING))]
+                    number += step
                 if left <= at_x <= right and top <= at_y <= bottom:
                     painter.drawPixmap(QPointF(at_x - half_width, at_y - 6), badge)
 

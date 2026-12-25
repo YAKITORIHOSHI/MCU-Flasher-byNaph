@@ -333,7 +333,7 @@ def check_low_duty_glow() -> None:
 
 
 def check_wokwi_components() -> None:
-    from gui.canvas_items import DCSupplyItem, ICItem, WirelessItem, _component_svg
+    from gui.canvas_items import DCSupplyItem, ICItem, ModuleItem, WirelessItem, _component_svg
     from sim.parts import CATALOG
 
     assert "uno" not in WOKWI_ART
@@ -357,6 +357,8 @@ def check_wokwi_components() -> None:
             assert _component_svg("MULTIMETER/multimeter.svg").isValid()
         elif isinstance(item, TftItem):
             assert _component_svg("TFT/gmt130-v1.0.svg").isValid()
+        elif isinstance(item, ModuleItem):
+            assert _component_svg(item.ART[kind][0]).isValid(), kind
         elif isinstance(item, LcdItem):
             for size in ((16, 2), (20, 4)):
                 assert _lcd_art(item.LOOK[kind][0], *size).isValid(), kind

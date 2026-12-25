@@ -382,7 +382,7 @@ class PartsPanel(QWidget):
             self._updaters.append(update)
             return box
 
-        if kind == "dht22":
+        if kind in ("dht11", "dht22"):
             form = QFormLayout()
             form.setContentsMargins(0, 0, 0, 0)
             form.setSpacing(6)
@@ -421,8 +421,12 @@ class PartsPanel(QWidget):
                 elif not state["powered"]:
                     s.setText("Connect 3.3 V or 5 V and GND")
                 else:
-                    s.setText("responding on the bus" if state["responding"] else "idle")
+                    s.setText("Tells the sketch {:g} °C and {:g} %".format(*state["reading"]))
             self._updaters.append(update)
+            specs = QLabel(part.SPECS)
+            specs.setProperty("simRole", "muted")
+            specs.setWordWrap(True)
+            lay.addWidget(specs)
             return box
 
         if kind == "hcsr04":

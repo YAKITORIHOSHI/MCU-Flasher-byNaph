@@ -11,14 +11,15 @@ from itertools import chain, combinations, count
 from math import ceil, floor, hypot
 
 from PySide6.QtCore import QEvent, QPoint, QPointF, QRectF, Qt, QTimer, Signal
-from PySide6.QtGui import QBrush, QColor, QContextMenuEvent, QCursor, QFont, QPainter, QPainterPath, QPen, QPixmap, QTransform
+from PySide6.QtGui import (QBrush, QColor, QContextMenuEvent, QCursor, QFont, QPainter, QPainterPath, QPen, QPixmap,
+                           QPixmapCache, QTransform)
 from PySide6.QtWidgets import (QApplication, QFrame, QGraphicsItem, QGraphicsPathItem,
                                QGraphicsScene, QGraphicsSimpleTextItem, QGraphicsView, QHBoxLayout, QToolTip, QWidget)
 
 from gui import look, theme, wire_colors
 from gui.canvas_items import (BreadboardItem, BoardItem, DCSupplyItem, LedItem, MultimeterItem, OledItem, PartItem,
                               ResistorItem, RgbLedItem, ServoItem, TftItem, WireItem, make_part_item)
-from gui.canvas_items import PWM_HOLD_SECONDS, painter_scale, pwm_label
+from gui.canvas_items import DATA_HOLD_SECONDS, PWM_HOLD_SECONDS, BitTrain, painter_scale, pwm_label
 from gui.wire_routes import (GRID as WIRE_GRID, SEARCH_STEPS, follow_joint, join_routes, move_segment, project_on_segment,
                              route_through, route_via, route_wire, segment_at, slide_along, snap, snap_along, split_route,
                              wire_paths)
@@ -154,6 +155,7 @@ class CircuitScene(QGraphicsScene):
         self._flow_servos = ()
         self._flow_buttons = ()
         self._flow_outputs = ()
+        self._flow_repeats = {}  # output of a chip: the input whose level it has
         self._flow_readings = ()
         self._flow_stores = ()
         self._flow_waves = False  # whether there is an AC supply
@@ -166,6 +168,7 @@ class CircuitScene(QGraphicsScene):
         self._charge_flow = True
         self._elapsed = 0.0
         self._pwm_seen: dict = {}  # pin -> time a PWM value was last shown
+        self._trains: dict = {}  # board pin -> the bits that it sends
         self._pings: dict = {}  # part -> its number of measurements, and when the last one was seen
         self._placement: PartItem | BoardItem | None = None
         self._wire_start = None
@@ -513,17 +516,22 @@ class CircuitScene(QGraphicsScene):
         return any(self._to_engine(pin) == engine_pin for pin, _ in self._joints)
 
     def _find_joints(self) -> tuple:
-        breadboards = [(uid, item) for uid, item in self.part_items.items() if isinstance(item, BreadboardItem)]
-        joints = []
-        for uid, item in chain(self.boards.items(), self.part_items.items()) if breadboards else ():
-            for pad in item.pads() if item.PLUGS else ():
-                point = item.mapToScene(pad.pos)
-                for breadboard, board in breadboards:
-                    local = board.mapFromScene(point)
-                    if (hole := board.hole_near(local)) is not None and (hole.pos - local).manhattanLength() < .5:
-                        joints.append(((uid, pad.name), (breadboard, hole.name)))
-                        break
-        return tuple(joints)
+        if not (breadboards := self.breadboards()):
+            return ()
+        return tuple(((uid, pad.name), hole) for uid, item in chain(self.boards.items(), self.part_items.items()) if item.PLUGS
+                     for pad in item.pads() if (hole := self.hole_under(item.mapToScene(pad.pos), breadboards)) is not None)
+
+    def breadboards(self) -> list[tuple[str, BreadboardItem]]:
+        return [(uid, item) for uid, item in self.part_items.items() if isinstance(item, BreadboardItem)]
+
+    @staticmethod
+    def hole_under(point: QPointF, breadboards) -> tuple[str, str] | None:
+        """The breadboard and its hole that a pin at this point of the map stands in."""
+        for uid, board in breadboards:
+            local = board.mapFromScene(point)
+            if (hole := board.hole_near(local)) is not None and (hole.pos - local).manhattanLength() < .5:
+                return uid, hole.name
+        return None
 
     def _to_engine(self, endpoint: tuple) -> tuple:
         kind, key = endpoint
@@ -572,9 +580,25 @@ class CircuitScene(QGraphicsScene):
         self._flow_outputs = tuple(
             (item.part, pin) for item in self.part_items.values() for pin in item.part.terminals()
             if (item.part.id, pin) in neighbors and (isinstance(item.part, LogicIC) or pin in item.part.READINGS)
-            and item.part.KIND not in ("button", "dht22"))  # these two only pull their wire down
+            and item.part.KIND not in ("button", "dht11", "dht22"))  # these only pull their wire down
+        self._flow_repeats = {(part.id, out): (part.id, pin) for part, _ in self._flow_outputs if isinstance(part, LogicIC)
+                              for pin in part.terminals() if (out := part.repeats(pin)) is not None}
         self._flow_readings = self._reading_paths()
         self._flow_drives = None
+
+    def _data_trains(self, hub) -> dict:
+        """The bits on each net that a board sent bytes on a moment ago."""
+        fresh, hub.sent = hub.sent, {}
+        now = int(self._elapsed * WireItem.CHARGE_SPEED / WireItem.MARKER_SPACING)
+        for point, bits in fresh.items():
+            if point not in self._trains:
+                self._trains[point] = BitTrain(bits, now)
+            self._trains[point].bits, self._trains[point].heard = bits, self._elapsed
+        for point, train in list(self._trains.items()):
+            if self._elapsed - train.heard > DATA_HOLD_SECONDS:
+                del self._trains[point]
+            train.advance(now)
+        return {hub.term_net[point]: train for point, train in self._trains.items() if point in hub.term_net}
 
     def _reading_paths(self) -> tuple:
         """Each board pin that a part is read on, with the wires between them and which way each leads to the board."""
@@ -643,8 +667,11 @@ class CircuitScene(QGraphicsScene):
             self._power_flows.clear()
             self._pwm_seen.clear()
             self._pings.clear()
+            self._trains.clear()
+            hub.sent.clear()
             self._flow_drives = None
             return
+        trains = self._data_trains(hub) if hub is not None else {}
         pulse_values = {}
         if hub is not None:
             for servo in self._flow_servos:
@@ -670,7 +697,10 @@ class CircuitScene(QGraphicsScene):
                     pulse_values[hub.term_net.get((part.id, "TRIG"))] = "+"
             elif pin in part.READINGS:
                 level = hub.volts((part.id, pin)) > .05
-            if level is not None:
+            train = trains.get(hub.term_net.get(self._flow_repeats.get((part.id, pin))))
+            if train is not None and part.lets_through(pin):
+                drives.append(((part.id, pin), net, train))
+            elif level is not None:
                 pulse = part.pulses.get(pin)
                 label = None if not level or net is None or hub.nets[net].shorted else pwm_label(pulse[0]) if pulse else "+"
                 drives.append(((part.id, pin), net, label))
@@ -681,7 +711,9 @@ class CircuitScene(QGraphicsScene):
             pin = point[1]
             net = hub.term_net.get(point) if hub is not None else None
             terminal = native_pin(pin)
-            if terminal == "V+":
+            if point in self._trains:
+                label = self._trains[point]
+            elif terminal == "V+":
                 label = "+" if self.part_items[point[0]].part.pin_drive(terminal)[0] else None
             elif point in alternating:
                 if (label := alternating[point]) is None:
@@ -803,6 +835,7 @@ class CircuitScene(QGraphicsScene):
             if elapsed < self._elapsed:
                 self._pwm_seen.clear()
                 self._pings.clear()
+                self._trains.clear()
             self._elapsed = elapsed
         styles_key = (hub, hub.wire_style_revision, theme.Theme.active_theme)
         if styles_key != self._wire_styles_key:
@@ -1823,6 +1856,7 @@ class CircuitView(QGraphicsView):
 
     def __init__(self, scene: CircuitScene, parent=None):
         super().__init__(scene, parent)
+        QPixmapCache.setCacheLimit(max(QPixmapCache.cacheLimit(), 65536))  # KiB; the usual 10 MiB drops a large breadboard's picture
         self.setRenderHints(QPainter.RenderHint.Antialiasing |
                             QPainter.RenderHint.TextAntialiasing)
         self.setFrameShape(QFrame.Shape.NoFrame)

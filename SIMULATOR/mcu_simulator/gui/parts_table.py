@@ -68,7 +68,7 @@ class _Count(QStyledItemDelegate):
 
 
 class PartsTable(QWidget):
-    PICTURE = 96
+    PICTURE = QSize(80, 44)
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -89,15 +89,15 @@ class PartsTable(QWidget):
         table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
         table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
         table.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
-        table.setIconSize(QSize(self.PICTURE - 16, 44))
-        table.verticalHeader().setDefaultSectionSize(54)
+        table.setIconSize(self.PICTURE)
+        table.verticalHeader().setDefaultSectionSize(self.PICTURE.height() + 10)
         header = table.horizontalHeader()
         header.setDefaultAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
         header.setHighlightSections(False)
         for column in range(len(COLUMNS)):
             header.setSectionResizeMode(column, QHeaderView.ResizeMode.Stretch if column in (1, 3, 4)
                                         else QHeaderView.ResizeMode.Fixed)
-        table.setColumnWidth(0, self.PICTURE)
+        table.setColumnWidth(0, self.PICTURE.width() + 16)
         table.setColumnWidth(2, 86)
         table.setItemDelegateForColumn(2, _Count(table))
         page.addWidget(table, 1)
@@ -108,7 +108,7 @@ class PartsTable(QWidget):
         self.table.setRowCount(len(rows))
         for index, row in enumerate(rows):
             picture = QTableWidgetItem()
-            picture.setIcon(_thumbnail(row.kind, theme.Theme.active_theme, self.PICTURE - 16)[1])
+            picture.setIcon(_thumbnail(row.kind, theme.Theme.active_theme, *self.PICTURE.toTuple())[1])
             self.table.setItem(index, 0, picture)
             for column, text in enumerate((", ".join(row.names) or "—", str(row.quantity), row.component,
                                            row.value or "—"), 1):

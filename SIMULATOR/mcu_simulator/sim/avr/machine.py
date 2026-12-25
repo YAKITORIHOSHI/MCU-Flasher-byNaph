@@ -186,7 +186,6 @@ class ATmega328P:
             t.reset()
         self.usart.reset()
         self.adc.reset()
-        self.eeprom.reset()
         self.spi.reset()
         self.twi.reset()
         self.watchdog.reset()

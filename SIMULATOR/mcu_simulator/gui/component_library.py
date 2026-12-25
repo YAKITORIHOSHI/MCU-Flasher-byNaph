@@ -25,7 +25,7 @@ CATEGORIES = {
     "Capacitors": tuple(capacitor.KIND for capacitor in CAPACITORS),
     "Diodes": tuple(diode.KIND for diode in DIODES),
     "IC": tuple(model.kind for model in MODELS),
-    "Sensors": ("ldr", "dht22", "hcsr04"),
+    "Sensors": ("ldr", "dht11", "dht22", "hcsr04"),
     "Displays": ("oled", "lcd", "lcd-i2c", "tft-gmt130"),
     "Motors": ("servo", "servo-360"),
     "Wireless": tuple(part.KIND for part in WIRELESS),
@@ -78,7 +78,7 @@ PICTURE_HEIGHT = 65
 @lru_cache(maxsize=96)
 def _artwork(kind, mode):
     item, name = _entry(kind)
-    art = item.wire_body()
+    art = item.wire_body() | item.usb_hit_rect() if isinstance(item, BoardItem) else item.wire_body()
     image = QPixmap(252, 2 * PICTURE_HEIGHT)
     image.fill(Qt.GlobalColor.transparent)
     with QPainter(image) as painter:
@@ -95,12 +95,14 @@ def _artwork(kind, mode):
 
 
 @lru_cache(maxsize=256)
-def _thumbnail(kind, mode, width):
-    """The component's picture on a panel as wide as its card."""
+def _thumbnail(kind, mode, width, height=PICTURE_HEIGHT):
+    """The component's whole picture on a panel of this size."""
     name, art = _artwork(kind, mode)
+    room = QSize(2 * width, 2 * height)
+    shown = art.size().scaled(room.boundedTo(art.size()), Qt.AspectRatioMode.KeepAspectRatio)
 
     def picture(opacity):
-        image = QPixmap(2 * width, art.height())
+        image = QPixmap(room)
         image.fill(Qt.GlobalColor.transparent)
         with QPainter(image) as painter:
             painter.setRenderHint(QPainter.RenderHint.Antialiasing)
@@ -108,7 +110,9 @@ def _thumbnail(kind, mode, width):
             painter.setBrush(theme.tile_color())
             painter.drawRoundedRect(image.rect(), 18, 18)
             painter.setOpacity(opacity)
-            painter.drawPixmap((image.width() - art.width()) // 2, 0, art)
+            painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
+            painter.drawPixmap((room.width() - shown.width()) // 2, (room.height() - shown.height()) // 2,
+                               shown.width(), shown.height(), art)
         image.setDevicePixelRatio(2)
         return image
 
