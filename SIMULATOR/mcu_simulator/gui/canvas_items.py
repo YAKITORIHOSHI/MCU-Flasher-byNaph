@@ -1061,8 +1061,7 @@ class DCSupplyItem(PartItem):
              ("power_limit", "watts", "W", "CP", 432))
     KNOB_X = 486
     KNOB_SWEEP = 270
-    SCROLL_STEPS = {}  # what one wheel notch changes, when that is not SCROLL_STEP
-    SCROLL_STEP = .1
+    SCROLL_STEP = .1  # what one wheel notch changes, on every knob of every supply
     DIAL_STEPS = {"power_limit": 1.0}
     PANEL = {}  # texts of the drawing that this supply prints differently
 
@@ -1124,8 +1123,7 @@ class DCSupplyItem(PartItem):
             self._scroll_notch = notch
             return value
         field = getattr(type(self.part), control)
-        step = self.SCROLL_STEPS.get(control, self.SCROLL_STEP)
-        return min(field.maximum, max(field.minimum, round(value + math.copysign(step, notch), 3)))
+        return min(field.maximum, max(field.minimum, round(value + math.copysign(self.SCROLL_STEP, notch), 3)))
 
     def hoverMoveEvent(self, event):
         super().hoverMoveEvent(event)
@@ -1136,9 +1134,8 @@ class DCSupplyItem(PartItem):
         elif control is not None:
             self.setCursor(Qt.CursorShape.PointingHandCursor)
             label = getattr(type(self.part), control).label
-            step = self.SCROLL_STEPS.get(control, self.SCROLL_STEP)
             self.setToolTip(f"{label} · {self.part.props[control]:g}\nTurn the rim, drag the center, or scroll by "
-                            f"{step:g}. Double-click for exact values.")
+                            f"{self.SCROLL_STEP:g}. Double-click for exact values.")
         else:
             self.setToolTip("")
 
@@ -1332,7 +1329,7 @@ class ACSupplyItem(DCSupplyItem):
     KNOBS = (("voltage", "volts", "V", "AC", 116),
              ("frequency", "hertz", "Hz", "AC", 274),
              ("current_limit", "amps", "A", "CC", 432))
-    SCROLL_STEPS = DIAL_STEPS = {"voltage": 1.0, "frequency": 1.0}
+    DIAL_STEPS = {"voltage": 1.0, "frequency": 1.0}
     PANEL = {"CV": "RMS", "CC": "Hz", "CP": "CC", "60 V": "250 V", "20 A": "400", "300 W": "10 A",
              "AUTORANGING": "AC SOURCE", "60V / 20A / 300W": "250V / 400Hz / 10A"}
 

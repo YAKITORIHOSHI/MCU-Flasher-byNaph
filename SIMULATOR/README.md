@@ -146,7 +146,7 @@ On an ESP32 board use any two pins for `Wire` and `SPI`, as on a real one.
 - An input pin that nothing drives reads HIGH and LOW at random, as on a real board. A pull-up or pull-down resistor, or `INPUT_PULLUP`, holds it.
 - The **AC supply** gives 0 to 250 V RMS at 1 to 400 Hz. The + and − on its wires change sides with it.
 - A board also runs from a supply that you build, such as a bridge of diodes with a capacitor, a resistor and a Zener diode. It loads that supply as a real one does.
-- Scroll over a knob of the DC supply to change it by 0.1.
+- Scroll over a knob of the DC or AC supply to change it by 0.1.
 - A board with power lights its red LED. **TX** and **RX** flicker while it sends and receives serial data: red on the Uno, green and blue on the ESP32-S3, one blue LED for both on the DevKit boards. The ESP32-C3 uses its RGB LED for that until your sketch lights it.
 
 ## WiFi, Firebase and Bluetooth
