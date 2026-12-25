@@ -52,23 +52,6 @@ class FallbackChecks(unittest.TestCase):
                     "platformio_support_proof": dict(PROOF)}
         self.metadata = {"package": "vendor", "architecture": "newarch", "version": "2.0.0",
                          "index_url": "https://example.invalid/vendor_index.json"}
-        self.cli_preferences = {selection.association_key(self.metadata): ["future", "future2", "second"]}
-        # These exact synthetic namespaces exercise generic certificate and
-        # upload boundaries independently of the production board allowlist.
-        self.production_allowed = selection.board_allowed
-        self.production_ids = selection.allowed_board_ids
-        fixture_keys = {selection.association_key(metadata) for metadata in (
-            self.metadata, dict(self.metadata, index_url="https://another.invalid/vendor_index.json"))}
-        fixture_ids = frozenset(("future", "future2", "second"))
-        self.stack.enter_context(patch.object(selection, "allowed_board_ids", side_effect=lambda metadata:
-            fixture_ids if selection.association_key(metadata) in fixture_keys else self.production_ids(metadata)))
-        self.stack.enter_context(patch.object(selection, "board_allowed", side_effect=lambda metadata, identifier:
-            identifier in fixture_ids if selection.association_key(metadata) in fixture_keys
-            else self.production_allowed(metadata, identifier)))
-        self.stack.enter_context(patch.object(selection, "load_preferences",
-                                             side_effect=lambda **_kwargs: dict(self.cli_preferences)))
-        self.stack.enter_context(patch.object(support, "load_preferences",
-                                             side_effect=lambda **_kwargs: dict(self.cli_preferences)))
         self.stack.enter_context(patch.object(toolchain, "find_arduino_cli_executable", return_value=str(self.cli)))
         self.stack.enter_context(patch("main.core.build_resources.get_optimal_compiler_jobs", return_value=2))
         self.stack.enter_context(patch("src.modules.package_jobs.package_core_directory", return_value=self.core))
@@ -77,13 +60,16 @@ class FallbackChecks(unittest.TestCase):
         self.commands = []
         def run(command, **kwargs):
             self.commands.append(command)
-            if "core" in command and "list" in command:
-                return {"platforms": [{"id": "vendor:newarch", "installed_version": "2.0.0"}]}
-            if "details" in command:
-                return {"fqbn": command[command.index("--fqbn") + 1], "tools_dependencies": [{"packager": "vendor", "name": "compiler", "version": "1.0.0"}]}
-            return None
+            return self.answer(command)
         self.runner = self.stack.enter_context(patch.object(support, "_run_json", side_effect=run))
         self.emit = Mock()
+
+    def answer(self, command):
+        if "core" in command and "list" in command:
+            return {"platforms": [{"id": "vendor:newarch", "installed_version": "2.0.0"}]}
+        if "details" in command:
+            return {"fqbn": command[command.index("--fqbn") + 1], "tools_dependencies": [{"packager": "vendor", "name": "compiler", "version": "1.0.0"}]}
+        return None
 
     def ready(self):
         row = support.prepare_unsupported_boards(self.core, self.download, self.metadata, [self.row], emit=self.emit, jobs=2)[0]
@@ -104,57 +90,6 @@ class FallbackChecks(unittest.TestCase):
             self.assertEqual(actual, [row])
         self.runner.assert_not_called()
 
-    def test_default_disabled_never_installs_despite_verified_absence(self):
-        self.cli_preferences.clear()
-        rows = support.prepare_unsupported_boards(
-            self.core, self.download, self.metadata, [self.row], emit=self.emit)
-        self.assertNotEqual(rows[0]["status"], "ready")
-        self.runner.assert_not_called()
-        self.assertFalse((self.core / "arduino-cli/arduino-cli.yaml").exists())
-
-    def test_production_policy_rejects_legacy_selected_future_board(self):
-        api = self.api()
-        self.assertTrue(selection.board_selected(self.metadata, "future", self.cli_preferences))
-        self.runner.reset_mock()
-        with patch.object(selection, "board_allowed", side_effect=self.production_allowed), \
-                patch.object(selection, "allowed_board_ids", side_effect=self.production_ids):
-            self.assertFalse(selection.board_selected(self.metadata, "future", self.cli_preferences))
-            rows = support.prepare_unsupported_boards(
-                self.core, self.download, self.metadata, [self.row], emit=self.emit)
-            self.assertNotEqual(rows[0]["status"], "ready")
-            self.runner.assert_not_called()
-            with self.assertRaises(RuntimeError):
-                support.runtime_command(api._resolve_board_info())
-            self.assertFalse(arduino_backend.run_arduino_operation(api, upload=True))
-        self.assertEqual(self.operations, [])
-        api._stop_serial_monitor.assert_not_called()
-
-    def test_one_selected_board_does_not_prepare_its_siblings(self):
-        self.cli_preferences[selection.association_key(self.metadata)] = ["future"]
-        rows = support.prepare_unsupported_boards(
-            self.core, self.download, self.metadata,
-            [self.row, dict(self.row, arduino_id="future2", name="Future Board 2")], emit=self.emit)
-        self.assertEqual(rows[0]["status"], "ready")
-        self.assertNotEqual(rows[1]["status"], "ready")
-        probes = [command for command in self.commands if "compile" in command]
-        self.assertEqual([command[command.index("--fqbn") + 1] for command in probes],
-                         ["vendor:newarch:future"])
-
-    def test_removing_selection_revokes_warm_receipt_and_runtime_without_deleting_tools(self):
-        row = self.ready()
-        info = support.arduino_catalog_entry(self.record(), row)
-        validation_cache = {}
-        self.assertIsNotNone(support.prepared_target_for_record(
-            self.record(), [], core=self.core, validation_cache=validation_cache))
-        self.cli_preferences.clear()
-        self.assertIsNone(support.prepared_target_for_record(
-            self.record(), [], core=self.core, validation_cache=validation_cache))
-        with patch.object(board_catalog, "_load_platformio_board_catalog", return_value=[]):
-            with self.assertRaises(RuntimeError):
-                support.runtime_command(info, core=self.core)
-        self.assertTrue(self.tool.exists())
-        self.assertTrue((self.core / support.TARGETS_FILE).exists())
-
     def test_old_namespace_free_receipt_cannot_enable_cli(self):
         row = self.ready()
         row.pop("arduino_cli_selection", None)
@@ -164,13 +99,12 @@ class FallbackChecks(unittest.TestCase):
     def test_warm_certificate_cannot_be_relabelled_to_another_selected_index(self):
         row = self.ready()
         another = dict(self.metadata, index_url="https://another.invalid/vendor_index.json")
-        self.cli_preferences[selection.association_key(another)] = ["future"]
         validation_cache = {}
         self.assertIsNotNone(support.prepared_target_for_record(
             self.record(), [], core=self.core, validation_cache=validation_cache))
         relabelled = dict(row, arduino_cli_selection=selection.selection_identity(another))
         support.publish_prepared_targets(self.core, self.download, [relabelled])
-        self.assertTrue(selection.selection_for_row(relabelled, self.cli_preferences))
+        self.assertTrue(selection.row_allowed(relabelled))
         self.assertIsNone(support.prepared_target_for_record(
             self.record(), [], core=self.core, validation_cache=validation_cache))
 
@@ -199,7 +133,7 @@ class FallbackChecks(unittest.TestCase):
         self.assertEqual(probe[probe.index("--fqbn") + 1], row["arduino_fqbn"])
         self.assertEqual(probe[probe.index("--jobs") + 1], "2")
         self.assertFalse(any("upload" in command for command in self.commands))
-        self.assertTrue(any("PlatformIO does not support" in str(call) for call in self.emit.call_args_list))
+        self.assertTrue(any("their own core prepares them" in str(call) for call in self.emit.call_args_list))
 
     def test_fallback_board_compile_probes_run_in_parallel_with_shared_job_budget(self):
         barrier = threading.Barrier(2)
@@ -217,14 +151,49 @@ class FallbackChecks(unittest.TestCase):
             return None
 
         self.runner.side_effect = run_parallel
-        targets = [dict(self.row), dict(self.row, arduino_id="future2", name="Future Board 2")]
+        targets = [dict(self.row, mcu="one"), dict(self.row, arduino_id="future2", name="Future Board 2", mcu="two"),
+                   dict(self.row, arduino_id="second", name="Second", mcu="TWO")]
         prepared = support.prepare_unsupported_boards(
             self.core, self.download, self.metadata, targets, emit=self.emit, jobs=2)
 
-        self.assertEqual([row["status"] for row in prepared], ["ready", "ready"])
-        self.assertEqual(compile_jobs, ["1", "1"])
-        self.assertTrue(any("2 workers" in str(call) for call in self.emit.call_args_list))
-        self.assertTrue(any("2/2" in str(call) for call in self.emit.call_args_list))
+        self.assertEqual([row["status"] for row in prepared], ["ready"] * 3)
+        self.assertEqual(compile_jobs, ["1", "1"], "One compile per chip, whatever the number of its boards")
+        self.assertEqual(len({row["arduino_cli"]["certificate"] for row in prepared}), 1)
+        self.assertTrue(any("2 at a time" in str(call) for call in self.emit.call_args_list))
+        self.assertTrue(any("2 of 2 chips" in str(call) for call in self.emit.call_args_list))
+
+    def test_a_board_that_fails_to_compile_does_not_take_its_chip_down(self):
+        def run(command, **kwargs):
+            if "compile" in command and command[command.index("--fqbn") + 1].endswith(":future"):
+                raise RuntimeError("fixture variant is broken")
+            return self.answer(command)
+        self.runner.side_effect = run
+        rows = support.prepare_unsupported_boards(self.core, self.download, self.metadata, [
+            dict(self.row, mcu="one"), dict(self.row, arduino_id="future2", mcu="one")], emit=self.emit, jobs=2)
+        self.assertEqual([row["status"] for row in rows], ["unavailable", "ready"])
+        self.assertIn("fixture variant is broken", rows[0]["reason"])
+
+    def test_a_full_disk_is_named_before_the_download(self):
+        index = self.core / "arduino-cli/data/package_index.json"
+        index.write_text(json.dumps({"packages": [{"name": "vendor", "platforms": [
+            {"architecture": "newarch", "version": "3.0.0", "size": "1000000", "toolsDependencies": [
+                {"packager": "vendor", "name": "compiler", "version": "1.0.0"}]}],
+            "tools": [{"name": "compiler", "version": "1.0.0", "systems": [{"size": "1000"}, {"size": "2000000"}]}]}]}),
+            encoding="utf-8")
+        with patch.object(support.shutil, "disk_usage", return_value=Mock(free=10 ** 9)):
+            row = support.prepare_unsupported_boards(self.core, self.download, dict(self.metadata, version="3.0.0"),
+                                                     [self.row], emit=self.emit)[0]
+        self.assertEqual(row["status"], "unavailable")
+        self.assertIn("Free some space", row["reason"])
+        self.assertFalse(any("install" in command for command in self.commands))
+
+    def test_the_core_that_boards_borrow_from_is_installed_too(self):
+        (self.platform / "boards.txt").write_text(
+            self.source.read_text() + "future.build.core=arduino:arduino\nfuture.upload.tool=arduino:avrdude\n", encoding="utf-8")
+        self.assertEqual(support._borrowed_vendors(self.platform / "boards.txt", "vendor"), ["arduino"])
+        self.ready()
+        installs = [command[-1] for command in self.commands if "install" in command]
+        self.assertEqual(installs, ["vendor:newarch@2.0.0", "arduino:newarch"])
 
     def test_probe_jobs_respect_resource_budget_and_reject_invalid_values(self):
         rows = support.prepare_unsupported_boards(self.core, self.download, self.metadata, [self.row], emit=self.emit, jobs=80)

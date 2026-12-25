@@ -389,11 +389,8 @@ class BrowseTab(QWidget):
             form.addWidget(self.prepare_btn, 0, Qt.AlignmentFlag.AlignLeft)
             self.mapping_btn = _action("Custom platform…", lambda: self.app._edit_board_platform(self), icon_name="package")
             form.addWidget(self.mapping_btn, 0, Qt.AlignmentFlag.AlignLeft)
-            self.arduino_cli_btn = _action("Choose Arduino CLI boards…", lambda: self.app._edit_arduino_cli_boards(self), icon_name="usb")
-            self.arduino_cli_btn.setEnabled(False)
-            form.addWidget(self.arduino_cli_btn, 0, Qt.AlignmentFlag.AlignLeft)
-            form.addWidget(_reading("Arduino CLI is available only for Arduino UNO Q and Raspberry Pi Pico 2 / RP2350. "
-                                    "All other boards build with PlatformIO.", tone="dim"))
+            form.addWidget(_reading("Every board in the package is prepared. A board PlatformIO does not have builds with "
+                                    "the package's own compiler, downloaded once.", tone="dim"))
         form.addStretch(1)
         scroll.setWidget(content)
         return scroll
@@ -982,178 +979,6 @@ class BoardPlatformDialog(GlassDialog):
                       "Settings could not be saved. Check that settings storage is writable.")
 
 
-class ArduinoCliBoardDialog(GlassDialog):
-    """Explicit Arduino CLI permissions; every disk read and write stays on workers."""
-
-    def __init__(self, app, tab, metadata, folder):
-        super().__init__(app)
-        from src.modules.arduino_board_selection import association_key
-        self.app, self.tab, self.metadata, self.folder = app, tab, metadata, folder
-        self._key = association_key(metadata)
-        self._version = str(metadata.get("version") or "")
-        self._cancelled = threading.Event()
-        self._rows, self._chosen = [], set()
-        self._loaded = self._saving = False
-        self.setWindowTitle("Choose Arduino CLI boards")
-        layout = QVBoxLayout(self)
-        layout.addWidget(_reading(str(metadata.get("name") or "Board package"), tone="title"))
-        layout.addWidget(_reading("Arduino CLI is available only for Arduino UNO Q and Raspberry Pi Pico 2 / RP2350. "
-                                  "Check an exact board to enable it; other boards use PlatformIO."))
-        self.search = QLineEdit()
-        self.search.setPlaceholderText("Search board name or exact ID")
-        self.search.textChanged.connect(lambda _text: self._render())
-        layout.addWidget(self.search)
-        self.list = QListWidget()
-        self.list.setUniformItemSizes(True)
-        self.list.setFocusPolicy(Qt.FocusPolicy.ClickFocus)
-        self.list.itemChanged.connect(self._toggled)
-        self.list.itemClicked.connect(self._row_clicked)
-        self._indicator_toggled = False
-        layout.addWidget(self.list, 1)
-        self.status = _reading("Reading downloaded boards…", tone="dim")
-        layout.addWidget(self.status)
-        row = QHBoxLayout()
-        self.clear_button = _action("Clear choices", self._clear)
-        self.clear_button.setEnabled(False)
-        row.addWidget(self.clear_button)
-        row.addStretch(1)
-        self.save_button = _action("Save", self.save, role="primary")
-        self.save_button.setEnabled(False)
-        row.addWidget(self.save_button)
-        self.cancel_button = _action("Cancel", self.reject)
-        row.addWidget(self.cancel_button)
-        layout.addLayout(row)
-        fit_dialog(self, preferred=(640, 470), minimum=(320, 260))
-        self._screen_watcher = ScreenWatcher(self)
-        self.finished.connect(lambda _code: self._cancelled.set())
-        if self.app._tasks.start(self._scan, failed=self._scan_failed) is False:
-            self._scan_failed("The package browser is closing.")
-
-    def _scan(self):
-        from src.modules.arduino_board_chooser import read_board_choices
-        from src.modules.arduino_board_selection import board_allowed, load_preferences, selected_boards
-        selected = selected_boards(self.metadata, load_preferences(force_read=True))
-        try:
-            choices = [(identifier, name) for identifier, name in read_board_choices(self.folder, self._cancelled)
-                       if board_allowed(self.metadata, identifier)]
-            error = ""
-        except (OSError, ValueError) as exc:
-            choices, error = [], str(exc)
-        self.app._post_ui(self._present, choices, selected, error)
-
-    def _scan_failed(self, error):
-        self.status.setText(f"Board choices could not be read: {error}")
-
-    def _present(self, choices, selected, error):
-        from src.modules.arduino_board_selection import board_allowed
-        if self._cancelled.is_set():
-            return
-        selected = {identifier for identifier in selected if board_allowed(self.metadata, identifier)}
-        self._chosen.update(selected)
-        self._rows.extend(choices)
-        present = {identifier for identifier, _name in choices}
-        self._rows.extend((identifier, "Saved board (absent from this version)") for identifier in sorted(selected - present))
-        self._loaded = True
-        self.save_button.setEnabled(True)
-        self.clear_button.setEnabled(True)
-        self._render()
-        if error:
-            self.status.setText(error + " Existing choices can still be cleared.")
-        elif not choices:
-            self.status.setText("This version has no eligible UNO Q / Pico 2 board IDs. Existing choices can still be cleared.")
-
-    def _render(self):
-        query = self.search.text().strip().casefold()
-        blocker = self.list.blockSignals(True)
-        self.list.clear()
-        shown = 0
-        for identifier, name in self._rows:
-            if query and query not in identifier.casefold() and query not in name.casefold():
-                continue
-            row = QListWidgetItem(f"{name}  [{identifier}]")
-            row.setData(Qt.ItemDataRole.UserRole, identifier)
-            row.setFlags(Qt.ItemFlag.ItemIsEnabled | Qt.ItemFlag.ItemIsSelectable | Qt.ItemFlag.ItemIsUserCheckable)
-            row.setCheckState(Qt.CheckState.Checked if identifier in self._chosen else Qt.CheckState.Unchecked)
-            self.list.addItem(row)
-            shown += 1
-        self.list.blockSignals(blocker)
-        if self._loaded and not self._saving:
-            self.status.setText(f"{len(self._chosen)} allowed; {shown} of {len(self._rows)} shown.")
-
-    def _row_clicked(self, row):
-        # A click on the check indicator already toggled through itemChanged.
-        if not self._indicator_toggled:
-            row.setCheckState(Qt.CheckState.Unchecked if row.checkState() == Qt.CheckState.Checked
-                              else Qt.CheckState.Checked)
-        self._indicator_toggled = False
-
-    def _toggled(self, row):
-        from src.modules.arduino_board_selection import board_allowed
-        self._indicator_toggled = True
-        identifier = row.data(Qt.ItemDataRole.UserRole)
-        if self._saving or not board_allowed(self.metadata, identifier):
-            self._chosen.discard(identifier)
-            self._render()
-            return
-        if row.checkState() == Qt.CheckState.Checked:
-            self._chosen.add(identifier)
-        else:
-            self._chosen.discard(identifier)
-        self.status.setText(f"{len(self._chosen)} board(s) allowed.")
-
-    def _clear(self):
-        if self._loaded and not self._saving:
-            self._chosen.clear()
-            self._render()
-
-    def _still_selected(self):
-        from src.modules.arduino_board_selection import association_key
-        item = self.tab.selected_item() or {}
-        version = self.tab.selected_version()
-        return (version is not None and version.get("version") == self._version
-                and association_key({**item, **version}) == self._key)
-
-    def save(self):
-        from src.modules.arduino_board_selection import FIELD, board_allowed
-        if not self._loaded or self._saving:
-            return
-        if self.app._busy or not self._still_selected():
-            self.status.setText("Wait for the current operation, then reopen this chooser for the selected package version.")
-            return
-        self._saving = True
-        self.save_button.setEnabled(False)
-        self.clear_button.setEnabled(False)
-        self.status.setText("Saving Arduino CLI choices…")
-        values = sorted(identifier for identifier in self._chosen if board_allowed(self.metadata, identifier))
-
-        def persist():
-            settings = engine._load_settings()
-            existing = settings.get(FIELD)
-            stored = dict(existing) if isinstance(existing, dict) else {}
-            if values:
-                stored[self._key] = values
-            else:
-                stored.pop(self._key, None)
-            settings[FIELD] = stored
-            self.app._post_ui(self._saved, engine._save_settings(settings), "")
-        if self.app._tasks.start(persist, failed=lambda error: self._saved(False, error)) is False:
-            self._saved(False, "The package browser is closing.")
-
-    def _saved(self, success, error):
-        from src.modules.arduino_board_selection import invalidate_preferences
-        self._saving = False
-        if success:
-            invalidate_preferences()
-            self.app._set_status("Arduino CLI choices saved for eligible UNO Q / Pico 2 boards. "
-                                 "Prepare board support to verify them; other boards use PlatformIO.")
-            self.accept()
-            return
-        self.save_button.setEnabled(True)
-        self.clear_button.setEnabled(True)
-        self.status.setText(f"Settings could not be saved: {error}" if error else
-                            "Settings could not be saved. Check that settings storage is writable.")
-
-
 _EXTRA_STYLE = """
 QFrame#package-card {{ background: {glass}; border: 1px solid {rim}; border-radius: 14px; }}
 /* Glass pills on the window's scene like the workspace's tool tabs, never a solid strip. */
@@ -1618,8 +1443,6 @@ class ArduinoBrowser(engine.BrowserEngine, QMainWindow):
         self._update_version_status(tab)
 
     def _update_version_status(self, tab):
-        if tab.is_board:
-            tab.arduino_cli_btn.setEnabled(False)
         name = tab.selected_name()
         item = tab.all_items.get(name)
         if not item:
@@ -1629,8 +1452,6 @@ class ArduinoBrowser(engine.BrowserEngine, QMainWindow):
             return
         chosen = version["version"]
         if tab.is_board:
-            from src.modules.arduino_board_selection import allowed_board_ids
-            tab.arduino_cli_btn.setEnabled(not self._busy and bool(allowed_board_ids({**item, **version})))
             tab.prepare_btn.setEnabled(False)
         try:
             size = int(version.get("size", 0))
@@ -1662,9 +1483,6 @@ class ArduinoBrowser(engine.BrowserEngine, QMainWindow):
 
     def _render_version_status(self, tab, item, chosen, info):
         if tab.is_board:
-            from src.modules.arduino_board_selection import allowed_board_ids
-            version = next((entry for entry in item.get("versions", []) if entry.get("version") == chosen), {})
-            tab.arduino_cli_btn.setEnabled(not self._busy and bool(version) and bool(allowed_board_ids({**item, **version})))
             available = bool(info and chosen in info["installed_versions"])
             tab.prepare_btn.setEnabled(available and not self._busy)
         if self._busy and tab is self._active_download_tab and item.get("name") == self._downloading_item_name:
@@ -1709,25 +1527,6 @@ class ArduinoBrowser(engine.BrowserEngine, QMainWindow):
         except ValueError:
             configuration = {}
         BoardPlatformDialog(self, item, configuration or {}, key).exec()
-
-    def _edit_arduino_cli_boards(self, tab):
-        if self._busy:
-            return
-        item, version = tab.selected_item(), tab.selected_version()
-        if not item or not version:
-            return
-        metadata = {**item, **version}
-        from src.modules.arduino_board_selection import allowed_board_ids, association_key
-        if not association_key(metadata):
-            self._set_status("This package has no valid vendor and architecture identity. Choose another package.")
-            return
-        if not allowed_board_ids(metadata):
-            self._set_status("Arduino CLI is available only for Arduino UNO Q and Raspberry Pi Pico 2 / RP2350. "
-                             "Use PlatformIO for other boards.")
-            return
-        archive = engine._archive_filename(metadata.get("url", ""), metadata.get("archiveFileName", ""))
-        folder = os.path.join(self._download_dir, "Boards", engine._get_folder_name(archive))
-        ArduinoCliBoardDialog(self, tab, metadata, folder).exec()
 
     # ── Code viewer ──────────────────────────────────────────────────────
     @staticmethod

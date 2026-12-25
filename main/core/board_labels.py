@@ -128,26 +128,30 @@ def resolve_label(label: str, boards: dict) -> str:
     match = _SUFFIX.match(label)
     base = match["name"].casefold() if match else folded
     tag = (match["square"] or match["round"] or "").strip() if match else ""
-    exact, same_name, same_id, same_native = [], [], [], []
+    exact, same_name, same_id, same_family, same_native = [], [], [], [], []
     for name, info in boards.items():
         if name.casefold() == folded:
             return name
         platform, board = _text(info, "platform"), _text(info, "board")
         declared, native = declared_label(name, info).casefold(), _text(info, "pio_name").casefold()
+        # "Arduino Nano" was one row before its chips had their own. It meant the vendor's default chip.
+        family = _text(info, "arduino_family").casefold()
         if tag and tag == f"{platform}:{board}":
             exact.append(name)
         if declared == folded:
             same_name.append(name)
+        elif family == folded:
+            same_family.append(name)
         elif native == folded:
             same_native.append(name)
         # A saved suffix says which of several boards it was: it must fit this row too.
-        if tag and base in (declared, native):
-            identifiers = {board.casefold(), _text(info, "arduino_board_id").casefold()} - {""}
+        if tag and base in (declared, native, family):
+            identifiers = {board.casefold(), _text(info, "arduino_board_id").casefold().partition(":")[0]} - {""}
             if tag.split(",", 1)[0].strip().casefold() in identifiers:
                 same_id.append(name)
             elif "@" in tag:
                 (same_name if base == declared else same_native).append(name)
-    for matches in (exact, same_id, same_name, same_native):
+    for matches in (exact, same_id, same_name, same_family, same_native):
         if len(matches) == 1:
             return matches[0]
         if matches:

@@ -336,7 +336,7 @@ class TargetResolutionChecks(unittest.TestCase):
         self.assertEqual(invoked[0]["framework"], "arduino")
         arduino_operation.assert_not_called()
 
-    def test_generic_s3_ambiguous_pio_models_override_prepared_cli_source_target(self):
+    def test_generic_s3_ambiguous_pio_models_wait_for_a_choice_or_the_boards_own_core(self):
         from src.modules.arduino_cli_support import source_declaration_proof
         name = "ESP32S3 Dev Module"
         selection = dict(stale_selection(), arduino_board_id="esp32s3", arduino_variant="esp32s3",
@@ -355,7 +355,7 @@ class TargetResolutionChecks(unittest.TestCase):
         self.api._compile_worker = Mock()
         self.api._upload_worker = self.api._native_upload_worker = Mock()
         equal_score = lambda *_args, **_kwargs: (391.0, ["variant"])
-        with patch("src.modules.arduino_cli_support.prepared_target_for_record", return_value=prepared), \
+        with patch("src.modules.arduino_cli_support.prepared_target_for_record", return_value=None) as own_core, \
                 patch.object(catalog_module, "_score_arduino_to_pio_board", side_effect=equal_score), \
                 patch("main.core.arduino_backend.run_arduino_operation") as arduino_operation:
             for request in (self.api.compile_sketch, self.api.upload_sketch):
@@ -376,6 +376,9 @@ class TargetResolutionChecks(unittest.TestCase):
                 self.assertEqual(info["pio_resolution_status"], "ambiguous")
                 self.assertEqual(info["board"], "")
             arduino_operation.assert_not_called()
+            own_core.return_value = prepared
+            info = catalog_module.resolve_board_definition(name, selection, self.installed.return_value)
+            self.assertEqual((info["backend"], info["arduino_fqbn"]), ("arduino-cli", "esp32:esp32:esp32s3"))
         self.registry.assert_not_called()
 
     def test_ambiguous_row_and_wrong_framework_do_not_reach_compile(self):

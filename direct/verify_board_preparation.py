@@ -178,12 +178,13 @@ class PreparationChecks(unittest.TestCase):
             worker._merged_plan(dict(BASE, platforms=["owner-a/custom@1.0"]),
                                 dict(BASE, platforms=["owner-b/custom@2.0"]))
 
-    def test_every_index_name_has_truthful_coverage_even_if_archive_omits_it(self):
-        metadata = dict(METADATA, boards=list(NAMES.values()) + ["Omitted board"])
+    def test_index_names_only_stand_in_for_an_archive_without_boards(self):
+        metadata = dict(METADATA, boards=["A chip's marketing name"])
         report = worker.preparation_plan(self.records, package_metadata=metadata, catalog=self.catalog, base_plan=BASE)
-        self.assertEqual(len(report["boards"]), 3)
-        self.assertEqual(report["boards"][-1]["status"], "unavailable")
-        self.assertIn("no declaration", report["boards"][-1]["reason"])
+        self.assertEqual([row["name"] for row in report["boards"]], [record["name"] for record in self.records])
+        report = worker.preparation_plan([], package_metadata=metadata, catalog=self.catalog, base_plan=BASE)
+        self.assertEqual([row["status"] for row in report["boards"]], ["unavailable"])
+        self.assertIn("no declaration", report["boards"][0]["reason"])
 
     def test_explicit_framework_exclusion_cannot_be_ready(self):
         report = worker.preparation_plan(self.records, package_metadata=METADATA, catalog=self.catalog,

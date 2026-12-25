@@ -119,21 +119,16 @@ class SourceNamespaceChecks(unittest.TestCase):
         self.assertEqual(row["status"], "not_required")
         self.assertEqual(row["backend"], "platformio")
         self.assertEqual(row["board"], "esp32s3")
-        prepare.assert_called_once()
-        requested = prepare.call_args.args[3]
-        self.assertEqual({item["arduino_id"] for item in requested}, {"esp32c3"})
-        remaining = support.load_prepared_targets(self.core)
-        self.assertEqual([item["arduino_id"] for item in remaining], ["esp32c3"])
+        prepare.assert_not_called()  # Its sibling was never prepared, so a start does not download for it.
+        self.assertEqual(support.load_prepared_targets(self.core), [])
 
-    def test_ambiguous_platformio_models_do_not_reuse_a_cli_primary(self):
+    def test_a_prepared_own_core_answers_an_ambiguous_platformio_match(self):
         self.ready()
         with patch.object(board_catalog, "_score_arduino_to_pio_board", return_value=(391.0, ["variant"])):
             info = self.refresh(candidates=self.candidates())[self.record["name"]]
-        self.assertFalse(info["pio_resolved"])
-        self.assertEqual(info["pio_resolution_status"], "ambiguous")
-        self.assertEqual(info["board"], "")
-        self.assertNotIn("arduino_cli", info)
-        self.assertNotIn("arduino_backend_role", info)
+        self.assertEqual(info["backend"], "arduino-cli")
+        self.assertIn("certificate", info["arduino_cli"])
+        self.assertEqual(info["arduino_fqbn"], "esp32:esp32:esp32s3")
 
     def test_valid_explicit_platformio_mapping_can_replace_prior_primary(self):
         row = self.ready()

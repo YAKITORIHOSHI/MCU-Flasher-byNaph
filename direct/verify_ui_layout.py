@@ -65,7 +65,6 @@ def checks(group, scale, output):
                 ("verify_projects", "projects"),
                 ("verify_editor_review_ui", "editor-review"),
                 ("verify_custom_board_dialog", "custom-board"),
-                ("verify_arduino_board_chooser", "cli-board-chooser"),
                 ("verify_package_progress", "package-progress")):
             yield render(script, folder)
         yield "verify_package_coverage", []

@@ -167,7 +167,6 @@ def prepare_sources(core, sources, *, emit, jobs=None):
     if os.environ.get("MCU_FLASHER_OFFLINE_RUNTIME") or os.environ.get("MCU_FLASHER_WORKSPACE_RUNTIME"):
         raise RuntimeError("Arduino source preparation belongs to the separate bootstrap worker")
     from main.core import board_catalog
-    from src.modules.arduino_board_selection import board_selected, disabled_reason, load_preferences
     from src.modules.arduino_cli_support import (load_prepared_targets, prepared_target_index,
         prepared_target_for_record, source_declaration_proof, prepare_source_boards, publish_prepared_targets,
         planned_source_target_index, source_namespace_target_for_record)
@@ -182,7 +181,6 @@ def prepare_sources(core, sources, *, emit, jobs=None):
     prior_cli = {_identity(row.get("source_file", ""), row.get("arduino_id")) for row in previous
                  if row.get("backend") == "arduino-cli"}
     preferences = _platformio_preferences()
-    cli_preferences = load_preferences(force_read=True)
     receipt_cache = {}
     source_digests = {}
     validation_cache = {}
@@ -203,7 +201,7 @@ def prepare_sources(core, sources, *, emit, jobs=None):
             seen.add(identity)
             row = {"name": str(record.get("name") or record.get("arduino_id") or "Unnamed board"),
                    "arduino_id": str(record.get("arduino_id") or ""), "source_file": source_file,
-                   "source_sha256": record.get("source_sha256"), "framework": "arduino",
+                   "source_sha256": record.get("source_sha256"), "mcu": str(record.get("mcu") or ""), "framework": "arduino",
                    "status": "unavailable", "backend": "", "platform": "", "board": ""}
             rows.append(row)
             try:
@@ -242,21 +240,17 @@ def prepare_sources(core, sources, *, emit, jobs=None):
                     row.update(status="not_required", backend="platformio", platform=match.get("platform", ""),
                                board=match.get("id", ""), reason="A unique installed PlatformIO definition represents this declaration.")
                     continue
-                if diagnosis.get("status") == "ambiguous":
-                    if identity in prior_cli:
-                        affected.add(identity)
-                        affected_directories.add(Path(source_file).parent)
+                if diagnosis.get("status") == "ambiguous" and identity not in prior_cli:
                     row.update(status="ambiguous", backend="platformio",
                                candidates=diagnosis.get("candidates") or [],
                                reason="PlatformIO recognizes multiple concrete boards for this declaration; select an exact board or provide an explicit association.")
                     continue
                 if prepared:
-                    if not metadata or not board_selected(metadata, row["arduino_id"], cli_preferences):
+                    if not metadata:
                         if identity in prior_cli:
                             affected.add(identity)
                             affected_directories.add(Path(source_file).parent)
-                        row.update(status="unavailable", backend="", reason=(receipt_reason if not metadata else
-                            disabled_reason(metadata, row["arduino_id"])))
+                        row.update(status="unavailable", backend="", reason=receipt_reason)
                         continue
                     row.update(prepared)
                     row.update(status="ready", reason="Exact prepared Arduino source target certificates reused.")
@@ -266,15 +260,16 @@ def prepare_sources(core, sources, *, emit, jobs=None):
                                arduino_source_proof=intended["arduino_source_proof"],
                                arduino_fqbn=intended["arduino_source_proof"]["fqbn"])
                 row["candidates"] = diagnosis.get("candidates") or []
-                affected.add(identity)
-                affected_directories.add(Path(source_file).parent)
+                if identity in prior_cli:
+                    affected.add(identity)
+                    affected_directories.add(Path(source_file).parent)
                 if not metadata:
                     row["reason"] = receipt_reason
                     continue
-                if not board_selected(metadata, row["arduino_id"], cli_preferences):
-                    row.update(status="unavailable", backend="", reason=disabled_reason(metadata, row["arduino_id"]))
-                    for key in ("arduino_backend_role", "arduino_source_proof", "arduino_fqbn"):
-                        row.pop(key, None)
+                if identity not in prior_cli:
+                    # A core with its compiler can be gigabytes. Only the downloader's own request starts that.
+                    row["reason"] = ("PlatformIO has no exact definition of this board. Choose Prepare board support in "
+                                     "Libraries & boards to build it with its own core.")
                     continue
                 proof = source_declaration_proof(record, metadata)
                 if not proof:

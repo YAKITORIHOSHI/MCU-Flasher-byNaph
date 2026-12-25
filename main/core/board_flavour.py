@@ -213,7 +213,7 @@ def locate_board(info: Mapping, core_dir) -> tuple[Path, str] | None:
     if not isinstance(info, Mapping):
         return None
     source = str(info.get("arduino_source_file") or "")
-    arduino_id = str(info.get("arduino_board_id") or "")
+    arduino_id = str(info.get("arduino_board_id") or "").partition(":")[0]  # ATtinyX5:cpu=attiny85 is in ATtinyX5
     if info.get("backend") != "arduino-cli" and core_dir and info.get("platform"):
         manifest = _read_json(Path(str(info.get("pio_manifest") or ""))) if info.get("pio_manifest") else {}
         build = manifest.get("build") if isinstance(manifest.get("build"), dict) else {}
@@ -423,9 +423,11 @@ def menus_for(info: Mapping, core_dir) -> dict:
         source = f"{path.parent.name}/{path.name} ({board_id})"
         native = _native(info, platform) if info.get("backend") != "arduino-cli" else {}
         firsts = {menu_id: next(iter(options)) for menu_id, options in board["menus"].items() if options}
+        # The chip is part of this target's own name already.
+        chip_menu = (str(info.get("arduino_fqbn") or "").split(":") + [""] * 4)[3].partition("=")[0]
         for menu_id in sorted(board["menus"], key=str.casefold):
             options = board["menus"][menu_id]
-            if not options:
+            if not options or menu_id == chip_menu and info.get("backend") == "arduino-cli":
                 continue
             rows = []
             for option_id, option in options.items():

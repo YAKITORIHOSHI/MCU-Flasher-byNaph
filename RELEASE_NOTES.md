@@ -18,6 +18,10 @@ them, see the [README](README.md).
 
 ## What it does
 
+- **Boards from a web address.** Boards of a package index that you add by its
+  address are prepared like the built-in ones. Each chip in a package's menu, such
+  as ATtiny25, 45 and 85, is a board of its own, and a board that PlatformIO lacks
+  compiles with Arduino CLI and the package's own core.
 - **Flavour: board options per sketch.** The **Flavour** menu in the title bar
   (it replaces View) lists the selected board's options as Arduino IDE's Tools
   menu has them, such as CPU Frequency, Core Debug Level, Flash Size, Partition
@@ -368,7 +372,7 @@ them, see the [README](README.md).
   starts count as that assistant. AI Changes gives each assistant session
   its own section, groups its edits by prompt and names the assistant that made
   them, and an edit, a prompt or a whole session can be reverted later. Beside its status, one button returns to the list and
-  **Restart** opens a fresh session.
+  **Restart** opens a fresh session. `/exit` ends the session and returns to the list too.
   On a light theme at 100% display scaling, OpenCode and the Project Terminal
   draw with the sharper text renderer, so thin letters stay readable on
   lower-resolution screens. CMD and OpenCode also start when MCU Flasher runs
