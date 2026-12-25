@@ -1016,6 +1016,14 @@ def check_supply_controls(app) -> None:
         pid = window._add_part("dc-supply", QPointF(570, 110))
         item = scene.part_items[pid]
         part = item.part
+        other = scene.part_items[window._add_part("ac-supply", QPointF(570, 500))]
+        for _, _, _, _, row in other.KNOBS:
+            control = other.control_at(other._panel_point(other.KNOB_X, row))
+            for steps, change in ((1, .1), (3, .1), (-1, -.1)):  # a fast wheel moves one step, too
+                before = other.part.props[control]
+                assert scene.scroll_supply_dial(other.mapToScene(other._panel_point(other.KNOB_X, row)), steps)
+                assert other.part.props[control] == round(before + change, 3), (control, before, other.part.props[control])
+        scene.remove_part(other.part.id)
         window._set_usb_enabled(MCU, False)
         supply_wire = scene.wire((pid, "V+"), (MCU, "VIN"))
         assert supply_wire
