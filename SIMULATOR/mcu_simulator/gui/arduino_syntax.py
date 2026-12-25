@@ -3,9 +3,10 @@
 from PySide6.QtCore import QRegularExpression
 from PySide6.QtGui import QColor, QSyntaxHighlighter
 
-# Match the main editor's Arduino IDE colors, documented in src/editor/ARDUINO_PALETTE.md.
-_LIGHT = dict(text="#434f54", comment="#606d6f", type="#00767b", function="#b74700",
-              literal="#005c5f", control="#5d7300", directive="#7b6654")
+# The Arduino IDE's colors, documented in src/editor/ARDUINO_PALETTE.md. The light ones are darker here, because
+# they stand on a grey page and not on a white one.
+_LIGHT = dict(text="#24292b", comment="#515b5d", type="#00565a", function="#8f3600",
+              literal="#00494b", control="#465700", directive="#5e4c3c")
 _DARK = dict(text="#dae3e3", comment="#959fa0", type="#22b0b5", function="#f39c12",
              literal="#7fcbcd", control="#c688c1", directive="#65a2d8")
 INKS = {True: _LIGHT, False: _DARK}  # by whether the theme is light

@@ -23,26 +23,26 @@ BUSY = ("queued", "building")
 
 
 def _ink(color: str) -> str:
-    return readable_on(color, theme.map_color().name(), 5.5)  # the glass is a little lighter or darker than the map
+    return readable_on(color, theme.map_color().name(), 5.5)  # the card is a little lighter than the map
 
 
-class _Glass:
-    """The frosted sheet of the app's menus, behind everything else in a widget."""
+class _Sheet:
+    """The raised sheet of the app's menus, behind everything else in a widget."""
 
-    def _lay_glass(self):
+    def _lay_sheet(self):
         self._sheet = PopupBackdrop(self)
 
-    def _refresh_glass(self):
+    def _refresh_sheet(self):
         self._sheet.mode = theme.Theme.active_theme
         self._sheet.setGeometry(self.rect())
         self._sheet.lower()
 
     def resizeEvent(self, event):
         super().resizeEvent(event)
-        self._refresh_glass()
+        self._refresh_sheet()
 
 
-class BuildCard(_Glass, QWidget):
+class BuildCard(_Sheet, QWidget):
     """Floats in the lower left corner of the map, or of the schematic, and lists every board of the circuit.
 
     It only shows. A person closes it with its x, and the next build brings it back."""
@@ -51,7 +51,7 @@ class BuildCard(_Glass, QWidget):
         super().__init__(parent)
         self.setObjectName("sim-build-card")
         self.setAccessibleName("Builds of all boards")
-        self._lay_glass()
+        self._lay_sheet()
         self._rows, self._shown, self._closed = {}, None, False
         page = QVBoxLayout(self)
         page.setContentsMargins(12, 4, 4, 10)
@@ -131,7 +131,7 @@ class BuildCard(_Glass, QWidget):
         self.resize(self.layout().sizeHint())
         corner = self._area.mapTo(self.parentWidget(), self._area.rect().bottomLeft())
         self.move(corner.x() + 6, corner.y() - self.height() - 6)
-        self._refresh_glass()
+        self._refresh_sheet()
         self.raise_()
 
     def eventFilter(self, watched, event) -> bool:
@@ -140,7 +140,7 @@ class BuildCard(_Glass, QWidget):
         return False
 
 
-class BuildNotice(_Glass, QDialog):
+class BuildNotice(_Sheet, QDialog):
     """A small window without a title bar that names the boards whose sketch did not compile."""
 
     opened = Signal(str)
@@ -149,7 +149,7 @@ class BuildNotice(_Glass, QDialog):
         super().__init__(parent)
         self.setWindowTitle("Compilation Error")
         prepare_popup(self)
-        self._lay_glass()
+        self._lay_sheet()
         page = QVBoxLayout(self)
         page.setContentsMargins(20, 16, 20, 16)
         page.setSpacing(12)
@@ -181,7 +181,7 @@ class BuildNotice(_Glass, QDialog):
             self._boards.addWidget(text, row, 0)
             self._boards.addWidget(check, row, 1)
         self.adjustSize()
-        self._refresh_glass()
+        self._refresh_sheet()
         area = self.parentWidget().window().frameGeometry()
         self.move(area.center() - self.rect().center())
         self.show()

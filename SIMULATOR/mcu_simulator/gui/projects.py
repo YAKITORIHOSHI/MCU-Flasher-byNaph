@@ -7,7 +7,7 @@ from pathlib import Path
 from PySide6.QtCore import QPoint, Qt, QTimer
 from PySide6.QtWidgets import QApplication, QFileDialog, QFormLayout, QLabel, QListWidgetItem, QTabBar
 
-from gui import schematic, theme
+from gui import look, schematic, theme
 from gui.board_sketches import add_copy, copied, copy_of, recent_projects, set_recent_projects
 from gui.circuit_canvas import CircuitScene
 from gui.sketch_project import CIRCUIT, ENTRY_EXTENSIONS, SKETCHES, BoardSketch, ProjectFolder, Sketch, SketchFolder
@@ -215,6 +215,7 @@ class SaveProject(GhostSaveDialog):
         dialog._describe()
         dialog.setWindowTitle("Save project")
         dialog.findChild(QLabel).setText("Save project")
+        dialog.save_button.style().polish(dialog.save_button)  # it became the main button after it got its look
         dialog.name_edit.setAccessibleName("Project name")
         dialog.findChild(QFormLayout).labelForField(dialog.name_edit).setText("Project name")
         try:
@@ -382,6 +383,10 @@ class _ProjectCloudPanel(CloudSketchPanel):
         self._account_title.setText("Cloud")
         self._name_actions()
 
+    def apply_theme(self, mode=None):
+        super().apply_theme(mode)
+        look.ink_keys(self)
+
     def _update_controls(self):
         super()._update_controls()
         self._sections.setEnabled(not (self._busy or self._waiting_for_save))
@@ -510,6 +515,8 @@ class ProjectPicker(project_dialog.ProjectDialog):
 
     def _apply_dialog_theme(self, theme_mode=None):
         super()._apply_dialog_theme(theme_mode or theme.Theme.active_theme)
+        self.setStyleSheet(self.styleSheet() + look.picker_sheet())
+        look.ink_keys(self)
         self._brand_mark.setPixmap(theme.sim_icon().pixmap(42, 42))
 
     def _setup_existing_tab(self):

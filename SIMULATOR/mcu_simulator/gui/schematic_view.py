@@ -843,7 +843,7 @@ class CircuitSchematic:
             outline = colors["accent"] if symbol.kind == "board" else colors["ink"]
             fill = colors["body"]
             if symbol.kind == "uno":
-                fill, outline = ("#d9eaff", "#305b9a") if colors["scheme"] == "light" else ("#245795", "#a4caff")
+                fill, outline = colors.get("uno", (colors["shade"], colors["accent"]))
             painter.setPen(QPen(QColor(outline), 1.35))
             painter.setBrush(QColor(fill))
             if svg is not None:

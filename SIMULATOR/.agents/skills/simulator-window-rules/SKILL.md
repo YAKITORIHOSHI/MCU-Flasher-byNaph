@@ -43,10 +43,17 @@ This is a part of `simulator-user-rules`. The same goes here: only the owner can
 - **Guard:** `selftest/test_wiring.py::check_views`.
 - **Ours:** where the system turns animations off, it moves at once.
 
+### One calm grey, light or dark, and a sun and moon button that switches it
+
+- **Asked:** 2026-12-25, with a picture of soft grey panels with raised and pressed-in parts: "the all out redesign of the whole simulator GUI/Frontend/UI&UX : See attached image just for INSPO and not actually the same placement of components, leave everything it is right now and just redesign the whole Simulator GUI app using that inspo. With that said, remove the frost, smoke, and solarize options and just plain light and dark mode on a toggle button of sun and moon."
+- **Where:** `gui/palette.py` has the colors, `gui/look.py::stylesheet` and `gui/look.py::install` draw with them, `gui/top_bar.py::ThemeToggle` is the button and `gui/theme.py::saved_theme` reads the choice.
+- **Guard:** `selftest/test_gui.py::check_look` and `selftest/test_gui.py::check_toggle`. Look at it with `selftest/screenshot.py`.
+- **Ours:** the dark look, the near-black dock on the toolbar and the font Figtree. A main button is a dark key, a quiet one has a dotted outline, a field is a well, and what is chosen is a pale pill. Someone who had Solarized gets dark. MCU Flasher's own windows that the simulator opens get this look here, and MCU Flasher keeps its own.
+
 ### The chosen page has a filled shape, and no line under it
 
 - **Asked:** 2026-12-25, about the pages of a board, "Redesign the selected/focus underscore, please use other indicator."
-- **Where:** `gui/theme.py::extra_stylesheet`.
+- **Where:** `gui/look.py::stylesheet`.
 - **Guard:** No test yet, because it is about looks. Compare a picture from `selftest/screenshot.py`.
 
 ### A wire has ten colors to choose from, and each person can change the list
@@ -95,7 +102,7 @@ This is a part of `simulator-user-rules`. The same goes here: only the owner can
 - **Asked:** 2026-12-24, "I need you to rework the CLI AI", with a picture from Windows of a white, square terminal in the dark Solarized window.
 - **Where:** `gui/windows_assistant.py::WindowsAssistant` and `gui/assistant_terminal.py::install`.
 - **Guard:** `selftest/test_assistant.py::check_windows_terminal`.
-- **Ours:** we read this as the look: this window's theme and glass, round edges, and a change of theme while it runs. On Linux it already was like this.
+- **Ours:** we read this as the look: this window's light or dark look, round edges, and a change of it while it runs. On Linux it already was like this.
 
 ### The assistant's terminal is as quick as VS Code's
 

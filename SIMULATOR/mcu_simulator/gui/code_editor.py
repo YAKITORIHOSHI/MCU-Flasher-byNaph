@@ -91,7 +91,7 @@ class MonacoHost(QObject):
         self.view.setAcceptDrops(False)
         self.view.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
         self.page = QWebEnginePage(self.profile, self.view)
-        self.page.setBackgroundColor(Qt.GlobalColor.transparent)  # the glass and the field's own frame show through
+        self.page.setBackgroundColor(Qt.GlobalColor.transparent)  # the panel and the field's own frame show through
         settings = self.page.settings()
         for name, on in (("LocalContentCanAccessFileUrls", True), ("LocalContentCanAccessRemoteUrls", False),
                          ("JavascriptCanAccessClipboard", True), ("JavascriptCanPaste", True),
@@ -272,7 +272,7 @@ class CodeEditor(QPlainTextEdit):
             self._page.setAccessibleName("Formatted Markdown")
         if self._page is not None:
             if wanted:
-                ground = theme.map_color().name()  # solid, or the source would show through the glass
+                ground = theme.map_color().name()  # solid, or the source would show through it
                 self._page.setStyleSheet(f"QTextBrowser {{ background: {ground}; border-radius: 10px; padding: 8px; }}")
                 self._page.setMarkdown(self.toPlainText())
                 self._page.setGeometry(self.rect())

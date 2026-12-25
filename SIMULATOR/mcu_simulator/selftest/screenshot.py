@@ -12,6 +12,7 @@ os.environ.setdefault("MCU_SIM_EDITOR", "plain")  # test_editor.py checks Monaco
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from PySide6.QtCore import QPointF, QSettings
+from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication
 
 from sim.tools import AvrAssembler
@@ -106,12 +107,9 @@ def main() -> int:
     out_dir = Path(__file__).resolve().parent
     for mode, name in (("light", "window_light.png"), ("default", "window_dark.png")):
         if mode != "light":
-            for i in range(window._theme_combo.count()):
-                if window._theme_combo.itemData(i) == mode:
-                    with patch.object(theme, "remember_theme"):
-                        window._theme_combo.setCurrentIndex(i)
-            for _ in range(4):
-                app.processEvents()
+            with patch.object(theme, "remember_theme"):
+                window._theme_toggle.set_mode(mode)
+            QTest.qWait(400)  # until the moon has slid over
         pix = window.grab()
         pix.save(str(out_dir / name))
         print("saved", name, pix.width(), "x", pix.height())

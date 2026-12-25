@@ -126,6 +126,7 @@ class SketchFiles(QWidget):
         self.bar.customContextMenuRequested.connect(self._show_menu)
         row.addWidget(self.tabs, 1)
         self.preview_button = QPushButton("Preview", self)
+        self.preview_button.setProperty("look", "quiet")
         self.preview_button.setCheckable(True)
         self.preview_button.setToolTip("Switch this Markdown file between its source and a formatted view")
         self.preview_button.toggled.connect(self._preview)
@@ -463,6 +464,7 @@ class ArduinoSketchPanel(QWidget):
         layout.addWidget(self.files, 1)
 
         self.compile_button = QPushButton("Compile && Upload")
+        self.compile_button.setProperty("look", "key")
         self.compile_button.setAccessibleName(f"Compile and upload the {self.board_name} sketch")
         self.compile_button.setToolTip("Compile this sketch and load it onto this board. A running simulation "
                                        "keeps going, and only this board restarts.")

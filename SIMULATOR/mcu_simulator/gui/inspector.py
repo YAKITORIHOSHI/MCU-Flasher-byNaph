@@ -90,6 +90,7 @@ class BoardPanel(QWidget):
             form.addRow(label, value)
         self._form = form
         self.page = QPushButton("Open the board's web page", self._box)
+        self.page.setProperty("look", "quiet")
         self.page.setToolTip("Open what its web server shows on port 80 in your browser")
         form.addRow(self.page)
         form.setRowVisible(self.page, False)
@@ -128,6 +129,7 @@ class NoBoard(QWidget):
         self.message.setProperty("simRole", "muted")
         layout.addWidget(self.message)
         self.button = QPushButton("Add a board", self)
+        self.button.setProperty("look", "key")
         self.button.clicked.connect(self.add_board)
         layout.addWidget(self.button, 0, Qt.AlignmentFlag.AlignHCenter)
         layout.addStretch(3)

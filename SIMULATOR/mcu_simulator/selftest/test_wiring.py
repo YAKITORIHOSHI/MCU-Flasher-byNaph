@@ -1122,7 +1122,7 @@ def check_schematic_view(app) -> None:
             image = viewport.grab().toImage()
         center = (viewport.view_transform().map(board.center()) * image.devicePixelRatio()).toPoint()
         fill = image.pixelColor(center)
-        assert fill.blue() > fill.green() > fill.red(), fill.name()
+        assert fill == QColor(viewport.colors["shade"]), fill.name()
         assert {"Resistor-IEEE-Standard", "Diode-COM-LED", "Ground-COM-General"} <= {
             call.args[0] for call in renderers.call_args_list
         }

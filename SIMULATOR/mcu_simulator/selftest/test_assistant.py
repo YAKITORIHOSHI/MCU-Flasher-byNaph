@@ -20,7 +20,7 @@ from PySide6.QtCore import QEvent, QSettings, Qt, Signal
 from PySide6.QtGui import QImage, QKeyEvent
 from PySide6.QtWidgets import QApplication, QMessageBox, QWidget
 
-from gui import theme
+from gui import palette, theme
 from gui.assistant import SIM, SOURCE, AssistantPage
 from gui.assistant_terminal import CHANGES, install, read_look
 from gui.board_sketches import recent_projects
@@ -333,7 +333,7 @@ def check_instructions(folder) -> None:
 
 
 def check_windows_terminal(app, folder) -> None:
-    """On Windows the terminal is a program of its own. It takes this window's glass and theme, also while it runs."""
+    """On Windows the terminal is a program of its own. It takes this window's look, also while it runs."""
     sys.path.append(str(HERE.parents[3] / "src" / "modules"))
     import private_python_guard
     with patch.object(private_python_guard, "enforce_private_python"):  # only the program itself runs in that Python
@@ -352,7 +352,8 @@ def check_windows_terminal(app, folder) -> None:
             server = helper.TerminalServer.__new__(helper.TerminalServer)
         assert all(new.split("__LOOK__")[0] in page for _old, new in CHANGES), "MCU Flasher's page is not the one we know"
         assert "term.mcuReadable?.()" in page and "mcuReadable" in (HERE.parents[3] / "src/editor/terminal_links.js").read_text("utf-8")
-        assert f"/glass/{mode}-frosted.png" in page and look["colors"]["foreground"] in page
+        assert look["surface"]["frost"].startswith("data:"), "Our panel is plain, without MCU Flasher's picture"
+        assert palette.PALETTES[mode]["BG_DARK"] in page and look["colors"]["foreground"] in page
     assert len(set(pages.values())) == len(theme.THEMES)
 
     async def switch():
