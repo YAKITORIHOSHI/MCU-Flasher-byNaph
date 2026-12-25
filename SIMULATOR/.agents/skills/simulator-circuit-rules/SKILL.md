@@ -116,6 +116,13 @@ This is a part of `simulator-user-rules`. The map, the boards on it and the sche
 - **Guard:** `selftest/test_wiring.py::check_flow_direction`.
 - **Ours:** with a bench supply, + and ground start there and pass through the boards. A display's I2C wires count as a write. A distance measurement takes a few milliseconds, so its two wires show it for half a second.
 
+### A data wire shows the bits that it carries
+
+- **Asked:** 2026-12-25, with a picture of SCK and SDA full of plus signs: "it delivers binaries such as '10110010' so meaning it should be '+-++--+-' alternating charge, can we do it that way? Or their is something better to approach this without stressing the performance."
+- **Where:** `sim/engine.py::SimulatorEngine._note_sent` keeps the newest byte of SPI and I2C, and `gui/main_window.py::MainWindow._receive_serial` that of a TX pin. `gui/canvas_items.py::BitTrain` gives each charge the sign of one bit, and `gui/circuit_canvas.py::CircuitScene._data_trains` follows it through a level shifter.
+- **Guard:** `selftest/test_wiring.py::check_data_charges`.
+- **Ours:** a wire carries far more bits than anybody can see, so the charges are samples: each byte on the wire was really sent, and a charge keeps its sign on the whole way. A clock alternates. One byte is noted per slice and nothing per bit. A second after the last byte the wire shows its level again. Pins that a sketch switches by itself show their level.
+
 ### Charge flow follows a button, also over a pull-up or pull-down
 
 - **Asked:** 2026-12-24, "On a pull up/down resistor, the state of charge flow in animation should change whenever button were pressed."

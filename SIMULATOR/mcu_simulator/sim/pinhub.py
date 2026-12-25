@@ -177,6 +177,7 @@ class PinHub:
         self.term_net: dict[tuple, int] = {}  # terminal -> net id
         self.mcu: dict[int | str, dict] = {}
         self.live = True  # while False nothing in the circuit has power, so every net floats
+        self.sent = {}  # board pin: the bits of the newest byte on its wire, for the charges on the map
         self.sending = {}  # TX pin: the LineSender whose bits are on its wire now, so nothing else sets the pin
         self.wire_style_revision = 0
         self._next_nid = 1

@@ -9,7 +9,7 @@ from __future__ import annotations
 
 from .base import Part, CATALOG
 from .basic import LedPart, RgbLedPart, ButtonPart, PotPart, ResistorPart, BuzzerPart, LdrPart
-from .sensors import ContinuousServoPart, ServoPart, Dht22Part, Hcsr04Part
+from .sensors import ContinuousServoPart, ServoPart, Dht11Part, Dht22Part, Hcsr04Part
 from .displays import Ssd1306Part, Hd44780Part, I2cLcdPart, TftPart
 from .diodes import DIODES
 from .capacitors import CAPACITORS
@@ -20,7 +20,7 @@ from .wireless import WIRELESS
 __all__ = [
     "Part", "CATALOG",
     "LedPart", "RgbLedPart", "ButtonPart", "PotPart", "ResistorPart",
-    "BuzzerPart", "LdrPart", "ServoPart", "ContinuousServoPart", "Dht22Part", "Hcsr04Part",
+    "BuzzerPart", "LdrPart", "ServoPart", "ContinuousServoPart", "Dht11Part", "Dht22Part", "Hcsr04Part",
     "Ssd1306Part", "Hd44780Part", "I2cLcdPart", "TftPart", "DIODES", "CAPACITORS", "MultimeterPart", "WIRELESS",
 ]
 

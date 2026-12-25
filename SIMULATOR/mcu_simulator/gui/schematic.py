@@ -7,7 +7,7 @@ import re
 from pathlib import Path
 
 from PySide6.QtCore import QIODevice, QPointF, QSaveFile
-from PySide6.QtGui import QColor
+from PySide6.QtGui import QColor, QTransform
 
 from gui.circuit_canvas import CircuitScene, MAP_REACH, MAX_BOARDS
 from gui.sketch_project import Sketch
@@ -81,7 +81,7 @@ def circuit_snapshot(scene: CircuitScene) -> dict:
             for uid, board in scene.boards.items()]}
     return {
         **boards,
-        "pitch": PITCH,
+        "pitch": PITCH, "drawings": 2,
         **({"schematic": scene.schematic_layout} if scene.schematic_layout is not None else {}),
         "parts": [{"id": pid, "position": list(item.pos().toTuple()), "rotation": int(item.rotation()),
                    "mirrored": item.mirrored,
@@ -360,6 +360,28 @@ def _make_room(data: dict) -> dict:
     return data
 
 
+_OLD_OLED = {"SDA": (55, 20), "SCL": (70, 20), "VCC": (145, 20), "GND": (160, 20)}, (120, 90)  # its pins and its middle
+
+
+def _replace_old_oleds(scene: CircuitScene) -> None:
+    """An OLED had its pins elsewhere before it was drawn anew. One that stood in a breadboard comes off it, and keeps
+    its connections through wires to the holes that it stood in."""
+    pins, middle, breadboards = _OLD_OLED[0], QPointF(*_OLD_OLED[1]), scene.breadboards()
+    for uid, item in scene.part_items.items():
+        if item.part.KIND != "oled":
+            continue
+        center = item.pos() + middle
+        turn = item.sceneTransform()
+        turn = QTransform(turn.m11(), turn.m12(), turn.m21(), turn.m22(), 0, 0)
+        holes = {name: scene.hole_under(center + turn.map(QPointF(*spot) - middle), breadboards) for name, spot in pins.items()}
+        item.setPos(center - item.transformOriginPoint())
+        if any(owner == uid for (owner, _pin), _hole in scene._find_joints()):
+            item.moveBy(5, 5)
+        for name, hole in holes.items():
+            if hole is not None:
+                scene._insert_wire((uid, name), hole)
+
+
 def restore_circuit(data: dict, *, limit=False) -> CircuitScene:
     legacy = data.get("version", 1) == 1
     old = data.get("pitch") is None
@@ -392,6 +414,8 @@ def restore_circuit(data: dict, *, limit=False) -> CircuitScene:
     if old:  # parts were never in a breadboard's holes before, so none may slip into them now
         for uid in {pin[0] for pin, _hole in scene._find_joints()}:
             (scene.part_items.get(uid) or scene.boards[uid]).moveBy(5, 5)
+    elif "drawings" not in data:
+        _replace_old_oleds(scene)
     for key, point in junctions.items():
         if not key.isascii() or not key.isdecimal() or len(key) > 9:
             raise ValueError("Invalid wire junction.")

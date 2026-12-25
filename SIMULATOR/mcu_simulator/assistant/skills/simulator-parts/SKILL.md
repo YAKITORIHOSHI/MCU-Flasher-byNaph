@@ -55,6 +55,8 @@ built, tell them first.
 ## Sensors, displays and motors
 
 - `dht22`: 10 kΩ from `DATA` to `VCC`. Read it every 2 seconds at most. It works with an Uno.
+- `dht11`: wired like the DHT22, and read once a second. It knows only whole degrees from 0 to 50 °C and 20 to 90 %. Choose `DHT11`
+  in the sketch's library, because the two speak differently.
 - `hcsr04`: `VCC` to 5 V. Its `ECHO` gives 5 V, too much for an ESP32 pin without a divider. It works with an Uno.
 - `oled`: the module has its own pull-ups. `SDA` and `SCL` go to the board's I2C pins. Two on one bus need two addresses.
 - `lcd-i2c`: 5 V on `VCC`. Its pull-ups lead to 5 V, so a real one needs a level shifter to an ESP32. Say so.

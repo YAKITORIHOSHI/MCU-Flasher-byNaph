@@ -693,6 +693,7 @@ class SimulatorEngine:
         if not self.powered(uid):
             return None
         bus, answer = self._i2c_bus(uid, sda, scl), bytearray()
+        self._note_sent(uid, scl, sda, data[-1] if data else address << 1 | bool(wanted))
         if data or not wanted:
             if not bus.write_address(address << 1):
                 return None
@@ -721,9 +722,17 @@ class SimulatorEngine:
                     part.line(name, levels >> native_pin(key) & 1)
                     last[key] = levels
                 part.spi_bytes(data, clock_rests_high)
+            if data:
+                self._note_sent(uid, sck, mosi, data[-1])
         for key, levels in last.items():  # the emulator reports its pins later than this
             self.hub.mcu_update(key, mode="out", level=levels >> native_pin(key) & 1, pull=False,
                                 duty=None, freq=None, pwm_value=None)
+
+    def _note_sent(self, uid, clock, data, byte, *, lowest_first=False) -> None:
+        """Keep the newest byte on two wires for the charges on the map. A clock goes up and down with every bit."""
+        bits = f"{byte:08b}"
+        self.hub.sent[MCU, board_pin(uid, clock)] = "10"
+        self.hub.sent[MCU, board_pin(uid, data)] = bits[::-1] if lowest_first else bits
 
     def _esp_displays(self, uid, sck, mosi) -> list:
         """The displays on two pins of a board, each with the pins of that board on the lines beside the bus."""
@@ -1051,6 +1060,13 @@ class SimulatorEngine:
             executed += delta
             self._tick_parts(part_cycles)
             self._pass_spi()
+            for uno in unos:
+                spi, twi = uno.machine.spi, uno.machine.twi
+                if spi.sent is not None:
+                    self._note_sent(uno.uid, SPI_PINS["SCK"], SPI_PINS["MOSI"], spi.sent, lowest_first=spi.lowest_first)
+                if twi.sent is not None:
+                    self._note_sent(uno.uid, I2C_PINS["SCL"], I2C_PINS["SDA"], twi.sent)
+                spi.sent = twi.sent = None
             if track_stress:
                 self.advance_stress(delta / self.freq)
         return executed

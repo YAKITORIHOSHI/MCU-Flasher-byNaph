@@ -21,7 +21,7 @@ os.environ.setdefault("MCU_SIM_EDITOR", "plain")  # test_editor.py checks Monaco
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from PySide6.QtCore import QRect, QEvent, QPoint, QPointF, QRectF, QSettings, Qt, QTimer
-from PySide6.QtGui import QColor, QContextMenuEvent, QIcon, QImage, QMouseEvent, QPainter, QWheelEvent
+from PySide6.QtGui import QColor, QContextMenuEvent, QIcon, QImage, QMouseEvent, QPainter, QTransform, QWheelEvent
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import (
     QApplication, QComboBox, QDoubleSpinBox, QGraphicsSceneContextMenuEvent, QLabel, QLineEdit, QMessageBox, QPushButton,
@@ -29,7 +29,8 @@ from PySide6.QtWidgets import (
 )
 
 from gui import schematic, theme
-from gui.canvas_items import BOARD_ART, BoardItem, ICItem, POWER_WIRE_COLOR, WireItem, _flow_badge, supply_reading
+from gui.canvas_items import (BOARD_ART, BitTrain, BoardItem, ICItem, POWER_WIRE_COLOR, WireItem, _flow_badge, _resolution,
+                              supply_reading)
 from gui.circuit_canvas import CircuitScene, TracePoint
 from gui.main_window import MainWindow
 from gui.projects import SaveProject, new_project
@@ -485,7 +486,7 @@ def check_connections(app) -> None:
             window.engine.set_usb_power((MCU,))
             scene.refresh_wires(window.engine.hub, 0.2)
         assert scene._power_flows[supply] == ("+", 1)
-        assert scene.wire_items[supply]._flow == ("+", 9.0)
+        assert scene.wire_items[supply]._flow == ("+", 9.0, 1)
     finally:
         close_fixture(window)
 
@@ -2596,6 +2597,20 @@ def check_wire_colors(app) -> None:
         close_fixture(window)
 
 
+def check_whole_pictures() -> None:
+    """No component's picture is cut off, on its card or in the Components table."""
+    from gui.component_library import CATEGORIES, _thumbnail
+
+    for kind in (kind for kinds in CATEGORIES.values() for kind in kinds):
+        for size in ((80, 44), (118, 65)):
+            image = _thumbnail(kind, "dark", *size)[1].pixmap(*size).toImage()
+            wide, high = image.width() - 1, image.height() - 1
+            assert (wide + 1, high + 1) in (size, (2 * size[0], 2 * size[1]))
+            edge = {image.pixelColor(x, y).name() for y in range(high // 4, high * 3 // 4) for x in (1, wide - 1)}
+            edge |= {image.pixelColor(x, y).name() for x in range(wide // 4, wide * 3 // 4) for y in (1, high - 1)}
+            assert len(edge) == 1, f"{kind} touches the edge of its cell at {size}"
+
+
 def check_breadboard_pitch() -> None:
     """Every pin that can stand in a breadboard is a whole number of holes from its neighbors."""
     scene = CircuitScene()
@@ -2611,12 +2626,12 @@ def check_breadboard_pitch() -> None:
             steps = [(pos.x() - pads[0].x()) / PITCH, (pos.y() - pads[0].y()) / PITCH]
             assert all(abs(step - round(step)) < .01 for step in steps), f"{name}: a pin is {steps} holes away"
     for item in scene.part_items.values():
-        if isinstance(item, ICItem):
+        if isinstance(item, ICItem) or item.part.KIND in ("dht11", "hcsr04"):
             check_legs(item)
 
 
 def check_legs(item) -> None:
-    """Every drawn leg of an IC ends in the middle of its hole, and nothing is drawn between two legs."""
+    """Every drawn leg ends in the middle of its hole, and nothing is drawn between two legs."""
     image = QImage((item.wire_body().size() * 4).toSize(), QImage.Format.Format_ARGB32_Premultiplied)
     image.fill(Qt.GlobalColor.transparent)
     with QPainter(image) as painter:
@@ -2824,6 +2839,58 @@ def check_flow_direction() -> None:
     engine.part("button").press(True)
     assert flows()["button"][0] == "−", "A pressed button brings the ground in"
     assert flows()["button"][1] == (-1 if list(wires).index("button") % 2 else 1)
+
+
+def check_data_charges() -> None:
+    """The charges on SCK and SDA are bits that the sketch sent, also behind a level shifter, and each keeps its sign."""
+    scene, engine = CircuitScene(), SimulatorEngine()
+    for number, kind in enumerate(("ic-74hc4050", "tft-gmt130")):
+        part = create_part(kind, kind)
+        engine.add_part(part)
+        scene.add_part(part, QPointF(700 + 500 * number, 0))
+    shifter, display = "ic-74hc4050", "tft-gmt130"
+    ends = {"clock": ((MCU, 13), (shifter, "3")), "data": ((MCU, 11), (shifter, "5")),
+            "clock out": ((shifter, "2"), (display, "SCK")), "data out": ((display, "SDA"), (shifter, "4")),
+            "command": ((MCU, 10), (display, "DC")), "reset": ((MCU, 9), (display, "RES")),
+            "power": ((MCU, "3V3"), (shifter, "VCC")), "ground": ((MCU, "GND1"), (shifter, "GND")),
+            "display power": ((MCU, "3V3"), (display, "VCC")), "display ground": ((MCU, "GND2"), (display, "GND"))}
+    ids = {name: scene.wire(*pair) for name, pair in ends.items()}
+    assert all(ids.values()), ids
+    engine.set_wires(scene.engine_wires())
+    engine.load_firmware(Path(__file__).with_name("sketches") / "tft.hex")
+    engine.start()
+    scene.update_power_flows()
+    for frame in range(1, 7):
+        engine.run_slice(16_000_000 // 60)
+        scene.refresh_wires(engine.hub, frame / 60)
+    labels = {name: (scene._power_flows.get(uid) or " ")[0] for name, uid in ids.items()}
+    assert labels["clock"] is labels["clock out"] and labels["data"] is labels["data out"], labels
+    assert isinstance(labels["data"], BitTrain) and labels["clock"].bits == "10", labels
+    assert labels["power"] == "+" and labels["ground"] == "−" and not isinstance(labels["command"], BitTrain), labels
+
+    class Painter:
+        def drawPixmap(self, point, badge):
+            seen.append((point.toTuple(), "+" if badge is plus else "−"))
+
+    # One byte over and over, on a wire that is drawn from the pin and on one that is drawn towards it.
+    plus = _flow_badge("+", _resolution(1))
+    everywhere = QRectF(-9999, -9999, 19999, 19999)
+    for name in ("data", "data out"):
+        wire, train = scene.wire_items[ids[name]], BitTrain("10110010", 0)
+        direction = scene._power_flows[ids[name]][1]
+        assert direction == (-1 if name == "data out" else 1), (name, direction)
+        for frame in range(400):  # over six seconds, so that charges travel the whole wire
+            seconds = 60 + frame / 60
+            train.advance(int(seconds * 1.5))
+            wire.set_flow((train, direction), seconds)
+            seen = []
+            wire.paint_flow(Painter(), everywhere)
+            signs = "".join(sign for _, sign in (seen if direction > 0 else seen[::-1]))[::-1]  # the first one sent comes first
+            assert signs in "+−++−−+−" * 20, (name, frame, signs)
+            assert len(signs) >= 4, (name, signs)
+    # Nothing is sent any more: the wires show their levels again.
+    scene.refresh_wires(engine.hub, 3.0)
+    assert not any(isinstance((scene._power_flows.get(uid) or " ")[0], BitTrain) for uid in ids.values())
 
 
 def check_alternating_charges() -> None:
@@ -3062,6 +3129,27 @@ def check_older_sizes() -> None:
     assert not any(a.intersects(b) for index, a in enumerate(bodies) for b in bodies[index + 1:])
     saved = schematic.circuit_snapshot(scene)
     assert saved["pitch"] == PITCH
+    # An OLED from before it was drawn anew keeps what the breadboard joined it to, whichever way it was turned.
+    pins, middle = schematic._OLD_OLED
+    for angle, mirrored in ((0, False), (90, False), (180, True)):
+        bare = CircuitScene(board_key=None)
+        bare.add_part(create_part("breadboard-small", "bb"), QPointF(0, 0))
+        hole = bare.part_items["bb"].pad_named("D8").pos
+        turn = QTransform().rotate(angle).scale(-1 if mirrored else 1, 1)
+        spots = {name: turn.map(QPointF(*spot) - QPointF(*middle)) for name, spot in pins.items()}
+        saved_oled = {"id": "o", "kind": "oled", "props": {}, "rotation": angle, "mirrored": mirrored,
+                      "position": list((hole - spots["SDA"] - QPointF(*middle)).toTuple())}
+        data = schematic.circuit_snapshot(bare)
+        data["parts"].append(saved_oled)
+        del data["drawings"]
+        restored = schematic.restore_circuit(data)
+        joined = {pin: end for (_, pin), end in restored.wire_signatures.values()}
+        under = {name: restored.hole_under(hole + spot - spots["SDA"], restored.breadboards()) for name, spot in spots.items()}
+        assert joined == {name: end for name, end in under.items() if end} and joined["SDA"] == ("bb", "D8"), (angle, joined, under)
+        assert angle == 90 or len(joined) == 4
+        assert not any(owner == "o" for (owner, _pin), _hole in restored._find_joints())
+        again = schematic.restore_circuit(schematic.circuit_snapshot(restored))
+        assert len(again.wire_signatures) == len(joined) and again.part_items["o"].pos() == restored.part_items["o"].pos()
     again = schematic.restore_circuit(saved)
     assert [item.pos() for item in again.part_items.values()] == [item.pos() for item in scene.part_items.values()]
     try:
@@ -3110,10 +3198,12 @@ CHECKS = (
     check_body_only,
     check_views,
     check_wire_colors,
+    check_whole_pictures,
     check_breadboard_pitch,
     check_plugged_parts,
     check_button_flow,
     check_flow_direction,
+    check_data_charges,
     check_board_inputs,
     check_alternating_charges,
     check_multimeter,

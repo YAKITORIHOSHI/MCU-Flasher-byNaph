@@ -14,6 +14,13 @@ This is a part of `simulator-user-rules`. The same goes here: only the owner can
 - **Guard:** `selftest/test_components.py::test_sketch` and `selftest/test_components.py::test_display_pins`.
 - **Ours:** the I2C board is a PCF8574 with the addresses 0x20 to 0x27 and 0x38 to 0x3F, with a backlight.
 
+### There is a DHT11 beside the DHT22, and each has its own limits
+
+- **Asked:** 2026-12-25, "add DHT11 - well for some reason I really don't know how they perform differently but I think it is good have both 11 and 22 for different specifications of components so user can compare."
+- **Where:** `sim/parts/sensors.py::Dht11Part` and `sim/parts/sensors.py::Dht22Part`. `gui/panels.py::PartsPanel._make_card` shows what each one measures and what it tells the sketch.
+- **Guard:** `selftest/test_components.py::test_dht_limits`, and `selftest/test_components.py::test_sketch` with the DHT11's own sketch.
+- **Ours:** both take the same air, from −40 to 80 °C, so the DHT11 can be seen at its limits. It answers only after the long start pulse that its library sends. Asked too soon, both repeat their last reading. The accuracy is written on the card and not simulated.
+
 ### The GMT130-V1.0 display works, and its libraries come with setup
 
 - **Asked:** 2026-12-25, "add the 'GMT130-V1.0' with 'Driver IC: ST7789', and it only means that on this will now included on bootstrap download just like how ArduinoOTA includes on bootstrap for both main and lite flashers."

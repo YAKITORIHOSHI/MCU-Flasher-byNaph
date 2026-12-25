@@ -147,7 +147,7 @@ class MainWindow(QMainWindow):
         self._part_boards = {}  # part id -> the boards whose Inspector shows it
         self._retired_sketches = {}
         self._active_board = None
-        self._uart_links, self._soft_lines = {}, {}
+        self._uart_links, self._soft_lines, self._tx_pins = {}, {}, {}
         self._build_queue = deque()
         self._building = set()
         self._failed_builds = []
@@ -1881,6 +1881,7 @@ class MainWindow(QMainWindow):
                                {0: board.esp.uart_pins if board.esp else (1, 0)}).items():
                 ports[uid, uart] = pins
         talkers = {port: net for port, (tx, _) in ports.items() if (net := net_of(port[0], tx)) is not None}
+        self._tx_pins = {port: (MCU, board_pin(port[0], ports[port][0])) for port in talkers}
         listeners = {port: net_of(port[0], rx) for port, (_, rx) in ports.items() if rx is not None}
         plain = {}  # wires that reach other pins of an Uno, where its sketch may use SoftwareSerial
         for uid in self.engine.unos:
@@ -1925,6 +1926,8 @@ class MainWindow(QMainWindow):
     def _receive_serial(self, uid, data, uart: int = 0, sent: float | None = None) -> None:
         if (program := self._programs.get(uid)) is not None:
             program.tx_light.note(time.monotonic())  # on every UART, so a link between two boards shows too
+            if data and (pin := self._tx_pins.get((uid, uart))) is not None:  # a start bit, the lowest bit first, a stop bit
+                self.engine.hub.sent[pin] = "0" + f"{data[-1]:08b}"[::-1] + "1"
             if uart == 0:  # the UART behind the board's USB plug
                 program.serial.append_bytes(received(data, sent, program.serial.rate))
             if program.esp.can_send and self.engine.powered(uid) if program.esp else self.engine.runs(uid):

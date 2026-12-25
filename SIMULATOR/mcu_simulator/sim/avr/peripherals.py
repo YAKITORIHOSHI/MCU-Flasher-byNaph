@@ -932,7 +932,7 @@ class AVRADC:
         value = self._convert(mux)
         if data[ADMUX] & ADMUX_ADLAR:
             data[ADCL] = (value << 6) & 0xFF
-            data[ADCH] = (value >> 2) & 0x3F
+            data[ADCH] = value >> 2
         else:
             data[ADCL] = value & 0xFF
             data[ADCH] = (value >> 8) & 0x03
@@ -967,7 +967,7 @@ class AVRADC:
 
 # ── EEPROM ───────────────────────────────────────────────────────────────────
 
-EECR_EERE, EECR_EEMPE, EECR_EEPE, EECR_EERIE = 0x00, 0x02, 0x01, 0x08
+EECR_EERE, EECR_EEPE, EECR_EEMPE, EECR_EERIE = 0x01, 0x02, 0x04, 0x08
 
 
 class AVREEPROM:
@@ -976,8 +976,7 @@ class AVREEPROM:
     def __init__(self, cpu, freq_hz: int):
         self.cpu = cpu
         self.freq = freq_hz
-        self.mem = bytearray(1024)
-        self.writing = False
+        self.mem = bytearray(b"\xff" * 1024)  # an empty one is all ones
         hooks = cpu.write_hooks
         hooks[EECR] = self._write_eecr
         hooks[EEDR] = self._write_simple
@@ -991,29 +990,24 @@ class AVREEPROM:
     def _write_eecr(self, value, old, addr, mask):
         cpu = self.cpu
         data = cpu.data
-        old_cr = data[EECR]
-        data[EECR] = (data[EECR] & ~mask) | (value & mask)
-        if value & EECR_EERE and not (value & EECR_EEPE):
-            addr_e = data[EEARL] | (data[EEARH] << 8)
-            data[EEDR] = self.mem[addr_e % len(self.mem)]
-        if (value & EECR_EEPE) and (old_cr & EECR_EEMPE):
-            addr_e = data[EEARL] | (data[EEARH] << 8)
-            self.mem[addr_e % len(self.mem)] = data[EEDR]
-            self.writing = True
+        value = data[EECR] & ~mask | value & mask
+        armed, writing = data[EECR] & EECR_EEMPE, data[EECR] & EECR_EEPE
+        address = (data[EEARL] | data[EEARH] << 8) % len(self.mem)
+        if value & EECR_EERE and not writing:
+            data[EEDR] = self.mem[address]
+        if value & EECR_EEPE and armed and not writing:
+            self.mem[address] = data[EEDR]
+            writing = EECR_EEPE
+            value &= ~EECR_EEMPE
             cpu.add_clock_event(self._write_done, (34 * self.freq) // 10000)
-        if not (value & EECR_EEMPE):
-            data[EECR] &= ~EECR_EEMPE & 0xFF
+        data[EECR] = value & ~(EECR_EERE | EECR_EEPE) | writing  # only the chip itself ends a write
         return True
 
     def _write_done(self):
-        self.writing = False
         cpu = self.cpu
         cpu.data[EECR] &= ~EECR_EEPE & 0xFF
         if cpu.data[EECR] & EECR_EERIE:
-            cpu.set_interrupt_flag((VEC["EE_READY"], EECR, 0x04, EECR, EECR_EERIE, False))
-
-    def reset(self) -> None:
-        self.writing = False
+            cpu.queue_interrupt((VEC["EE_READY"], EECR, 0, EECR, EECR_EERIE, False))
 
 
 # ── SPI (master) ─────────────────────────────────────────────────────────────
@@ -1036,6 +1030,7 @@ class AVRSPI:
         self._done = self._finish
         self._ends = self._answer = 0  # when the byte on its way is through, and what came back
         self.sink = None  # set by the engine: collects whole bytes for a display that is alone on MOSI and SCK
+        self.sent = None  # the newest byte, until the engine takes it
         hooks = cpu.write_hooks
         hooks[SPDR] = self._write_spdr
         hooks[SPCR] = self._write_spcr
@@ -1070,6 +1065,7 @@ class AVRSPI:
             cpu.clear_clock_event(self._done)  # due already: the processor looks at its events every 16 instructions
             self._finish()
         cpu.clear_interrupt(self._irq)
+        self.sent = value
         cycles = self.byte_cycles()
         self._ends = cpu.cycles + cycles
         if self.sink is not None:
@@ -1079,6 +1075,10 @@ class AVRSPI:
             self._answer = self._shift(value)
         cpu.add_clock_event(self._done, cycles)
         return True
+
+    @property
+    def lowest_first(self) -> bool:
+        return bool(self.cpu.data[SPCR] & SPCR_DORD)
 
     def _shift(self, value) -> int:
         # shortcut: the eight clock edges come at once as the byte starts, spread them out for parts that time them.
@@ -1132,6 +1132,7 @@ class AVRTWI:
         self._started = False
         self._step = None  # what the bus is busy with
         self._byte = 0
+        self.sent = None  # the newest byte on the wire, until the engine takes it
         self._irq = (VEC["TWI"], TWCR, TWCR_TWINT, TWCR, TWCR_TWIE, True)
         self._done = self._finish
         hooks = cpu.write_hooks
@@ -1174,7 +1175,7 @@ class AVRTWI:
             if value & TWCR_TWSTA:
                 self._begin("start", 1)
             elif not value & TWCR_TWSTO and self._started:
-                self._byte = data[TWDR]
+                self._byte = self.sent = data[TWDR]
                 self._begin("byte", 9)
         cpu.update_interrupt_enable(self._irq, data[TWCR])
         return True
@@ -1202,7 +1203,7 @@ class AVRTWI:
             self.status = (0x40 if ack else 0x48) if self._byte & 1 else (0x18 if ack else 0x20)
         elif self.status in (0x40, 0x50):  # master receiver
             wanted = bool(data[TWCR] & TWCR_TWEA)
-            data[TWDR] = bus.read_byte(ack=wanted)[0] if bus is not None else 0xFF
+            data[TWDR] = self.sent = bus.read_byte(ack=wanted)[0] if bus is not None else 0xFF
             self.status = 0x50 if wanted else 0x58
         else:  # master transmitter
             self.status = 0x28 if bus is not None and bus.write_byte(self._byte) else 0x30
