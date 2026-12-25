@@ -23,7 +23,7 @@ from .parts import Part
 from .parts.basic import BreadboardPart
 from .parts.integrated import SUPPLIES, DCSupply
 from .pinhub import IDLE_SIEMENS, PinHub, I2CBus, MCU, board_pin, native_pin
-from .power import BOARD_AMPS, SERVO_KINDS, BoardPower, input_limits, resolve_power, supply_loads
+from .power import BOARD_AMPS, KEEPS_RUNNING, SERVO_KINDS, BoardPower, input_limits, resolve_power, supply_loads
 from .stress import stress_readings
 from .uart import LineReader, LineSender
 from .usb_rail import (ESP_RESTART_SECONDS, RESTART_SECONDS, STEP, USB_VOLTS, led_drive, logic_volts,
@@ -72,6 +72,7 @@ class SimulatorEngine:
     def _empty_circuit(self) -> None:
         self._esp_cycles = 0
         self._esp_clocks = {}
+        self._loads_behind = []  # the supply pins that a supply feeds through other parts
         self.esp_held = set()  # ESP32 boards whose reset button is down, so their emulator stands still
         self.hub = PinHub({})
         self.hub.live = self.live
@@ -177,10 +178,10 @@ class SimulatorEngine:
             self._usb_boards = boards
             for uid in unplugged & self.board_keys.keys():
                 if self.powered(uid) and self.board_power[uid].source == "USB":
-                    # The capacitors on the 5 V pin still hold it, so a board with a supply behind them runs on.
-                    pin = board_pin(uid, UNO_VCC)
-                    self.hub.mcu_update(pin, mode="in", level=0, rail_voltage=None)
-                    self.hub.take_over(((MCU, pin), (MCU, board_pin(uid, UNO_GROUND))))
+                    # A supply behind one of these pins now carries the board, which runs on without a restart.
+                    for pin, (low, _) in input_limits(self.board_keys[uid]).items():
+                        if pin != UNO_VIN and self.hub.release(board_pin(uid, pin)) >= KEEPS_RUNNING * low:
+                            break
             self.refresh_power()
 
     def set_live(self, live):
@@ -336,7 +337,9 @@ class SimulatorEngine:
         hub = self.hub
         noticed = hub.feed(seconds)
         drew = [hub.set_draw(ends, self._takes(ends)) for ends in tuple(hub.draws)]
-        if any(drew):
+        behind = [(net, ground) for net, ground, _ in hub.loads_behind()]
+        if any(drew) or behind != self._loads_behind:  # a supply also loses what a USB plug feeds from now on
+            self._loads_behind = behind
             self._refresh_supply_loads()
         elif noticed:
             self.refresh_power(regroup=False)

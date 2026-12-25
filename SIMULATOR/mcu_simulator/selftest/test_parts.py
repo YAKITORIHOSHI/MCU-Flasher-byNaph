@@ -820,7 +820,8 @@ def test_board_power():
                 assert eng.hub.mcu[alternate]["mode"] == ("out" if ready and pin == "5V" else "in")
         supply.set_prop("voltage", 3.3)
         eng.set_usb_power((MCU,))
-        check(f"{key} stays on its supply when USB is plugged in", eng.board_power[MCU].source == "3V3" and eng.powered(MCU))
+        check(f"{key} runs on beside its 3.3 V supply when USB is plugged in, which adds the 5 V", eng.powered(MCU) and
+              eng.hub.mcu["5V"]["mode"] == "out" and eng.hub.mcu["3V3"]["mode"] == "in")
         eng.set_usb_power(())
         check(f"{key} stays on when USB is unplugged again", eng.board_power[MCU].source == "3V3" and eng.powered(MCU))
         eng.add_part(create_part("dc-supply", "other", {"voltage": 5}))

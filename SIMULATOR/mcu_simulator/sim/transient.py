@@ -34,6 +34,10 @@ class Charging:
         self._grown = 0
         self._cycle, self._before = [], None  # the steps of the present PWM cycle, and the charges it began with
 
+    def wake(self) -> None:
+        """Go on from now. Something else drove these nets for a while, and that time must not be caught up with."""
+        self._volts = None
+
     def follow(self, hub, held, now) -> None:
         """Take over what drives the group from now on."""
         held = sorted(held, key=lambda net: net.nid)

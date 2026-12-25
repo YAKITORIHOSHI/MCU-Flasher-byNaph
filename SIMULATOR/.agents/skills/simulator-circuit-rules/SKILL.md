@@ -190,10 +190,10 @@ This is a part of `simulator-user-rules`. The map, the boards on it and the sche
 
 ### A board goes on when USB comes and goes beside another supply
 
-- **Asked:** 2026-12-25, about an ESP32-S3 with a bench supply: "I was trying to have the ESP32-S3 power on and yet it was waiting for some reason? the power was already flowing as you can see, all I did was remove and insert then remove again the USB power."
-- **Where:** `sim/power.py::resolve_power`, `sim/engine.py::SimulatorEngine.set_usb_power` and `sim/pinhub.py::PinHub.take_over`.
-- **Guard:** `selftest/test_components.py::test_supply_behind_parts`, `selftest/test_parts.py::test_board_power` and `selftest/test_parts.py::test_board_load_meter`.
-- **Ours:** a supply that is good enough carries the board also while USB is plugged in, as the diode or switch on a real board lets it. A supply that is too weak leaves the board to USB. Two supplies on two pins are still a conflict. Hovering "waiting for power" in the toolbar says what is missing.
+- **Asked:** 2026-12-25, about an ESP32-S3 with a bench supply: "I was trying to have the ESP32-S3 power on and yet it was waiting for some reason? the power was already flowing as you can see, all I did was remove and insert then remove again the USB power." Then about every other board: "Can you investigate the behaviour of other MCU too?"
+- **Where:** `sim/power.py::resolve_power`, `sim/engine.py::SimulatorEngine.set_usb_power` and `sim/pinhub.py::PinHub.release`.
+- **Guard:** `selftest/test_components.py::test_supply_beside_usb` for every board on every supply pin, `selftest/test_components.py::test_supply_behind_parts`, `selftest/test_parts.py::test_board_power` and `selftest/test_parts.py::test_board_load_meter`.
+- **Ours:** a supply that is good enough carries the board also while USB is plugged in, as the diode or switch on a real board lets it. A supply on 3V3 gives no 5 V, so 5 V parts work there only while USB is in. A supply that is too weak leaves the board to USB. Two supplies on two pins are still a conflict, but two boards that share a rail are not. No display goes dark at the change. Hovering "waiting for power" in the toolbar says what is missing.
 
 ### Resistors have a power rating
 

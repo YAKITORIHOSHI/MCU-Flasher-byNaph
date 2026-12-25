@@ -2714,6 +2714,47 @@ def check_button_flow(app) -> None:
         close_fixture(window)
 
 
+def check_board_inputs() -> None:
+    """Every pin of every board: a button's wire shows what holds the pin, the chip's own pull too, and the sketch reads the same."""
+    for key in ("uno", *ESP_BOARDS):
+        scene, engine = CircuitScene(board_key=key), SimulatorEngine()
+        engine.configure_boards({MCU: key})
+        pins = ESP_BOARDS[key].gpio_pins if key != "uno" else range(2, 20)  # the USB chip holds D0 and D1 of an Uno
+        ground = next(pad.name for pad in scene.board.pads() if pad.name.startswith("GND"))
+        for number, pin in enumerate(pins):
+            button = create_part("button", f"b{pin}")
+            engine.add_part(button)
+            scene.add_part(button, QPointF(900 + 150 * (number % 6), 150 * (number // 6)))
+        named = {pin: next(pad.name for pad in scene.board.pads() if str(pad.name) == str(pin)) for pin in pins}
+        ids = {pin: scene.wire((MCU, named[pin]), (f"b{pin}", "P"), free=True) for pin in pins}
+        assert all(ids.values()) and all(scene.wire((f"b{pin}", "C"), (MCU, ground), free=True) for pin in pins), (key, ids)
+        scene.update_power_flows()
+        engine.set_wires(scene.engine_wires())
+        engine.set_live(True)
+        engine.set_usb_power((MCU,))
+        clock, looks, every = 0, 0, sum(1 << pin for pin in pins)
+        for mode, sign in (("in", None), ("pullup", "+"), ("pulldown", "−"), ("in", None)):
+            if key == "uno" and mode == "pulldown":
+                continue  # its chip has none
+            for pressed in (False, True):
+                for pin in pins:
+                    engine.part(f"b{pin}").set_pressed(pressed)
+                    if key == "uno":
+                        engine.hub.mcu_update(pin, mode=mode, pull=mode == "pullup")
+                if key != "uno":
+                    clock += 5_000_000
+                    engine.apply_esp_gpio(clock, 0, 0, every * (mode == "pullup"), every * (mode == "pulldown"), {})
+                    high, low, _ = engine.esp_inputs()
+                scene.refresh_wires(engine.hub, float(looks := looks + 1))
+                for pin in pins:
+                    net = engine.hub.nets[engine.hub.term_net[MCU, pin]]
+                    flow, held = scene._power_flows.get(ids[pin]), "−" if pressed else sign
+                    assert (flow[0] if flow else None) == held and (net.loose is None) == (held is not None), (key, pin, mode, pressed, flow)
+                    if held is not None:
+                        assert engine.hub.input_level(net) == (held == "+"), (key, pin, mode, pressed)
+                        assert key == "uno" or (high >> pin & 1, low >> pin & 1) == ((1, 0) if held == "+" else (0, 1)), (key, pin, mode, pressed)
+
+
 def check_flow_direction() -> None:
     """Power, ground and what a board writes go out to the parts, and what it reads comes in from them."""
     scene, engine = CircuitScene(), SimulatorEngine()
@@ -2930,6 +2971,12 @@ def check_serial_lines(app) -> None:
         rates = [serials[first].baud.itemData(row) for row in range(serials[first].baud.count())]
         assert rates == list(MONITOR_BAUD_RATES)
 
+        window.bridge.take_serial()
+        for uid in (first, second):
+            window.bridge._push_serial(ord("A"), uid)
+        assert window._load_firmware(str(Path(__file__).parent / "sketches" / "shift.hex"), uid=second, active=False)
+        assert window.bridge.take_serial() == {first: b"A"}, "A new program on one Uno loses what another one just sent"
+
         def note(uid):
             window._update_uart_links()
             return serials[uid]._note.text()
@@ -3048,6 +3095,7 @@ CHECKS = (
     check_plugged_parts,
     check_button_flow,
     check_flow_direction,
+    check_board_inputs,
     check_alternating_charges,
     check_multimeter,
     check_printed_parts,

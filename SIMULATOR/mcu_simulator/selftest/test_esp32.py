@@ -355,7 +355,7 @@ void loop() {
 
 
 def check_every_pin(key) -> None:
-    """A sketch uses every header pin with its pull-ups, then lights the RGB LED on the board."""
+    """A sketch uses every header pin with its pull-ups, then lights the RGB LED of a board that has one."""
     os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
     os.environ.setdefault("MCU_SIM_EDITOR", "plain")
     from PySide6.QtWidgets import QApplication
@@ -371,13 +371,23 @@ def check_every_pin(key) -> None:
     window = MainWindow(project=new_project(board_key=key))
     window.show()
     program, board = window._programs[MCU], ESP_BOARDS[key]
-    pins = [pin for pin in board.gpio_pins if pin not in board.uart_pins]
-    program.sketch.editor.setPlainText("const int pins[] = {" + ", ".join(map(str, pins)) + r"""};
-void setup() {
+    # GPIO 34 to 39 of the first ESP32 only read, and have no pull of their own: a sketch that asks for one gets none.
+    readers = tuple(pin for pin in board.gpio_pins if pin >= 34) if board.machine == "esp32" else ()
+    pins = [pin for pin in board.gpio_pins if pin not in board.uart_pins + readers]
+    for pin, rail in zip(readers, ("3V3", "GND", "GND", "3V3")):
+        assert window.scene.wire((MCU, str(pin)), (MCU, rail)), (key, pin)
+    lists = "".join(f"const int {name}[] = {{{', '.join(map(str, numbers))}}};\n" for name, numbers in
+                    (("pins", pins), ("readers", readers or (pins[0],))))
+    program.sketch.editor.setPlainText(lists + r"""void setup() {
   Serial.begin(115200);
+  for (int pin : readers) {
+    pinMode(pin, INPUT_PULLUP); delay(30); int up = digitalRead(pin);
+    pinMode(pin, INPUT_PULLDOWN); delay(30); int down = digitalRead(pin);
+    Serial.printf("READ%d %d%d\n", pin, up, down);
+  }
   for (int pin : pins) {
-    pinMode(pin, INPUT_PULLUP); int up = digitalRead(pin);
-    pinMode(pin, INPUT_PULLDOWN); int down = digitalRead(pin);
+    pinMode(pin, INPUT_PULLUP); delay(30); int up = digitalRead(pin);
+    pinMode(pin, INPUT_PULLDOWN); delay(30); int down = digitalRead(pin);
     pinMode(pin, OUTPUT); digitalWrite(pin, HIGH); int high = digitalRead(pin);
     delay(40);
     digitalWrite(pin, LOW);
@@ -385,30 +395,35 @@ void setup() {
   }
 }
 void loop() {
-  rgbLedWrite(LED_BUILTIN, 255, 0, 0); delay(150);
+""" + ("""  rgbLedWrite(LED_BUILTIN, 255, 0, 0); delay(150);
   rgbLedWrite(LED_BUILTIN, 0, 0, 64); delay(150);
-  digitalWrite(LED_BUILTIN, LOW); Serial.println("round"); delay(150);
+  digitalWrite(LED_BUILTIN, LOW);""" if board.rgb_pin is not None else "") + """ Serial.println("round"); delay(150);
 }
 """)
-    high, colours = set(), []
+    seen, colours = {pin: set() for pin in board.gpio_pins}, []
     try:
         window._play_btn.click()
         end = time.monotonic() + 100
         while program.serial.view.toPlainText().count("round") < 3 and time.monotonic() < end:
             app.processEvents()
-            high.update(pin for pin in pins if window.engine.hub.mcu[pin]["mode"] == "out" and
-                        window.engine.hub.mcu[pin]["level"])
-            if (colour := window.scene.board.lamps["rgb"]) not in colours[-1:]:
+            for pin, modes in seen.items():
+                state = window.engine.hub.mcu[pin]
+                modes.add("high" if state["mode"] == "out" and state["level"] else state["mode"])
+            if (colour := window.scene.board.lamps.get("rgb")) not in colours[-1:]:
                 colours.append(colour)
             time.sleep(.004)
         log = program.serial.view.toPlainText()
         assert all(f"GPIO{pin} 1010\n" in log for pin in pins), log + program.sketch.console.toPlainText()
-        assert high == set(pins), "the circuit misses an output"
-        first = colours.index(0x00FF00)
-        assert set(colours[:first]) <= {0, DATA_RGB}, colours  # until the sketch lights it, it blinks for serial data
-        assert colours[first:first + 3] == [0x00FF00, 0x000040, 0] and DATA_RGB not in colours[first:], colours
+        assert all({"pullup", "pulldown", "high"} <= seen[pin] for pin in pins), ("the circuit misses a pin", seen)
+        assert all(f"READ{pin} {read}\n" in log for pin, read in zip(readers, ("11", "00", "00", "11"))), log
+        assert all(seen[pin] == {"in"} for pin in readers), ("a pin without a pull shows one", seen)
+        if board.rgb_pin is not None:
+            first = colours.index(0x00FF00)
+            assert set(colours[:first]) <= {0, DATA_RGB}, colours  # until the sketch lights it, it blinks for serial data
+            assert colours[first:first + 3] == [0x00FF00, 0x000040, 0] and DATA_RGB not in colours[first:], colours
         window._stop_btn.click()
-        print(f"{board.label}: a sketch uses {len(pins)} pins and lights the board's RGB LED")
+        print(f"{board.label}: a sketch uses {len(pins)} pins, reads {len(readers)} more" +
+              (" and lights the board's RGB LED" if board.rgb_pin is not None else ""))
     finally:
         window._saved_schematic = window._circuit_snapshot()
         window.close()
@@ -563,7 +578,7 @@ if __name__ == "__main__":
         check_linked_sketches("esp32s3")
         check_linked_sketches("esp32c3")
         check_linked_sketches("uno")
-        check_every_pin("esp32c3")
-        check_every_pin("esp32s3")
+        for key in ESP_BOARDS:
+            check_every_pin(key)
     for key in (name for name in ("esp32", "esp32s3") if "--radio" in sys.argv or f"--radio={name}" in sys.argv):
         check_radio(key)
