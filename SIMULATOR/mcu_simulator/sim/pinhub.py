@@ -332,6 +332,8 @@ class PinHub:
                 a, b = (self.nets[self.term_net[(pid, pin)]] for pin in conductor[:2])
                 if a is not b:
                     paths[index] = Branch(a, b, conductor, part, index)
+                    if part.STACKS and not self.live:  # a battery brings its own voltage, so it has to rest by itself
+                        paths[index].drop = 0.0
             for index, branch in tuple(paths.items()):
                 if branch.control is None:
                     continue
