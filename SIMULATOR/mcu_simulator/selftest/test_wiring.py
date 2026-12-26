@@ -212,6 +212,47 @@ def check_flat_crossings() -> None:
         assert len(scene.wire_items) == 2 and any(wire._bridges is not None for wire in scene.wire_items.values())
 
 
+def check_round_bends() -> None:
+    """Every bend of a wire is round, also beside a hop, at a joint and next to another bend."""
+    def corners(path):
+        steps = [(path.elementAt(at).x, path.elementAt(at).y, path.elementAt(at).type) for at in range(path.elementCount())]
+        sharp = []
+        for (ax, ay, _), (bx, by, kind), (cx, cy, after) in zip(steps, steps[1:], steps[2:]):
+            line = QPainterPath.ElementType.LineToElement
+            if kind == after == line and abs((bx - ax) * (cy - by) - (by - ay) * (cx - bx)) > 1e-6:
+                sharp.append((bx, by))
+        return sharp
+
+    signatures = {"bent": ((MCU, "9"), ("led", "A")), "upright": ((MCU, "10"), ("other", "A")), "level": ((MCU, "11"), ("far", "A"))}
+    for near in (8, 14, 40):
+        routes = {"bent": [(0, 0), (100, 0), (100, 100), (200, 100)], "upright": [(100 - near, -50), (100 - near, 50)],
+                  "level": [(50, near), (150, near)]}
+        for joints in ({}, {("junction", "1"): (100, 0)}):
+            paths, _, bridges = wire_paths(routes, signatures, joints)
+            assert bridges and not corners(paths["bent"]), (near, joints, corners(paths["bent"]))
+            assert paths["bent"].currentPosition() == QPointF(200, 100)
+    short = wire_paths({"bent": [(0, 0), (50, 0), (50, 6), (100, 6), (100, 60)]}, signatures, {})[0]["bent"]
+    assert not corners(short), corners(short)
+    # A chosen wire is highlighted from one end to the other, and no other wire is.
+    scene = CircuitScene()
+    scene.add_part(create_part("led", "led"), QPointF(700, 200))
+    first, second = scene.wire((MCU, 9), ("led", "A")), scene.wire((MCU, "GND1"), ("led", "K"))
+
+    def around(uid):
+        path, found = scene.wire_items[uid]._path, []
+        with QPainter(image := QImage(1400, 1000, QImage.Format.Format_ARGB32_Premultiplied)) as painter:
+            image.fill(Qt.GlobalColor.transparent)
+            scene.wire_items[uid].paint(painter, None)
+        for share in (.05, .3, .5, .8, .95):
+            point, angle = path.pointAtPercent(share), radians(path.angleAtPercent(share))
+            found.append(image.pixelColor((point + QPointF(3 * sin(angle), 3 * cos(angle))).toPoint()).alpha() > 40)
+        return found
+
+    assert not any(around(first) + around(second))
+    scene.wire_items[first].setSelected(True)
+    assert all(around(first)) and not any(around(second)), (around(first), around(second))
+
+
 def check_no_wire_on_another() -> None:
     """Wires share a track only on the way out of a pin they share, and none runs over a pin that is not its own."""
     def spans(route):
@@ -1573,10 +1614,7 @@ def click_component_card(window, kind):
     cards = window.palette.cards
     item = next(cards.item(index) for index in range(cards.count())
                 if cards.item(index).data(Qt.ItemDataRole.UserRole) == kind)
-    assert not item.icon().isNull()
     cards.scrollToItem(item)
-    pictures = [item.icon().pixmap(cards.iconSize(), 2, mode).toImage() for mode in (QIcon.Mode.Normal, QIcon.Mode.Selected)]
-    assert pictures[0] == pictures[1]
     QApplication.processEvents()
     QTest.mouseClick(cards.viewport(), Qt.MouseButton.LeftButton, pos=cards.visualItemRect(item).center())
 
@@ -1619,6 +1657,29 @@ def check_placement(app) -> None:
         close_fixture(window)
 
 
+def check_library_resizing(window) -> None:
+    """Three cards in every row however wide the panel is, and no new pictures while somebody drags its edge."""
+    from gui import component_library
+
+    window.palette.show_category(None)
+    split, page = window._drawer.parentWidget(), window.palette.cards
+    wide = sum(split.sizes())
+    window.grab()
+    drawn = component_library._artwork.cache_info().misses
+    for room in (460, 700, 530):
+        split.setSizes([wide - room, room])
+        QApplication.processEvents()
+        window.grab()
+        rows = {}
+        for card in window.palette._rows():
+            box = page.visualItemRect(card)
+            rows.setdefault(box.y(), []).append(box)
+        assert max(map(len, rows.values())) == 3 and all(row[-1].right() <= page.viewport().width() for row in rows.values()), room
+        assert any(len(row) == 3 and row[-1].right() > page.viewport().width() - 5 for row in rows.values()), "They fill the row"
+    assert component_library._artwork.cache_info().misses == drawn, "A new width needs no new pictures"
+    window.palette.show_category("Logic gates")
+
+
 def check_component_library(app) -> None:
     from gui.component_library import CATEGORIES, FILTERS
     from sim.parts.analog import ANALOG_MODELS
@@ -1633,7 +1694,12 @@ def check_component_library(app) -> None:
         window.palette.show_category("Logic gates")
         heading, *cards = window.palette._rows()
         assert heading.text() == "Logic gates" and not heading.flags() and len(cards) == len(CATEGORIES["Logic gates"]) > 12
-        assert all(card.sizeHint() == cards[0].sizeHint() and not card.icon().isNull() for card in cards)
+        page = window.palette.cards
+        app.processEvents()
+        boxes = [page.visualItemRect(card) for card in cards]
+        assert len({box.size().toTuple() for box in boxes}) == 1 and len({box.x() for box in boxes}) == 3, boxes
+        assert [box.y() for box in boxes] == sorted(box.y() for box in boxes), boxes
+        check_library_resizing(window)
         listed = [kind for names in CATEGORIES.values() for kind in names]
         assert sorted(name for names in FILTERS.values() for name in names) == sorted(CATEGORIES)
         window.palette.show_category(None)
@@ -2058,7 +2124,7 @@ def check_panel_tabs(app) -> None:
             return card.isVisible() and not card.visibleRegion().isEmpty()
 
         servo, led, resistor, button, loose = (scene.part_items[window._add_part(kind, QPointF(*spot))] for kind, *spot in (
-            ("servo", 620, 40), ("led", 900, 60), ("resistor", 760, 60), ("button", 620, 200), ("ldr", 900, 200)))
+            ("servo", 620, 40), ("led", 760, 330), ("resistor", 760, 60), ("button", 620, 200), ("ldr", 900, 200)))
         ids = [item.part.id for item in (servo, led, resistor, button)]
         for first, second in (((MCU, 9), (servo.part.id, "SIG")), ((MCU, 6), (resistor.part.id, "1")),
                               ((resistor.part.id, "2"), (led.part.id, "A")), ((MCU, 2), (button.part.id, "P"))):
@@ -2687,7 +2753,7 @@ def check_views(app) -> None:
         app.processEvents()
         rows = [(row.names, row.component, row.value, row.quantity) for row in parts_rows(window.scene)]
         assert rows == [(("U1",), "Arduino Uno R3", "", 1), (("R1", "R2"), "Resistor", "330 Ω, 0.25 W", 2),
-                        (("R3",), "Resistor", "220 Ω, 0.25 W", 1), (("D1",), "LED", "red", 1),
+                        (("R3",), "Resistor", "220 Ω, 0.25 W", 1), (("D1",), "LED", "red, 5 mm", 1),
                         ((), rows[-1][1], "", 1)], rows
         table = window._parts_table.table
         assert table.rowCount() == 5 and table.item(1, 1).text() == "R1, R2" and table.item(1, 2).text() == "2"
@@ -3498,24 +3564,25 @@ def check_older_sizes() -> None:
     assert not any(a.intersects(b) for index, a in enumerate(bodies) for b in bodies[index + 1:])
     saved = schematic.circuit_snapshot(scene)
     assert saved["pitch"] == PITCH
-    # An OLED from before it was drawn anew keeps what the breadboard joined it to, whichever way it was turned.
-    pins, middle = schematic._OLD_OLED
-    for angle, mirrored in ((0, False), (90, False), (180, True)):
+    # A part from before it was drawn anew keeps what the breadboard joined it to, whichever way it was turned.
+    for (kind, (until, pins, middle)), (angle, mirrored) in product(schematic._OLD_PINS.items(), ((0, False), (90, False), (180, True))):
         bare = CircuitScene(board_key=None)
         bare.add_part(create_part("breadboard-small", "bb"), QPointF(0, 0))
-        hole = bare.part_items["bb"].pad_named("D8").pos
+        hole, anchor = bare.part_items["bb"].pad_named("D8").pos, next(iter(pins))
         turn = QTransform().rotate(angle).scale(-1 if mirrored else 1, 1)
         spots = {name: turn.map(QPointF(*spot) - QPointF(*middle)) for name, spot in pins.items()}
-        saved_oled = {"id": "o", "kind": "oled", "props": {}, "rotation": angle, "mirrored": mirrored,
-                      "position": list((hole - spots["SDA"] - QPointF(*middle)).toTuple())}
+        saved_part = {"id": "o", "kind": kind, "props": {}, "rotation": angle, "mirrored": mirrored,
+                      "position": list((hole - spots[anchor] - QPointF(*middle)).toTuple())}
         data = schematic.circuit_snapshot(bare)
-        data["parts"].append(saved_oled)
-        del data["drawings"]
+        data["parts"].append(saved_part)
+        data["drawings"] = until
+        if not until:
+            del data["drawings"]
         restored = schematic.restore_circuit(data)
         joined = {pin: end for (_, pin), end in restored.wire_signatures.values()}
-        under = {name: restored.hole_under(hole + spot - spots["SDA"], restored.breadboards()) for name, spot in spots.items()}
-        assert joined == {name: end for name, end in under.items() if end} and joined["SDA"] == ("bb", "D8"), (angle, joined, under)
-        assert angle == 90 or len(joined) == 4
+        under = {name: restored.hole_under(hole + spot - spots[anchor], restored.breadboards()) for name, spot in spots.items()}
+        assert joined == {name: end for name, end in under.items() if end} and joined[anchor] == ("bb", "D8"), (kind, angle, joined, under)
+        assert kind != "oled" or angle == 90 or len(joined) == 4
         assert not any(owner == "o" for (owner, _pin), _hole in restored._find_joints())
         again = schematic.restore_circuit(schematic.circuit_snapshot(restored))
         assert len(again.wire_signatures) == len(joined) and again.part_items["o"].pos() == restored.part_items["o"].pos()
@@ -3533,6 +3600,7 @@ CHECKS = (
     check_phone_screen,
     check_crossing,
     check_flat_crossings,
+    check_round_bends,
     check_no_wire_on_another,
     check_power_wire_alignment,
     check_charge_sign_layer,

@@ -2,6 +2,7 @@
 
 import json
 import os
+import re
 import shutil
 import sys
 import time
@@ -20,9 +21,9 @@ from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QGroupBox, QLabel, QMessageBox
 
 from gui import schematic, theme
-from gui.canvas_items import (UNO_ART, WOKWI_ART, BreadboardItem, CapacitorItem, DiodeItem, LcdItem, MultimeterItem, LedItem,
+from gui.canvas_items import (PICTURES, UNO_ART, BreadboardItem, CapacitorItem, LcdItem, MultimeterItem, LedItem,
                               ServoItem, TftItem,
-                              _breadboard_svg, _lcd_art, _servo_art, _wokwi_svg)
+                              _breadboard_svg, _lcd_art, _picture_svg, _servo_art)
 from gui.circuit_canvas import CircuitScene
 from gui.chip_programming import holds, steps
 from gui.main_window import MainWindow
@@ -154,7 +155,7 @@ def check_board_library(window) -> None:
     window.palette.show_category("Boards")
     heading, *cards = window.palette._rows()
     assert heading.text() == "Boards" and len(cards) == len(ESP_BOARDS) + len(AVR_BOARDS)
-    assert all(not card.icon().isNull() and card.flags() & Qt.ItemFlag.ItemIsEnabled for card in cards), "A second Uno fits too"
+    assert all(card.flags() & Qt.ItemFlag.ItemIsEnabled for card in cards), "A second Uno fits too"
 
 
 def check_board_art(window) -> None:
@@ -334,14 +335,14 @@ def check_low_duty_glow() -> None:
         assert halos[0] == 0 < halos[1] < halos[2] < halos[3], (color, halos)
 
 
-def check_wokwi_components() -> None:
-    from gui.canvas_items import DCSupplyItem, ICItem, ModuleItem, WirelessItem, _component_svg
+def check_component_pictures() -> None:
+    from gui.canvas_items import DCSupplyItem, ICItem, ModuleItem, PrintedItem, WirelessItem, _component_svg, _drawn
     from sim.parts import CATALOG
 
-    assert "uno" not in WOKWI_ART
     scene = CircuitScene()
     for kind in CATALOG:
         part = create_part(kind, kind)
+        assert re.fullmatch(r"[\w .,:°()/+-]+", part.LABEL) and part.LABEL.count("(") == part.LABEL.count(")"), part.LABEL
         scene.add_part(part)
         item = scene.part_items[kind]
         assert {pad.name for pad in item.pads()} == set(part.terminals())
@@ -366,11 +367,37 @@ def check_wokwi_components() -> None:
                 assert _lcd_art(item.LOOK[kind][0], *size).isValid(), kind
         elif isinstance(item, WirelessItem):
             assert _component_svg(f"WIRELESS/{'router' if kind == 'wifi-router' else 'phone'}.svg").isValid(), kind
-        elif not isinstance(item, (ServoItem, DiodeItem)):
-            assert _wokwi_svg(item.art_key()).isValid(), kind
-    assert _wokwi_svg("socket").isValid()
-    assert _wokwi_svg("servo-connector").isValid()
+        elif isinstance(item, PrintedItem):
+            assert "{" not in item.art() and _drawn(item.art()).isValid(), kind
+        elif not isinstance(item, ServoItem):
+            assert _picture_svg(item.art_key()).isValid(), kind
+    assert all(_picture_svg(key).isValid() for key in PICTURES)
     assert _component_svg("BASIC/potentiometer-knob.svg").isValid() and _component_svg("MOTORS/gear.svg").isValid()
+
+
+def check_legs_reach_pins() -> None:
+    """Under every pin there is the end of a leg, a hole or a contact, and never the plain face of a case."""
+    from gui.canvas_items import make_part_item
+    from sim.parts import CATALOG
+    scale, wrong = 4, set()
+    for kind in CATALOG:
+        item = make_part_item(create_part(kind, kind))
+        if isinstance(item, BreadboardItem):
+            continue
+        box = item.body_bounds()
+        image = QImage(round(box.width() * scale), round(box.height() * scale), QImage.Format.Format_ARGB32_Premultiplied)
+        image.fill(0)
+        with QPainter(image) as painter:
+            painter.scale(scale, scale)
+            painter.translate(-box.topLeft())
+            item.draw_body(painter, item.wire_body())
+        for pad in item.pads():
+            spot = (pad.pos - box.topLeft()) * scale
+            around = [image.pixelColor(round(spot.x()) + x, round(spot.y()) + y) for x in range(-20, 21, 4) for y in range(-20, 21, 4)]
+            shades = [color.lightness() for color in around if color.alpha() > 128]
+            if not shades or len(shades) == len(around) and max(shades) - min(shades) < 25:
+                wrong.add((kind, pad.name))
+    assert not wrong, wrong
 
 
 def check_servo_horns(window) -> None:
@@ -737,7 +764,8 @@ if __name__ == "__main__":
             check_board_art(window)
             check_board_library(window)
             print("The Uno artwork renders at 2× and the board library shows uniform previews")
-            check_wokwi_components()
+            check_component_pictures()
+            check_legs_reach_pins()
             check_servo_picture()
             check_property_menus(app)
             check_servo_horns(window)

@@ -2,21 +2,21 @@
 
 from __future__ import annotations
 
-from ..circuit import LED_DROP
 from .base import CATALOG, PoweredPart, PropDef
-from .basic import _LightPart
+from .basic import LED_TYPES, ColoredLight
 
+COLORS = [color for color in LED_TYPES if color not in ("infrared", "uv-a")]  # nobody reads a digit that is not seen
 SEGMENTS = "A", "B", "C", "D", "E", "F", "G", "DP"
 
 
-class SevenSegmentPart(_LightPart):
+class SevenSegmentPart(ColoredLight):
     """One digit, 0 to F, as eight LEDs on a shared pin. It shows whatever its pins light."""
     KIND = "seven-segment"
     LABEL = "7-segment hex display"
-    SIZE = (80, 110)
+    SIZE = (80, 130)
     LIGHTS = SEGMENTS
     common = PropDef("choice", "cathode", "Common", choices=["cathode", "anode"])
-    color = PropDef("choice", "red", "Color", choices=["red", "green", "blue", "yellow", "white"])
+    color = PropDef("choice", "red", "Color", choices=COLORS)
     protected = PropDef("bool", False, "Series resistors present")
 
     def terminals(self):
@@ -28,10 +28,10 @@ class SevenSegmentPart(_LightPart):
 
     def conductors(self):
         anode = self.props["common"] == "anode"
-        return tuple((("COM", pin) if anode else (pin, "COM")) + (self._ohms(), LED_DROP) for pin in SEGMENTS)
+        return tuple((("COM", pin) if anode else (pin, "COM")) + (self._ohms(), self.drop) for pin in SEGMENTS)
 
     def spec(self):
-        return f"common {self.props['common']}"
+        return f"{self.props['color']}, common {self.props['common']}"
 
     def state(self):
         return {"segments": tuple(round(self.glow[pin].seen, 3) for pin in SEGMENTS)}
@@ -45,7 +45,7 @@ class ClockDisplayPart(PoweredPart):
     ESP_BUS = "I2C"
     SIZE = (305, 165)
     address = PropDef("choice", "0x70", "I2C address", choices=[f"0x{at:02X}" for at in range(0x70, 0x78)])
-    color = PropDef("choice", "red", "Color", choices=["red", "green", "blue", "yellow", "white"])
+    color = PropDef("choice", "red", "Color", choices=COLORS)
     SEGMENT_AMPS = .008
     DIGITS = 0, 1, 3, 4  # the columns of the digits. The colon is bit 1 of column 2
 

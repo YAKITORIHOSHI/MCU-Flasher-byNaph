@@ -1918,8 +1918,7 @@ class MainWindow(QMainWindow):
         if part is None or not self._can_edit_properties(part, values):
             return
         with self.engine_thread.lock:
-            for name, value in values.items():
-                part.set_prop(name, value)
+            part.set_props(values)
             if isinstance(part, SUPPLIES):
                 self.engine.refresh_power()
             if hasattr(item := self.scene.part_items[part_id], "show_setting"):

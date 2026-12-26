@@ -23,7 +23,7 @@ Each part has one class for how it behaves and one for how it looks. They meet o
 | DC supply, AC supply, digital ICs, L293D | `sim/parts/integrated.py` |
 | Timers 555 and 556, op-amp, comparators, optocoupler, PCF8574, voltage regulators | `sim/parts/analog.py` |
 | Slide switch, header, bare photoresistor, flex and force sensor | `sim/parts/basic.py` |
-| PING))), PIR, gas sensor | `sim/parts/sensors.py` |
+| Three-pin ultrasonic, PIR and gas sensor | `sim/parts/sensors.py` |
 | Transistors, MOSFETs | `sim/parts/transistors.py` |
 | Batteries | `sim/parts/batteries.py` |
 | Motors, relays | `sim/parts/motors.py` |
@@ -49,8 +49,8 @@ Three rules for a part:
 ## Looks
 
 - `gui/canvas_items.py::PartItem` is the base item. The parts with a control on the map, the motors, relays, instruments and seven-segment displays are in `gui/part_items.py`, which adds itself to `gui/canvas_items.py::PART_ITEM_CLASSES`. That and `gui/canvas_items.py::make_part_item` choose the class.
-- Pictures come from `gui/wokwi_art.json` or from `../src/assets/simulator_models/COMPONENTS`. Reuse the bundled pictures before you draw a new one.
-- The library card is painted from the same item, so card and canvas always match. The categories are in `gui/component_library.py::CATEGORIES`.
+- Every picture is a file in `../src/assets/simulator_models/COMPONENTS`, one folder for each kind of part. Reuse one before you draw a new one, and never put a drawing into the code. `gui/canvas_items.py::PICTURES` names those that a part shows as they are: the root of such a file tells its pins in `data-pins` and the middle of its light in `data-lens`.
+- The library card is painted from the same item, so card and canvas always match. The categories are in `gui/component_library.py::CATEGORIES`. The page has three cards in every row, painted by `gui/component_library.py::_Rows` from one picture for each part, which `gui/component_library.py::_artwork` keeps. Never make a picture for a width: that once froze the app while somebody dragged the panel's edge.
 - All parts have one scale: two breadboard holes are `gui/wire_routes.py::PITCH` apart, and so are the pins of every part that fits a breadboard. `gui/canvas_items.py::PartItem.PLUGS` says whether a part does.
 - `gui/canvas_items.py::PartItem.body` is the outline of the drawing. A click takes a part by it, and not by the box around it.
 - Pin names stay upright when a part is rotated or mirrored. A part has no name or value on the map.
@@ -68,11 +68,11 @@ Three rules for a part:
 ## Facts about single parts
 
 - **Servos:** `sim/parts/sensors.py::ServoPart` turns pulse width into an angle and `sim/parts/sensors.py::ContinuousServoPart` into a speed. The pulse limits are constants in each class. The positional servo always has 0° to 180°, and older range settings are ignored. Their current and what a low voltage does to them are in `simulator-electrical`.
-- **LED and RGB LED:** both are `sim/parts/basic.py::_LightPart`. Full brightness is what a 220 Ω resistor on 5 V gives, or on 3.3 V for an ESP32 pin. The Inspector shows an RGB LED's mix on the 0 to 255 scale of `analogWrite`, for common cathode and common anode alike.
+- **LED, hex display and RGB LED:** all are `sim/parts/basic.py::_LightPart`, and the first two `sim/parts/basic.py::ColoredLight`, whose forward voltage follows the chosen color. Full brightness is what a 220 Ω resistor on 5 V gives, or on 3.3 V for an ESP32 pin. The Inspector shows an RGB LED's mix on the 0 to 255 scale of `analogWrite`, for common cathode and common anode alike.
 - **Button:** `sim/parts/basic.py::ButtonPart` has four legs. The two of one side always connect. With only the first side wired it closes that side to ground, because old projects and quick circuits use one wire. `sim/parts/base.py::Part.fixed_connections` are the legs that always connect, and `sim/parts/basic.py::ButtonPart.internal_connections` adds what a press joins. A right click holds it down while the simulation runs.
 - **Diodes:** `sim/parts/diodes.py::DiodePart` loses a fixed voltage forward and a little more with the current. The Zener and TVS diodes also conduct backward from the voltage in their properties. `sim/stress.py` knows what each one stands.
 - **Resistor:** any value inside the limits of the class, with colour bands to three digits. Older names such as 2k2 still open. Its `watts` is one of the ratings that shops sell, and `sim/stress.py` burns it above that. A project without a rating gets 0.25 W.
-- **Drawings that follow a value:** `gui/component_art.py` draws resistors and diodes, and prints the value on a capacitor. A resistor grows with its watts, is beige, blue with three digits, or grey from 1 W, and a white block from 5 W. `gui/canvas_items.py::PrintedItem` shows them.
+- **Drawings that follow a value:** `gui/component_art.py` fills the value and the bands into the pictures of resistors, diodes and capacitors. A resistor grows with its watts, is beige, blue with three digits, or grey from 1 W, and a white block from 5 W. `gui/canvas_items.py::PrintedItem` shows them.
 - **Motors:** `sim/parts/motors.py::MotorPart` is a resistance that follows its speed, so the current is highest at the start. The picture turns slower than the motor, or the eye would see it stand still.
 - **Transistors:** `sim/parts/transistors.py::Transistor` has two paths, and the first one tells how far the second opens. `sim/circuit.py::solve` works both out together with everything around them. The LM317 is one too.
 - **Function generator:** `sim/parts/instruments.py::FunctionGeneratorPart` plans each step of a slow wave at its exact time. A faster one goes through its shape at a slower pace, with the right mean and peaks, and tells the oscilloscope its real frequency.
@@ -91,6 +91,6 @@ Three rules for a part:
 
 ## Checks
 
-`selftest/test_parts.py`, `selftest/test_components.py`, `selftest/test_chips.py` and `selftest/test_new_parts.py` for behavior, `selftest/test_uno_sketch.py::check_wokwi_components` for pictures, `selftest/test_uno_sketch.py::check_property_menus` for Properties, `selftest/test_wiring.py::check_component_library` for the library.
+`selftest/test_parts.py`, `selftest/test_components.py`, `selftest/test_chips.py` and `selftest/test_new_parts.py` for behavior, `selftest/test_uno_sketch.py::check_component_pictures` for pictures, `selftest/test_uno_sketch.py::check_property_menus` for Properties, `selftest/test_wiring.py::check_component_library` for the library.
 
 To add a part, follow `simulator-add-component`.

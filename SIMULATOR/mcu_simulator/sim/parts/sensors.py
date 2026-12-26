@@ -532,9 +532,9 @@ class Hcsr04Part(_FieldSensor):
 
 
 class PingPart(Hcsr04Part):
-    """The Parallax PING))): one signal pin takes the trigger and gives the echo."""
+    """The three-pin one that Parallax sells as PING))): one signal pin takes the trigger and gives the echo."""
     KIND = "ping"
-    LABEL = "Ultrasonic PING))) 3 pins"
+    LABEL = "Ultrasonic 3-pin"
     LOAD_AMPS = .030
     READINGS = "SIG",
     FIELD = 2, 300, 25

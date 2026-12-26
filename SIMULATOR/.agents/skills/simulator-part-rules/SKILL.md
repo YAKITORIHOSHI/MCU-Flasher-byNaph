@@ -13,11 +13,31 @@ This is a part of `simulator-user-rules`. Current, power and damage are in `simu
 - **Where:** `gui/canvas_items.py::DialItem.scroll_setting` and `gui/canvas_items.py::DialItem.SCROLL_STEP`.
 - **Guard:** `selftest/test_wiring.py::check_supply_controls`.
 
+### Every picture of a part is a file in one folder
+
+- **Asked:** 2026-12-26, "Replace everything here with the current ones we have '.../src/assets/simulator_models' this will be the folder for all components assets for Simulator."
+- **Where:** `../src/assets/simulator_models/COMPONENTS`, read by `gui/canvas_items.py::picture`, `gui/canvas_items.py::_component_svg` and `gui/component_art.py`.
+- **Guard:** `selftest/test_uno_sketch.py::check_component_pictures`.
+- **Ours:** what changes with a value, such as the bands of a resistor, is a place to fill in within its file. Light, digits and pointers are painted over the picture.
+
+### The name of a part reads like a name
+
+- **Asked:** 2026-12-26, about "Ultrasonic PING))) 3 pins" on a card of Components: "WHAT'S WITH THAT NAME?"
+- **Where:** `sim/parts/base.py::Part.LABEL`. That sensor is now "Ultrasonic 3-pin".
+- **Guard:** `selftest/test_uno_sketch.py::check_component_pictures` refuses a name with odd signs.
+
 ### Each part works the way the real one does
 
 - **Asked:** 2026-12-23, "Make each component work as intended one-by-one."
 - **Where:** `sim/parts/`, one class for each part.
 - **Guard:** `selftest/test_components.py::main`, where a real Uno program drives each of them.
+
+### There is one LED and one hex display, whose color and data are set in Properties
+
+- **Asked:** 2026-12-26, "Rework Hex Display and LED, they can can place the default one and then use properties to configure the color and along with the specs of it all", with a table of ten colors: wavelength, forward voltage, and the resistor for about 10 mA at 5 V.
+- **Where:** `sim/parts/basic.py::LED_TYPES` is that table, `sim/parts/basic.py::ColoredLight` has the properties, and `sim/parts/base.py::Part.follow` brings the usual wavelength and voltage along with a color.
+- **Guard:** `selftest/test_new_parts.py::test_led_colors`.
+- **Ours:** the voltage changes the current, and "Highest current" is where the LED begins to suffer. An LED of 3 or 5 mm. Infrared shows only a faint violet, as a phone's camera sees it. Pink and purple share one row of the table. A project from before keeps its color and gets that color's usual data.
 
 ### The RGB LED mixes any color from PWM
 

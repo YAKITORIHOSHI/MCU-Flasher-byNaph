@@ -192,8 +192,9 @@ This is a part of `simulator-user-rules`. The same goes here: only the owner can
 ### The cards fill the Components panel
 
 - **Asked:** 2026-12-22, "How do we handle this certain graphics issue for components section?" We read this as the empty strip beside the cards.
-- **Where:** `gui/component_library.py::ComponentLibrary._fit_cards`.
-- **Guard:** `selftest/test_wiring.py::check_board_tabs_and_cards`.
+- **Also:** 2026-12-26, "resizing the side panel make the whole app almost crashed due to too much lagging - we can make it as is 3 components per row. If you can optimize it the it would be the best!" So a row always has three cards, and dragging the edge costs next to nothing.
+- **Where:** `gui/component_library.py::_Rows`, which lays a card out as it is painted.
+- **Guard:** `selftest/test_wiring.py::check_board_tabs_and_cards` and `selftest/test_wiring.py::check_library_resizing`.
 
 ### The Pins page is steady and easy to read
 

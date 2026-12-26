@@ -625,8 +625,7 @@ class Commands:
             raise Refused("While the circuit runs, only sliders, resistors, supplies, meters and wireless parts change. "
                           "Use `sim stop` first.")
         with window.engine_thread.lock:
-            for name, value in values.items():
-                part.set_prop(name, value)
+            part.set_props(values)
             if isinstance(part, SUPPLIES):
                 window.engine.refresh_power()
         window._history_timer.start(0)

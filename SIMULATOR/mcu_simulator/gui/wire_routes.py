@@ -414,7 +414,10 @@ def _junctions(routes, signatures, positions):
     return junctions
 
 
-def _draw_corner(path, a, b, c):
+CORNER = 5  # the radius of a bend
+
+
+def _draw_corner(path, a, b, c, radius):
     ax, ay = a
     bx, by = b
     cx, cy = c
@@ -422,8 +425,7 @@ def _draw_corner(path, a, b, c):
         return False
     incoming = hypot(ax - bx, ay - by)
     outgoing = hypot(cx - bx, cy - by)
-    radius = min(5, incoming / 2, outgoing / 2)
-    if not radius:
+    if radius <= 0:
         return False
     path.lineTo(bx + (ax - bx) * radius / incoming, by + (ay - by) * radius / incoming)
     path.quadTo(bx, by, bx + (cx - bx) * radius / outgoing, by + (cy - by) * radius / outgoing)
@@ -551,24 +553,29 @@ def wire_paths(routes, signatures, positions):
     for wire, points in routes.items():
         path = QPainterPath()
         path.moveTo(*points[0])
+        segments = list(_segments(points))
+        lengths = [hypot(bx - ax, by - ay) for (ax, ay), (bx, by) in segments]
         skip = False
-        for index, ((ax, ay), (bx, by)) in enumerate(_segments(points)):
+        for index, (a, b) in enumerate(segments):
             if skip:
                 skip = False
                 continue
-            segment = (wire, index)
-            following = (wire, index + 1)
-            if (index + 2 < len(points) and (bx, by) not in joint_points
-                    and segment not in humps and following not in humps):
-                if (index + 3 < len(points) and points[index + 2] not in joint_points
-                        and (wire, index + 2) not in humps
-                        and _draw_short_jog(path, (ax, ay), (bx, by), points[index + 2], points[index + 3])):
-                    skip = True
-                    continue
-                if _draw_corner(path, (ax, ay), (bx, by), points[index + 2]):
-                    continue
-            if segment in humps:
-                _draw_crossings(path, bridges[wire], (ax, ay), (bx, by), humps[segment])
-            path.lineTo(bx, by)
+            jumps = humps.get((wire, index), ())
+            if jumps:
+                _draw_crossings(path, bridges[wire], a, b, jumps)
+            if index + 1 == len(segments):
+                path.lineTo(*b)
+                break
+            ahead = humps.get((wire, index + 1), ())
+            if (index + 2 < len(segments) and not jumps and not ahead and (wire, index + 2) not in humps
+                    and joint_points.isdisjoint((b, points[index + 2]))
+                    and _draw_short_jog(path, a, b, points[index + 2], points[index + 3])):
+                skip = True
+                continue
+            # Every bend is round. It takes the room that the hops beside it leave.
+            before = lengths[index] - sum(jumps[-1]) if jumps else lengths[index] / 2
+            after = ahead[0][0] - ahead[0][1] if ahead else lengths[index + 1] / 2
+            if not _draw_corner(path, a, b, points[index + 2], min(CORNER, before, after)):
+                path.lineTo(*b)
         paths[wire] = path
     return paths, junctions, bridges

@@ -25,6 +25,7 @@ TRACE_POINT_LIMIT = 2048
 BOARDS_VERSION = 3
 SKETCH_VERSION = 4
 PROJECT_VERSION = 5
+DRAWINGS = 3  # counts how often a part that existed got its pins in other places
 
 
 def snapshot(scene: CircuitScene, sketches, chips=None) -> dict:
@@ -85,7 +86,7 @@ def circuit_snapshot(scene: CircuitScene) -> dict:
             for uid, board in scene.boards.items()]}
     return {
         **boards,
-        "pitch": PITCH, "drawings": 2,
+        "pitch": PITCH, "drawings": DRAWINGS,
         **({"schematic": scene.schematic_layout} if scene.schematic_layout is not None else {}),
         "parts": [{"id": pid, "position": list(item.pos().toTuple()), "rotation": int(item.rotation()),
                    "mirrored": item.mirrored,
@@ -376,16 +377,23 @@ def _make_room(data: dict) -> dict:
     return data
 
 
-_OLD_OLED = {"SDA": (55, 20), "SCL": (70, 20), "VCC": (145, 20), "GND": (160, 20)}, (120, 90)  # its pins and its middle
+# Where they were before: the drawings of a project it still holds for, the pins and the middle of the part.
+_OLD_PINS = {
+    "oled": (0, {"SDA": (55, 20), "SCL": (70, 20), "VCC": (145, 20), "GND": (160, 20)}, (120, 90)),
+    "seven-segment": (2, {**{pin: (10 + 15 * at, 100) for at, pin in enumerate(("E", "D", "COM", "C", "DP"))},
+                          **{pin: (10 + 15 * at, 10) for at, pin in enumerate(("G", "F", "COM2", "A", "B"))}}, (40, 55)),
+}
 
 
-def _replace_old_oleds(scene: CircuitScene) -> None:
-    """An OLED had its pins elsewhere before it was drawn anew. One that stood in a breadboard comes off it, and keeps
-    its connections through wires to the holes that it stood in."""
-    pins, middle, breadboards = _OLD_OLED[0], QPointF(*_OLD_OLED[1]), scene.breadboards()
+def _replace_old_pins(scene: CircuitScene, drawings: int) -> None:
+    """Some parts had their pins elsewhere before they were drawn anew. One that stood in a breadboard comes off it, and
+    keeps its connections through wires to the holes that it stood in."""
+    breadboards = scene.breadboards()
     for uid, item in scene.part_items.items():
-        if item.part.KIND != "oled":
+        until, pins, middle = _OLD_PINS.get(item.part.KIND, (-1, {}, (0, 0)))
+        if drawings > until:
             continue
+        middle = QPointF(*middle)
         center = item.pos() + middle
         turn = item.sceneTransform()
         turn = QTransform(turn.m11(), turn.m12(), turn.m21(), turn.m22(), 0, 0)
@@ -430,8 +438,8 @@ def restore_circuit(data: dict, *, limit=False) -> CircuitScene:
     if old:  # parts were never in a breadboard's holes before, so none may slip into them now
         for uid in {pin[0] for pin, _hole in scene._find_joints()}:
             (scene.part_items.get(uid) or scene.boards[uid]).moveBy(5, 5)
-    elif "drawings" not in data:
-        _replace_old_oleds(scene)
+    else:
+        _replace_old_pins(scene, drawings if type(drawings := data.get("drawings", 0)) is int else 0)
     for key, point in junctions.items():
         if not key.isascii() or not key.isdecimal() or len(key) > 9:
             raise ValueError("Invalid wire junction.")

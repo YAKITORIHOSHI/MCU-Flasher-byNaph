@@ -45,20 +45,33 @@ BOARD_BLUE_DK = "#0a4468"
 MODEL_ART = Path(__file__).resolve().parents[3] / "src" / "assets" / "simulator_models"
 BOARD_ART = MODEL_ART / "BOARDS"
 UNO_ART = BOARD_ART / "Arduino-UNO-R3" / "arduino-uno-r3.svg"
-_ATLAS = json.loads(Path(__file__).with_name("wokwi_art.json").read_text(encoding="utf-8"))
-WOKWI_VERSION = _ATLAS["version"]
-WOKWI_ART = _ATLAS["assets"]
+PART_ART = MODEL_ART / "COMPONENTS"
+# The parts that show one picture. Its file names the pins and says where they are.
+PICTURES = {
+    "rgbled": "LED/rgb-led", "button": "BASIC/pushbutton", "button-pressed": "BASIC/pushbutton-pressed", "buzzer": "BASIC/buzzer",
+    "ldr": "SENSORS/photoresistor-module", "dht22": "SENSORS/dht22", "servo-connector": "SERVO/servo-connector", "socket": "BASIC/pin-socket",
+    **{f"led-{size}{lit}": f"LED/led-{size}{lit}" for size in ("3mm", "5mm") for lit in ("", "-lit")},
+}
 
 PIN_NAMES = {
-    "led": {"K": "C"}, "button": {"P": "1.l", "P2": "1.r", "C": "2.r", "C2": "2.l"},
+    "button": {"P": "1.l", "P2": "1.r", "C": "2.r", "C2": "2.l"},
     "ldr": {"S": "AO"}, "buzzer": {"S": "2", "GND": "1"},
     "servo": {"SIG": "PWM", "VCC": "V+", "GND": "GND"},
     "dht22": {"DATA": "SDA"},
 }
 
 
+@cache
+def picture(key: str) -> dict:
+    """A picture of the parts folder: its text, its size, and the places that it names itself."""
+    svg = (PART_ART / f"{PICTURES[key]}.svg").read_text(encoding="utf-8")
+    root = ElementTree.fromstring(svg)
+    return {"svg": svg, "size": (float(root.get("width")), float(root.get("height"))),
+            "pins": json.loads(root.get("data-pins", "{}")), "lens": json.loads(root.get("data-lens", "null"))}
+
+
 def _art_box(key: str, rect: QRectF) -> QRectF:
-    width, height = WOKWI_ART[key]["size"]
+    width, height = picture(key)["size"]
     scale = min(rect.width() / width, rect.height() / height)
     result = QRectF(0, 0, width * scale, height * scale)
     result.moveCenter(rect.center())
@@ -66,21 +79,21 @@ def _art_box(key: str, rect: QRectF) -> QRectF:
 
 
 def _art_point(key: str, box: QRectF, point) -> QPointF:
-    width, height = WOKWI_ART[key]["size"]
+    width, height = picture(key)["size"]
     x, y = point
     return QPointF(box.x() + x * box.width() / width, box.y() + y * box.height() / height)
 
 
 @lru_cache(maxsize=48)
-def _wokwi_svg(key: str, tint: str = "", light: str = "") -> QSvgRenderer:
-    svg = WOKWI_ART[key]["svg"]
+def _picture_svg(key: str, tint: str = "", light: str = "") -> QSvgRenderer:
+    svg = picture(key)["svg"]
     if tint:
         svg = svg.replace("#a10203", tint).replace("#a20304", light or tint)
     return QSvgRenderer(svg.encode("utf-8"))
 
 
 def _paint_art(painter, key: str, box: QRectF, tint: str = "", light: str = "") -> None:
-    _draw_svg(painter, _wokwi_svg(key, tint, light), box)
+    _draw_svg(painter, _picture_svg(key, tint, light), box)
 
 
 @lru_cache(maxsize=128)
@@ -373,7 +386,7 @@ class PartItem(StressMarks, QGraphicsObject):
     def _layout_pads(self) -> None:
         key = self.art_key()
         box = _art_box(key, self.wire_body())
-        pins = WOKWI_ART[key]["pins"]
+        pins = picture(key)["pins"]
         names = PIN_NAMES.get(self.part.KIND, PIN_NAMES.get(key, {}))
         terminals = self.part.terminals()
         spots = on_pitch(_art_point(key, box, pins[names.get(name, name)]) for name in terminals)
@@ -498,10 +511,11 @@ class PartItem(StressMarks, QGraphicsObject):
         return super().itemChange(change, value)
 
 
-LED_COLORS = {
-    "red": "#ff5a52", "green": "#5ade7c", "blue": "#5aa8ff", "yellow": "#ffd94a",
-    "orange": "#ff9a3c", "white": "#f2f6fa", "purple": "#c06aff",
+LED_COLORS = {  # what each one of `sim/parts/basic.py::LED_TYPES` looks like
+    "infrared": "#8f6cc9", "red": "#ff5a52", "orange": "#ff9a3c", "yellow": "#ffd94a", "yellow-green": "#b9e83f",
+    "green": "#5ade7c", "blue": "#5aa8ff", "uv-a": "#8a63ff", "white": "#f2f6fa", "pink": "#ff7fc4", "purple": "#c06aff",
 }
+INFRARED_GLOW = .3  # the faint violet that a phone's camera shows, so that somebody can tell that it is on
 
 
 def _light_glow(painter, center: QPointF, color: QColor, radius: float, brightness: float) -> None:
@@ -516,11 +530,17 @@ def _light_glow(painter, center: QPointF, color: QColor, radius: float, brightne
 
 class LedItem(PartItem):
     DRAWS_LEGS = True
+    LOOKS = "size",
+
+    def _picture(self) -> dict:
+        return picture(self.art_key())
+
+    def art_key(self) -> str:
+        return f"led-{self.part.props['size'].replace(' ', '')}"
 
     def _layout_pads(self) -> None:
-        super()._layout_pads()
-        for pad in self._pads:  # below the drawing, whose legs draw_body() makes longer
-            pad.pos += QPointF(0, GRID)
+        pins = self._picture()["pins"]
+        self._pads = [Pad(name, QPointF(*pins[name]), info["label"]) for name, info in self.part.terminals().items()]
 
     def pad_at(self, local: QPointF, radius: float = 9) -> Pad | None:
         pad = super().pad_at(local, radius)
@@ -547,29 +567,29 @@ class LedItem(PartItem):
         return super().routing_body().adjusted(0, 0, 0, -15)
 
     def draw_body(self, painter, rect):
-        state = self._last_state or self.part.state()
-        box = _art_box("led", rect)
-        color = QColor(LED_COLORS.get(state["color"], LED_COLORS["red"]))
+        state, key = self._last_state or self.part.state(), self.art_key()
+        color = QColor(LED_COLORS[state["color"]])
         bright = state["display_brightness"] ** 0.70 if not state["broken"] else 0.0
-        center = _art_point("led", box, WOKWI_ART["led"]["lens"])
+        if state["color"] == "infrared":
+            bright *= INFRARED_GLOW
+        center, reach = QPointF(*self._picture()["lens"]), 1.0 if state["size"] == "5 mm" else .7
         if bright:
-            _light_glow(painter, center, color, 36 + 16 * bright, bright * 0.86)
-        _paint_art(painter, "led", box, color.darker(175).name())
+            _light_glow(painter, center, QColor(color), (38 + 18 * bright) * reach, bright * 0.86)
+        painter.setPen(QPen(QColor("#9aa3a9"), 2.4, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
+        for pad, (x, y) in zip(self._pads, self._picture()["pins"].values()):
+            if pad.pos != QPointF(x, y):  # turned by 45°, its legs bend to the next holes
+                painter.drawLine(QPointF(x, y - 3), pad.pos)
+        _paint_art(painter, key, rect, color.darker(200).name())
         if bright:
             painter.save()
             painter.setOpacity(painter.opacity() * bright)
-            _paint_art(painter, "led-lit", box, color.name(), color.lighter(140).name())
+            _paint_art(painter, f"{key}-lit", rect, color.name(), color.lighter(135).name())
             painter.restore()
-            _light_glow(painter, center, color.lighter(270), 21, bright)
-        pins = WOKWI_ART["led"]["pins"]
-        painter.setPen(QPen(QColor("#8c8c8c"), 2.2))
-        for pad in self._pads:
-            point = pins[PIN_NAMES["led"].get(pad.name, pad.name)]
-            painter.drawLine(_art_point("led", box, point), pad.pos)
+            _light_glow(painter, center, color.lighter(270), 21 * reach, bright)
 
     def stress_area(self):
         area = QRectF(0, 0, 40, 40)
-        area.moveCenter(_art_point("led", _art_box("led", self.wire_body()), WOKWI_ART["led"]["lens"]))
+        area.moveCenter(QPointF(*self._picture()["lens"]))
         return area
 
 
@@ -591,8 +611,8 @@ class RgbLedItem(PartItem):
         box = self.BOX
         painter.setPen(QPen(QColor("#8c8c8c"), 2.2))
         for pad in self._pads:  # its legs are spread to the distance of a breadboard's holes
-            painter.drawLine(_art_point("rgbled", box, WOKWI_ART["rgbled"]["pins"][pad.name]) - QPointF(0, 3), pad.pos)
-        center = _art_point("rgbled", box, WOKWI_ART["rgbled"]["lens"])
+            painter.drawLine(_art_point("rgbled", box, picture("rgbled")["pins"][pad.name]) - QPointF(0, 3), pad.pos)
+        center = _art_point("rgbled", box, picture("rgbled")["lens"])
         if strongest := max(channels):
             color = QColor.fromRgbF(*(value / strongest for value in channels))
             bright = strongest ** 0.70
@@ -660,7 +680,7 @@ class ResistorItem(PrintedItem):
 
 @cache
 def _breadboard_svg(kind: str) -> tuple[QSvgRenderer, dict[str, QPointF]]:
-    root = ElementTree.parse(MODEL_ART / "COMPONENTS" / "BREADBOARDS" / f"{kind}.svg").getroot()
+    root = ElementTree.parse(PART_ART / "BREADBOARDS" / f"{kind}.svg").getroot()
     rails = {"tp": "T+", "tn": "T-", "bp": "B+", "bn": "B-"}
     scale = PITCH / 10  # the drawing's holes are 10 units apart
     holes = root.findall(".//{*}use")
@@ -833,7 +853,7 @@ SERVO_HORN_FILES = {
 
 @cache
 def _servo_art(kind: str, horn_style: str) -> tuple[QSvgRenderer, QSvgRenderer] | None:
-    path = MODEL_ART / "COMPONENTS" / kind.upper() / SERVO_HORN_FILES[kind][horn_style]
+    path = PART_ART / kind.upper() / SERVO_HORN_FILES[kind][horn_style]
     try:
         source = path.read_bytes()
     except OSError:
@@ -855,7 +875,7 @@ class ServoItem(PartItem):
 
     def _layout_pads(self):
         key = "servo-connector"
-        connector = WOKWI_ART[key]
+        connector = picture(key)
         pins = connector["pins"]
         x, y = pins["V+"]
         scale = PITCH / (pins["PWM"][1] - y)
@@ -949,7 +969,7 @@ class OledItem(ModuleItem):
 @cache
 def _lcd_art(name: str, cols: int, rows: int) -> QSvgRenderer:
     """The drawing of a display with 16 columns and 2 rows, stretched for one with more."""
-    root = ElementTree.parse(MODEL_ART / "COMPONENTS" / "LCD" / f"{name}.svg").getroot()
+    root = ElementTree.parse(PART_ART / "LCD" / f"{name}.svg").getroot()
     more = {"x": LCD_CELL[0] * (cols - 16), "y": LCD_CELL[1] * (rows - 2)}
     left, top, width, height = map(float, root.get("viewBox").split())
     root.set("viewBox", f"{left} {top} {width + more['x']} {height + more['y']}")
@@ -1095,7 +1115,7 @@ PART_ITEM_CLASSES = {
 
 @cache
 def _component_svg(path):
-    return QSvgRenderer(str(MODEL_ART / "COMPONENTS" / path))
+    return QSvgRenderer(str(PART_ART / path))
 
 
 class ICItem(PartItem):
@@ -1293,7 +1313,7 @@ class DCSupplyItem(DialItem):
     def _art(cls, enabled):
         name = "DC-POWER-SUPPLY/dc-power-supply.svg"
         try:
-            svg = ElementTree.parse(MODEL_ART / "COMPONENTS" / name).getroot()
+            svg = ElementTree.parse(PART_ART / name).getroot()
         except (OSError, ElementTree.ParseError):
             return _component_svg(name)
         for shape in svg.iter():
@@ -2080,6 +2100,7 @@ class WireItem(QGraphicsItem):
     CHARGE_SPEED = 45  # units in a second
     MARKER_MARGIN = 10
     MARKER_PADDING = 18
+    CHOSEN_WIDTH, CHOSEN_ALPHA = 8.5, 150  # the band around a wire that is selected
 
     def __init__(self, uid: str, description: str):
         super().__init__()
@@ -2217,8 +2238,8 @@ class WireItem(QGraphicsItem):
                 if left <= at_x <= right and top <= at_y <= bottom:
                     painter.drawPixmap(QPointF(at_x - half_width, at_y - 6), badge)
 
-    def _paint_trace(self, painter: QPainter, path: QPainterPath, color: QColor):
-        pen = QPen(color, 2.6)
+    def _paint_trace(self, painter: QPainter, path: QPainterPath, color: QColor, width: float = 2.6):
+        pen = QPen(color, width)
         pen.setCapStyle(Qt.PenCapStyle.RoundCap)
         pen.setJoinStyle(Qt.PenJoinStyle.RoundJoin)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
@@ -2232,6 +2253,10 @@ class WireItem(QGraphicsItem):
 
     def paint(self, painter: QPainter, option, widget=None) -> None:
         color = self.trace_color()
+        if self.isSelected():  # from end to end, so that it can be told from every wire that it crosses
+            glow = QColor(theme.accent())
+            glow.setAlpha(self.CHOSEN_ALPHA)
+            self._paint_trace(painter, self._path, glow, self.CHOSEN_WIDTH)
         self._paint_trace(painter, self._path, color)
         painter.setPen(QPen(self._contact_rim(color), 1.5))
         painter.setBrush(color)

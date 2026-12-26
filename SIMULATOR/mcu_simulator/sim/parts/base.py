@@ -10,10 +10,10 @@ TEXT_LIMIT = 200  # characters of a property that is a text
 
 
 class PropDef:
-    __slots__ = ("ptype", "default", "label", "minimum", "maximum", "choices", "step")
+    __slots__ = ("ptype", "default", "label", "minimum", "maximum", "choices", "step", "lowest")
 
     def __init__(self, ptype: str, default, label: str, minimum=None, maximum=None,
-                 choices: list | None = None, step=None):
+                 choices: list | None = None, step=None, lowest: str = ""):
         self.ptype = ptype  # int | float | bool | choice | str
         self.default = default
         self.label = label
@@ -21,6 +21,7 @@ class PropDef:
         self.maximum = maximum
         self.choices = choices or []
         self.step = step
+        self.lowest = lowest  # what the field of a number shows instead of its minimum
 
 
 def choice_text(choice) -> str:
@@ -40,6 +41,7 @@ class Part:
     GIVES = False  # a supply, so its readings are what it delivers
     STACKS = False  # a battery: on the plus of another supply it adds to it
     STORES = False  # a capacitor: what lies between its terminals holds a charge
+    LEADS = ()  # the properties that bring others along, see follow()
     LIVE = ()  # the properties that a person changes on the map or in the Inspector while the circuit runs
     WATCHES = False  # acts at the moment when a charging net gets to one of its thresholds()
 
@@ -47,6 +49,9 @@ class Part:
         self.id = pid
         self.props: dict = {}
         self.props.update(self._defaults())
+        for name in self.LEADS:  # an older project tells the color of an LED and not its voltage
+            if props and name in props:
+                self.props.update(self.follow(name, props[name]))
         if props:
             for key, value in props.items():
                 if key in self.props or key.startswith("_"):
@@ -76,10 +81,21 @@ class Part:
                 out[name] = pd
         return out
 
+    def follow(self, name: str, value) -> dict:
+        """The other properties that this value usually comes with, as the forward voltage does with an LED's color."""
+        return {}
+
     def set_prop(self, name: str, value) -> None:
         if name in self.props:
+            if name in self.LEADS and value != self.props[name]:
+                self.props.update(self.follow(name, value))
             self.props[name] = value
             self.on_prop(name, value)
+
+    def set_props(self, values: dict) -> None:
+        """Set several at once. A value that somebody sets goes before one that another brings along."""
+        for name in sorted(values, key=lambda name: name not in self.LEADS):
+            self.set_prop(name, values[name])
 
     def on_prop(self, name: str, value) -> None:  # noqa: B027
         pass

@@ -174,7 +174,7 @@ def check_session(app, folder) -> None:
         assert "watts=4" in sim("set", pull, "watts=4") and "off limits" in sim("help")
         assert window.engine.part(lamp).props["color"] == "green"
         before = sim("circuit")
-        assert "no property" in sim("add", "led", "0", "0", "size=3", ok=False) and sim("circuit") == before
+        assert "no property" in sim("add", "led", "0", "0", "colour=red", ok=False) and sim("circuit") == before
         pins = [pad.name for pad in window.scene.part_items[button].pads()]
         plugged = sim("plug", f"{resistor}.1", f"{bread}.A3")
         assert f"{resistor} into {bread}: 1 in A3" in plugged, plugged

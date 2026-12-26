@@ -1,0 +1,13 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="56" height="72" viewBox="0 0 56 72" data-pins='{"A": [20, 65], "K": [35, 65]}' data-lens="[27.5, 19.5]">
+<defs>
+<linearGradient id="lead" x1="0" x2="1" y1="0" y2="0"><stop offset="0" stop-color="#6d767d"/><stop offset=".4" stop-color="#eef2f4"/><stop offset="1" stop-color="#7b848b"/></linearGradient>
+<linearGradient id="side" x1="0" x2="1" y1="0" y2="0"><stop offset="0" stop-color="#000" stop-opacity=".34"/><stop offset=".2" stop-color="#000" stop-opacity=".04"/><stop offset=".7" stop-color="#fff" stop-opacity=".06"/><stop offset="1" stop-color="#000" stop-opacity=".38"/></linearGradient>
+<radialGradient id="heart" cx=".5" cy=".42" r=".62"><stop offset="0" stop-color="#fff"/><stop offset=".35" stop-color="#a20304"/><stop offset="1" stop-color="#a10203"/></radialGradient>
+</defs>
+<path d="M13.0 45V17.5A14.5 14.5 0 0 1 42.0 17.5V45Z" fill="url(#heart)"/>
+<path d="M12.5 44H42.8V50H12.5Q10.5 50 10.5 48V46Q10.5 44 12.5 44Z" fill="#a20304"/>
+<path d="M12.5 44H42.8V50H12.5Q10.5 50 10.5 48V46Q10.5 44 12.5 44Z" fill="url(#side)"/>
+<path d="M11.9 45.1H42.2" stroke="#fff" stroke-width=".8" stroke-opacity=".45"/>
+<path d="M17.0 42V17.5Q17.0 10.0 22.5 7.0" fill="none" stroke="#fff" stroke-width="2.4" stroke-linecap="round" stroke-opacity="0.7"/>
+<ellipse cx="32.0" cy="8.4" rx="3.6" ry="1.5" transform="rotate(28 32.0 8.4)" fill="#fff" fill-opacity="0.6"/>
+</svg>
