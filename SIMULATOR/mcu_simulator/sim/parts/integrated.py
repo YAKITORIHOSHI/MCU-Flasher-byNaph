@@ -10,6 +10,9 @@ from ..transient import CLOCK_HZ
 from .base import CATALOG, Part, PropDef
 
 
+OVERLOAD_SECONDS = 1.5  # keeps the warning readable, since a motor starts in a tenth of a second
+
+
 class DCSupply(Part):
     KIND = "dc-supply"
     GIVES = True
@@ -25,7 +28,16 @@ class DCSupply(Part):
         self._load = DCLoad(pid, (), {})
         self._load_conductance = 0.0
         self.output_voltage = None
+        self.on_clock_reset()
         self.on_prop(None, None)
+
+    def on_clock_reset(self):
+        self.peak = 0.0  # the highest current since Play, or since the output went on
+        self.wanted, self.lowest, self.warning = 0.0, 0.0, 0.0  # of the warning that shows, and its seconds left
+
+    def tick(self, dt, cycles):
+        if self.warning and self.mode not in ("CC", "CP"):
+            self.warning = max(0.0, self.warning - dt)
 
     def terminals(self):
         return {"V+": {"label": "Positive output", "rail": True},
@@ -66,19 +78,35 @@ class DCSupply(Part):
     def on_prop(self, name, value):
         previous = self.output_voltage
         if self.props["enabled"] and self.live:
-            self.output_voltage, self.amps, self.mode = self._load.limit(
+            self.output_voltage, self.amps, self.mode, wanted = self._load.limit(
                 self.props["voltage"], self.props["current_limit"], self.props["power_limit"], self._load_conductance)
+            self.peak = max(self.peak, self.amps)
+            if self.mode in ("CC", "CP"):
+                if not self.warning:
+                    self.wanted, self.lowest = 0.0, inf
+                self.wanted, self.lowest = max(self.wanted, wanted), min(self.lowest, self.output_voltage)
+                self.warning = OVERLOAD_SECONDS
         else:
             self.output_voltage, self.amps, self.mode = None, 0.0, ""
+            self.on_clock_reset()
         if self.hub and name == "enabled":
             # What feeds the net now comes first, so a board with USB takes over before a display there sees a gap.
             self.hub.load_changed()
         if self.hub and self.output_voltage != previous:
             self.hub.outputs_changed(self.id, ("V+",))
 
+    def alert(self):
+        """What the map says beside it while the circuit asks for more than it may give."""
+        volts, amps, watts = (self.props[name] for name in ("voltage", "current_limit", "power_limit"))
+        asks = f"{self.wanted:.2f} A" if self.wanted < inf else "a short circuit"
+        most = min(((amps, f"{amps:g} A"), (watts / volts if volts else inf, f"{watts:g} W")))[1]
+        return (f"Over the {most} limit · needs {asks}",
+                f"At {volts:g} V the circuit asks for {asks}, and this supply is set to give {most} at most. "
+                f"So its voltage fell to {self.lowest:.1f} V. Raise the limit, or take a load off.", False)
+
     def state(self):
         volts = self.output_voltage or 0.0
-        return {"volts": volts, "amps": self.amps, "watts": None if self.amps is None else volts * self.amps,
+        return {"volts": volts, "amps": self.amps, "watts": None if self.amps is None else volts * self.amps, "peak": self.peak,
                 "mode": self.mode, "enabled": self.props["enabled"],
                 "settings": (self.props["voltage"], self.props["current_limit"], self.props["power_limit"])}
 
@@ -139,7 +167,7 @@ class ACSupply(Part):
             waves = []
             self.mode = "AC"
             for target in self._targets:
-                volts, amps, mode = self._loads[target < 0].limit(abs(target), self._peak_amps, inf)
+                volts, amps, mode, _ = self._loads[target < 0].limit(abs(target), self._peak_amps, inf)
                 if mode == "CC":
                     self.mode = mode
                 waves.append((round(copysign(volts, target), 6), amps))

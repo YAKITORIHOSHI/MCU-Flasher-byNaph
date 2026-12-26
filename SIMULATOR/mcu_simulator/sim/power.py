@@ -16,8 +16,8 @@ NOMINAL_INPUT = {"VIN": 9.0, "5V": USB_VOLTS, "3V3": 3.3}
 ATTINYS = ("attiny25", "attiny45", "attiny85")  # bare chips: no USB plug and no regulator
 ATTINY_VCC = (2.7, 5.5)
 USB_AMPS = {"uno": .5, **dict.fromkeys(ATTINYS, 0.0)}  # what a board's USB plug can deliver for as long as it takes
-BOARD_AMPS = {"uno": .045, "esp32": .055, "esp32-devkit-v4": .055, "esp32s3": .055, "esp32c3": .035,
-              **dict.fromkeys(ATTINYS, .008)}
+BOARD_AMPS = {"uno": .050, "esp32": .055, "esp32-devkit-v4": .055, "esp32s3": .055, "esp32c3": .035,
+              **dict.fromkeys(ATTINYS, .005)}  # typical estimates. The Inspector can change them
 SERVO_KINDS = ("servo", "servo-360")
 KEEPS_RUNNING = .9  # estimate
 
@@ -197,7 +197,7 @@ def resolve_power(boards, usb_boards, hub, dc_supplies, *, use_setpoints=False, 
     return power, supplies
 
 
-def supply_loads(boards, usb_boards, hub, dc_supplies, parts):
+def supply_loads(boards, usb_boards, hub, dc_supplies, parts, board_draw):
     # Solve the requested feed first so a current limit can hold a board in brownout.
     power, rails = resolve_power(boards, usb_boards, hub, dc_supplies, use_setpoints=True)
     amps = defaultdict(float)
@@ -206,7 +206,7 @@ def supply_loads(boards, usb_boards, hub, dc_supplies, parts):
     for uid, state in power.items():
         if state.supply_id is None:
             continue
-        amps[state.supply_id] += BOARD_AMPS[boards[uid]]
+        amps[state.supply_id] += board_draw(uid)
         if nets.get((MCU, board_pin(uid, state.source))) == nets.get((state.supply_id, "V+")):
             reference[state.supply_id] = NOMINAL_INPUT[state.source]
     for part in parts:

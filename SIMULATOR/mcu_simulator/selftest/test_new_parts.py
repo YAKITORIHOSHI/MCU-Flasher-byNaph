@@ -15,7 +15,7 @@ from sim.engine import SimulatorEngine
 from sim.parts import create_part
 from sim.parts.basic import LED_TYPES
 from sim.parts.sensors import FREQ
-from sim.pinhub import MCU
+from sim.pinhub import MCU, board_pin
 
 G, V, V3 = (MCU, "GND"), (MCU, "5V"), (MCU, "3V3")
 
@@ -274,7 +274,7 @@ def test_relays():
     out(engine, 7)
     settle(engine)
     assert relay.on == ("",) and near(amps(), .5) and near(engine.measure().edge(("k", "COM")).mean(), .5, .01), (relay.on, amps())
-    assert near(engine.measure().part("k").amps, .073), engine.measure().part("k")
+    assert near(engine.measure().part("k").amps, .0764), engine.measure().part("k")
     relay.set_prop("trigger", "LOW")
     settle(engine)
     assert not relay.on
@@ -488,6 +488,68 @@ def test_instruments():
     assert list(picture) == ["CH1"] and near(sum(line) / len(line), 1.25, .1) and "490 Hz" in text, text
     engine.set_live(False)
     assert not engine.parts["o"].picture()
+
+
+def test_power_draw():
+    """The owner's circuit of 2026-12-26 on one bench supply, with the currents that they gave for each part."""
+    parts = {"p": ("dc-supply", {"voltage": 5}), "lcd": ("lcd-i2c", {"cols": "20", "rows": "4"}), "k": ("relay-board", {}),
+             "gear": ("gearmotor", {}), "motor": ("dc-motor", {}), "r": ("resistor", {"ohms": 220}), "led": ("led", {})}
+    plus, minus = ("p", "V+"), ("p", "GND")
+    wires = [(plus, V), (minus, G), (plus, (MCU, board_pin("tiny", "5V"))), (minus, (MCU, board_pin("tiny", "GND")))]
+    wires += [(end, (uid, pin)) for uid in ("lcd", "k") for end, pin in ((plus, "VCC"), (minus, "GND"))]
+    wires += [((MCU, 14 + channel), ("k", f"IN{channel + 1}")) for channel in range(4)]
+    wires += [(plus, ("k", "COM1")), (("k", "NO1"), ("gear", "M+")), (("gear", "M-"), minus),
+              (plus, ("k", "COM2")), (("k", "NO2"), ("motor", "M+")), (("motor", "M-"), minus),
+              (plus, ("k", "COM4")), (("k", "NO4"), ("r", "1")), (("r", "2"), ("led", "A")), (("led", "K"), minus)]
+
+    def switched_on(changes=None, **limits):
+        """The circuit with its relays off, and what the supply gave until now."""
+        engine = bench(parts | {"p": ("dc-supply", {"voltage": 5, **limits})}, wires, {MCU: "uno", "tiny": "attiny85"})
+        engine.board_amps = changes or {}
+        engine.set_usb_power(())
+        relays(engine, on=False)
+        settle(engine, .3)
+        return engine, engine.parts["p"]
+
+    def relays(engine, on):
+        for channel in range(4):
+            out(engine, 14 + channel, not on)  # the board switches on with a LOW
+
+    engine, supply = switched_on()
+    assert abs(supply.amps - .135) < .002 and supply.peak == supply.amps, (supply.amps, supply.peak)
+    relays(engine, on=True)
+    settle(engine, .03)
+    assert engine.parts["k"].on == ("1", "2", "3", "4") and near(supply.peak, 2.75), supply.peak
+    settle(engine, .1)
+    assert supply.amps < .8, f"{supply.amps} A, 0.1 s after the start"
+    settle(engine, .5)
+    state = supply.state()
+    assert near(state["amps"], .71) and near(state["watts"], 5 * state["amps"]) and near(state["peak"], 2.75), state
+    found = {uid: 1000 * engine.measure().part(uid).amps for uid in parts}
+    typical = {"lcd": 80, "k": 4 * (71.4 + 5), "gear": 160, "motor": 100, "led": (5 - 2) / 220 * 1000}
+    assert all(near(found[uid], amps, .03) for uid, amps in typical.items()), found
+    assert not engine.alerts, engine.alerts
+    relays(engine, on=False)
+    settle(engine, .5)
+    assert near(supply.amps, .135) and near(supply.peak, 2.75), "The peak stays until the next Play"
+    engine.set_live(False)
+    engine.set_live(True)
+    assert supply.peak < .2, supply.peak
+
+    engine, supply = switched_on(current_limit=2.6)  # a supply that is too small says so
+    relays(engine, on=True)
+    settle(engine, .04)
+    title, detail, burned = engine.alerts["p"]
+    assert "2.6 A" in title and "2.75 A" in title and not burned and supply.peak <= 2.6 + 1e-6, (title, detail, supply.peak)
+    settle(engine, 2.5)
+    assert "p" not in engine.alerts and near(supply.amps, .71), (engine.alerts, supply.amps)
+    engine, supply = switched_on({MCU: .080, "tiny": .001})  # every figure can be changed
+    assert near(supply.amps, .161), supply.amps
+    for uid, name, value in (("gear", "running_ma", 300), ("motor", "stall_ma", 400), ("k", "coil_ma", 40), ("k", "led_ma", 0), ("lcd", "lit_ma", 20)):
+        engine.parts[uid].set_prop(name, value)
+    relays(engine, on=True)
+    settle(engine, .6)
+    assert near(supply.amps, .081 + .020 + .160 + .300 + .100 + .0136, .03) and near(supply.peak, .081 + .020 + .160 + 1.3 + .4 + .0136, .03), (supply.amps, supply.peak)
 
 
 def main() -> int:

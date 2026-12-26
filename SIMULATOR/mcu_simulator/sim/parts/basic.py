@@ -107,19 +107,19 @@ LED_TYPES = {
     "pink": LedColor(None, (2.8, 3.4), 220, (0, 3.0)),
     "purple": LedColor(None, (2.8, 3.4), 220, (0, 3.0)),
 }
-LED_TEST_AMPS = .020  # the current at which a forward voltage is given
+LED_TEST_AMPS = .0136  # where the forward voltage counts: 5 V and 220 Ω give a red one (5 V - 2 V) / 220 Ω
 
 
 class ColoredLight(_LightPart):
     """Light of one color. Choosing the color brings the values that it usually has, and each can be changed after that."""
     color = PropDef("choice", "red", "Color", choices=list(LED_TYPES))
     wavelength = PropDef("int", 625, "Wavelength (nm)", minimum=0, maximum=1000, step=1, lowest="Mixed")
-    forward_volts = PropDef("float", 2.0, "Forward voltage at 20 mA (V)", minimum=1.0, maximum=4.5, step=.1)
+    forward_volts = PropDef("float", 2.0, "Forward voltage (V)", minimum=1.0, maximum=4.5, step=.1)
     most_ma = PropDef("int", 20, "Highest current (mA)", minimum=1, maximum=100, step=1)
     LEADS = "color",
 
-    def follow(self, name, value):
-        kind = LED_TYPES.get(value)
+    def follow(self, name, values):
+        kind = LED_TYPES.get(values[name])
         return dict(zip(("wavelength", "forward_volts"), kind.typical)) if kind else {}
 
     @property

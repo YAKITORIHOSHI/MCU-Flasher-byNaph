@@ -25,6 +25,7 @@ TRACE_POINT_LIMIT = 2048
 BOARDS_VERSION = 3
 SKETCH_VERSION = 4
 PROJECT_VERSION = 5
+MOST_BOARD_MA = 5000
 DRAWINGS = 3  # counts how often a part that existed got its pins in other places
 
 
@@ -79,10 +80,13 @@ def circuit_snapshot(scene: CircuitScene) -> dict:
         boards = {"version": 2, "board": board.board_key, "board_position": list(board.pos().toTuple())}
         if not board.usb_enabled:
             boards["board_usb"] = False
+        if board.own_ma != board.usual_ma:
+            boards["board_own_ma"] = board.own_ma
     else:
         boards = {"version": BOARDS_VERSION, "boards": [
             {"id": uid, "type": board.board_key, "position": list(board.pos().toTuple()),
-             **({} if board.usb_enabled else {"usb": False})}
+             **({} if board.usb_enabled else {"usb": False}),
+             **({} if board.own_ma == board.usual_ma else {"own_ma": board.own_ma})}
             for uid, board in scene.boards.items()]}
     return {
         **boards,
@@ -418,7 +422,7 @@ def restore_circuit(data: dict, *, limit=False) -> CircuitScene:
         raise ValueError("The circuit is missing its junctions.")
     rows = data.get("boards") if data.get("version", 1) >= BOARDS_VERSION else [
         {"id": MCU, "type": data.get("board", "uno"), "position": data.get("board_position"),
-         "usb": data.get("board_usb", True)}]
+         "usb": data.get("board_usb", True), "own_ma": data.get("board_own_ma")}]
     if not isinstance(rows, list) or len(rows) > MAX_BOARDS:
         raise ValueError("Invalid circuit boards.")
     scene = CircuitScene(board_key=None)
@@ -434,6 +438,10 @@ def restore_circuit(data: dict, *, limit=False) -> CircuitScene:
                 or scene.add_board(key, QPointF(*_point(row.get("position"))), uid) is None):
             raise ValueError("Unsupported or duplicate circuit board.")
         scene.boards[uid].usb_enabled = usb_enabled
+        if (own_ma := row.get("own_ma")) is not None:
+            if type(own_ma) not in (int, float) or not 0 <= own_ma <= MOST_BOARD_MA:
+                raise ValueError("Invalid board current.")
+            scene.boards[uid].own_ma = own_ma
     _read_parts(scene, data.get("parts"))
     if old:  # parts were never in a breadboard's holes before, so none may slip into them now
         for uid in {pin[0] for pin, _hole in scene._find_joints()}:

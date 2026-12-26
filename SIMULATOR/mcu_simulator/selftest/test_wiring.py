@@ -2470,6 +2470,40 @@ def check_sensor_controls(app) -> None:
         close_fixture(window)
 
 
+def check_own_current(app) -> None:
+    """The Inspector changes what a board takes for itself, the project keeps it, and a supply shows it with its peak."""
+    window = ghost_window()
+    try:
+        scene, board = window.scene, window.scene.board
+        window._set_usb_enabled(MCU, False)
+        supply = window._add_part("dc-supply", QPointF(570, 110))
+        window._set_supply_control(supply, "voltage", 5)
+        for pin, end in (("V+", "5V"), ("GND", "GND1")):
+            assert scene.wire((supply, pin), (MCU, end))
+        assert "board_own_ma" not in schematic.circuit_snapshot(scene), "A usual board says nothing about it"
+        assert window._load_firmware(str(Path(__file__).parent / "sketches" / "io.hex"))
+        window._play()
+        part, field = window.engine.parts[supply], window._board_panel.own
+        window._refresh_board_panel()
+        assert field.value() == board.usual_ma == 50 and abs(part.amps - .05) < .01, (field.value(), part.amps)
+        before = part.amps
+        field.setValue(250)
+        assert abs(part.amps - before - .2) < 1e-3 and part.peak >= part.amps, (before, part.amps)
+        kept = schematic.circuit_snapshot(scene)
+        assert kept["board_own_ma"] == 250 and schematic.restore_circuit(kept).board.own_ma == 250
+        for wrong in (-1, "much", True, 10 ** 9):
+            try:
+                schematic.restore_circuit(kept | {"board_own_ma": wrong})
+            except ValueError:
+                continue
+            raise AssertionError(f"A project with {wrong!r} mA opened")
+        window._set_supply_control(supply, "current_limit", .1)
+        window._refresh_live()
+        assert "Over the 0.1 A limit" in window.engine.alerts[supply][0] and supply in scene._stress_badges
+    finally:
+        close_fixture(window)
+
+
 def check_trimmers(app) -> None:
     """The small trimmers of a module turn with a drag and a scroll, also in a run, and show what they set."""
     window = ghost_window()
@@ -2477,7 +2511,7 @@ def check_trimmers(app) -> None:
         scene, view = window.scene, window.view
         viewport, left = view.viewport(), Qt.MouseButton.LeftButton
         items = [scene.part_items[window._add_part(kind, QPointF(x, y))]
-                 for kind, x, y in (("lcd-i2c", 700, 100), ("gas", 1200, 100), ("pir", 1500, 100))]
+                 for kind, x, y in (("lcd-i2c", 700, 100), ("gas", 1200, 100), ("gas-mq7", 1200, 300), ("pir", 1500, 100))]
         view.scale(1.5, 1.5)
         for running in (False, True):
             if running:
@@ -3711,6 +3745,7 @@ CHECKS = (
     check_new_instruments,
     check_added_parts,
     check_trimmers,
+    check_own_current,
     check_rightward_wiring,
     check_rotated_led_wiring,
     check_connections,

@@ -21,6 +21,7 @@ from gui.component_library import CATEGORIES
 from gui.panels import PartsPanel
 from gui.chip_programming import NO_UNO, programmer, put_isp_sketch, steps
 from gui.pins_panel import pin_connections, pin_reading
+from gui.schematic import MOST_BOARD_MA
 from gui.schematic_view import CircuitSchematic
 from gui.sketch_project import BoardSketch, Sketch
 from gui.uno_sketch import EMPTY_SKETCH
@@ -634,11 +635,17 @@ class Commands:
 
     def do_set(self, item, *values):
         """set ID NAME=VALUE...
-        Change a part's properties. Sensors, potentiometers, resistors, supplies, multimeters and wireless parts also
+        Change a part's properties, or with own_ma what a board takes for itself. Sensors, potentiometers, resistors, supplies, multimeters and wireless parts also
         change while it runs."""
         if not values or any("=" not in value for value in values):
             raise Refused("Use: sim set ID NAME=VALUE. `sim parts KIND` lists the names.")
-        self._set(item, dict(value.split("=", 1) for value in values))
+        values = dict(value.split("=", 1) for value in values)
+        if (board := self.scene.boards.get(item)) is not None:
+            if values.keys() != {"own_ma"} or not re.fullmatch(r"\d{1,4}(\.\d+)?", values["own_ma"]) or float(values["own_ma"]) > MOST_BOARD_MA:
+                raise Refused(f"A board has one value, its own current: sim set {item} own_ma={board.usual_ma:g}")
+            self.window._set_own_current(item, float(values["own_ma"]))
+            return f"{item} own_ma={board.own_ma:g}"
+        self._set(item, values)
         return f"{item} " + " ".join(f"{name}={value}" for name, value in self._part(item).props.items())
 
     def do_usb(self, board, state):

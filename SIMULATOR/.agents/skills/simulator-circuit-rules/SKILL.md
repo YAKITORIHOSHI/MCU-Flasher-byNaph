@@ -143,3 +143,10 @@ This is a part of `simulator-user-rules`. The parts themselves are in `simulator
 - **Where:** `sim/metering.py::Currents` and `gui/panels.py::PartsPanel`.
 - **Guard:** `selftest/test_components.py::test_multimeter` and `selftest/test_wiring.py::check_multimeter`.
 - **Ours:** Receives and Delivers, for boards as well. AC is shown as RMS. PWM and pins that a sketch switches fast are shown as their average, and `selftest/test_components.py::test_fast_signals` holds that.
+
+### The power draw follows what each part does at that moment
+
+- **Asked:** 2026-12-26: "Fix the power draw calculation in my MCU simulator", which read 596.4 mA with all four relays on, "make current depend on each component's state" and "Supply: power = voltage x total current; show live and peak current, and warn if demand exceeds the limit." Their figures: 71.4 mA for a relay's coil and 5 mA for its lights while it is on and 0 when off, 160 mA and 1.3 A at the start for the gearmotor, 100 mA and 1 A for the DC motor, about 100 ms from one to the other, 50 mA for an Uno, 80 mA for a 20x4 I2C LCD with its backlight, 5 mA for an ATtiny85, and (volts - 2.0 V) / resistance for an LED. "These are typical estimates, so make them editable component properties."
+- **Where:** the properties of `sim/parts/motors.py::MotorPart`, `sim/parts/motors.py::RelayPart` and `sim/parts/displays.py::I2cLcdPart`, `sim/power.py::BOARD_AMPS` with `sim/engine.py::SimulatorEngine.board_draw`, and `sim/parts/integrated.py::DCSupply`.
+- **Guard:** `selftest/test_new_parts.py::test_power_draw`, which holds the three totals of their circuit: about 135 mA with the relays off, 0.71 A with all on, and a peak of 2.75 A when all switch on together.
+- **Ours:** a board has its own current in the Inspector, and the project keeps it only when it differs from the usual one. An I2C LCD takes 1 mA for each character. The peak counts from Play, and the warning stays for 1.5 s, because a motor starts in a tenth of a second.

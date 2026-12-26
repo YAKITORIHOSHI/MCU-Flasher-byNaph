@@ -19,7 +19,7 @@ from .parts.transistors import Transistor
 from .parts.meter import MultimeterPart, amount
 from .parts.motors import RelayPart
 from .pinhub import AC_PHASES, MCU, board_pin, native_pin, net_roots
-from .power import BOARD_AMPS, usb_amps
+from .power import usb_amps
 
 BUZZER_AMPS = {"passive": .004, "active": .025}  # while it sounds
 
@@ -185,7 +185,7 @@ class Currents:
             for uid, power in self.engine.board_power.items():
                 if power.ready and power.source != "USB" and uid in self._pins:
                     given = sum(max(0.0, self.edge((MCU, key[1])).mean()) for key in self._pins[uid] if native_pin(key[1]) != "GND")
-                    drawn[uid] = BOARD_AMPS[self.engine.board_keys[uid]], given
+                    drawn[uid] = self.engine.board_draw(uid), given
             if drawn == getattr(self, "_drawn", {}):
                 break
             before, self._drawn = getattr(self, "_drawn", {}), drawn
@@ -309,7 +309,7 @@ class Currents:
                 given += amps
                 watts += amps * (net.high if net.pwm else net.source or self.hub._board_volts(end[1]))  # it gives while it is on
         rail = next((rail for rail in self.engine.usb_rails if uid in rail.uids), None)
-        amps = BOARD_AMPS[self.engine.board_keys[uid]] + given
+        amps = self.engine.board_draw(uid) + given
         if rail is not None and len(rail.boards) == 1:
             volts, amps = rail.reading.volts, rail.reading.amps
         return Reading(volts, amps, volts * amps), Reading(watts / given if given else 0.0, given, watts, gives=True)

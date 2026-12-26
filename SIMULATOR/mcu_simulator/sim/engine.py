@@ -75,6 +75,7 @@ class SimulatorEngine:
     def __init__(self, freq_hz: int = 16_000_000, *, usb_power=True):
         self.freq = freq_hz
         self.board_keys = {MCU: "uno"}
+        self.board_amps = {}  # what somebody set for a board's own current, by its id
         self._usb_boards = None if usb_power else frozenset()
         self.listeners: dict[str, list] = {}
         self.live = True
@@ -223,6 +224,10 @@ class SimulatorEngine:
         state = self.board_power.get(uid)
         return state is not None and state.ready
 
+    def board_draw(self, uid) -> float:
+        """What a board takes for itself, without what its pins hand on."""
+        return self.board_amps.get(uid, BOARD_AMPS[self.board_keys[uid]])
+
     def refresh_power(self, *, regroup=True):
         """Work out what every board runs from. ``regroup`` also follows changed wiring behind the USB plugs."""
         usb = () if not self.live else self.board_keys if self._usb_boards is None else self._usb_boards
@@ -234,7 +239,7 @@ class SimulatorEngine:
                     } if self.live else {}
         self.hub.turned = False
         if supplies:
-            loads = supply_loads(live_boards, usb, self.hub, supplies, parts)
+            loads = supply_loads(live_boards, usb, self.hub, supplies, parts, self.board_draw)
             for uid, supply in supplies.items():
                 supply.set_load_conductance(loads.get(uid, 0.0))
         power, self.power_rails = resolve_power(live_boards, usb, self.hub, supplies,
@@ -384,7 +389,7 @@ class SimulatorEngine:
         uid, pin = self.board_of(positive), native_pin(positive)
         if uid in self.damaged_boards:
             return IDLE_SIEMENS
-        amps, state = BOARD_AMPS[self.board_keys[uid]], self.board_power.get(uid)
+        amps, state = self.board_draw(uid), self.board_power.get(uid)
         if state is not None and state.ready and state.source == pin:
             hub, nets = self.hub, self.hub.term_net
             gives = {nets[MCU, key] for key, pins in hub.mcu.items() if self.board_of(key) == uid
@@ -435,9 +440,14 @@ class SimulatorEngine:
         return {uid: rail.alert() for rail in self.usb_rails if rail.reading.warning for uid in rail.uids}
 
     @property
+    def overloads(self):
+        """The warning of every bench supply that the circuit asks for more than its limits, or did a moment ago."""
+        return {uid: part.alert() for uid, part in self.parts.items() if isinstance(part, DCSupply) and part.warning}
+
+    @property
     def alerts(self):
         """Every warning to show beside a board or part, by its id."""
-        return self.undervolt | {uid: state.short_alert(self.board_keys[uid]) for uid, state in self.board_power.items()
+        return self.undervolt | self.overloads | {uid: state.short_alert(self.board_keys[uid]) for uid, state in self.board_power.items()
                                  if state.shorted} | self.stress_alerts
 
     def usb_reading(self, uid):
