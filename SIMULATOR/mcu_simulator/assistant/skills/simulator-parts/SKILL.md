@@ -107,7 +107,7 @@ built, tell them first.
 - `vl53l1x`: `SDA` and `SCL` to the board's I2C pins, 0x29, 4 to 400 cm to the millimetre. It works with the libraries of Pololu and SparkFun. For two on one bus,
   hold `XSHUT` of one at LOW while the other gets a new address.
 - `neopixel`, `neopixel-ring-*`, `neopixel-strip-*`: 330 Ω from the pin to `DIN`, 5 V and GND, and 1000 µF across them.
-  A light takes up to 36 mA here, so more than eight need a supply of their own. `DOUT` goes to the `DIN` of the next one. Works with Adafruit_NeoPixel and FastLED.
+  A light takes up to 36 mA here, so more than eight need a supply of their own. `DOUT` goes to the `DIN` of the next one. Works with Adafruit_NeoPixel and FastLED, on every board.
 - `flex`, `force`: 1 to the supply, and 2 to an analog pin with a resistor from there to GND: 47 kΩ for `flex` and 10 kΩ for `force`.
 - `ir-receiver`: `VCC` to 3.3 or 5 V, `OUT` to a pin. It works with an Uno and the library IRremote.
 - `ir-remote`: no wires. It reaches every `ir-receiver`, with address 0 and the usual 21 keys. A person holds its keys on the map.
@@ -182,7 +182,7 @@ built, tell them first.
   11 to 13. All pins together give 200 mA.
 - `board:esp32`, `board:esp32-devkit-v4`: 34, 35, 36 and 39 are inputs only and have no internal pull-ups. Avoid 0, 2, 5, 12 and 15, which decide how
   the chip starts, and 1 and 3, the serial line. With WiFi, `analogRead` works on 32 to 39 only.
-- `board:esp32s3`: avoid 0, 3, 45 and 46, which decide how the chip starts, 19 and 20 (USB), 35 to 37 (memory), 43 and 44 (serial) and 48 (the RGB LED).
+- `board:esp32s3`: avoid 0, 3, 45 and 46, which decide how the chip starts, 19 and 20 (USB), 35 to 37 (memory), 43 and 44 (serial) and 48 (the RGB LED, a NeoPixel that `rgbLedWrite(RGB_BUILTIN, r, g, b)` lights).
   With WiFi, `analogRead` works on 1 to 10 only.
 - `board:esp32c3`: avoid 2, 8 and 9, which decide how the chip starts, 18 and 19 (USB), and 20 and 21 (serial). `analogRead` works on 0 to 4.
 - `board:attiny85`, `board:attiny45`, `board:attiny25`: a bare chip without USB. VCC (`5V`) gets 2.7 to 5.5 V from a supply or from another board's

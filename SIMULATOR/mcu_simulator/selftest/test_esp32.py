@@ -568,23 +568,30 @@ void loop() {
         window.close()
 
 
-def check_card_and_touch(key) -> None:
-    """A 2.8" board with its screen, touch layer and SD card on one bus: the sketch reads and writes files, tells what the
-    screen says of itself, and draws where a finger is. The card has the files again after Stop."""
+def esp_window(key):
+    """The app without a screen, with one board on the map."""
     os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
     os.environ.setdefault("MCU_SIM_EDITOR", "plain")
-    from PySide6.QtCore import QPointF
     from PySide6.QtWidgets import QApplication
 
     from gui import theme
     from gui.main_window import MainWindow
     from gui.projects import new_project
-    from sim.pinhub import MCU
 
     app = QApplication.instance() or QApplication([])
     theme.apply_application_theme(app, "light")
     window = MainWindow(project=new_project(board_key=key))
     window.show()
+    return app, window
+
+
+def check_card_and_touch(key) -> None:
+    """A 2.8" board with its screen, touch layer and SD card on one bus: the sketch reads and writes files, tells what the
+    screen says of itself, and draws where a finger is. The card has the files again after Stop."""
+    app, window = esp_window(key)
+    from PySide6.QtCore import QPointF
+
+    from sim.pinhub import MCU
     sck, miso, mosi, cs, dc, reset, touch, card = (18, 19, 23, 15, 2, 4, 21, 5) if key == "esp32" else (4, 5, 6, 7, 10, 3, 1, 0) if key == "esp32c3" else (12, 13, 11, 10, 9, 8, 7, 6)
     folder = tempfile.TemporaryDirectory()
     tft = window._add_part("tft-touch", QPointF(300, 0))
@@ -678,6 +685,74 @@ void loop() {
         folder.cleanup()
 
 
+def check_pixels(key: str) -> None:
+    """Adafruit's library lights the RGB LED on the board, and a ring with a strip behind it. The core's own call does the first, too."""
+    app, window = esp_window(key)
+    from PySide6.QtCore import QPointF
+
+    from sim.pinhub import MCU
+    board = ESP_BOARDS[key]
+    data, second = (16, 17) if board.machine == "esp32" else (2, 3) if key == "esp32c3" else (4, 5)
+    supply = "VIN" if key in ("esp32", "esp32s3") else "5V"
+    ring, strip, other = (window._add_part(kind, QPointF(300, y)) for kind, y in (("neopixel-ring-24", 0), ("neopixel-strip-8", 300), ("neopixel", 500)))
+    for pin, uid, name in ((data, ring, "DIN"), (second, other, "DIN"), *(row for uid in (ring, strip, other) for row in ((supply, uid, "VCC"), ("GND", uid, "GND")))):
+        assert window.scene.wire((MCU, str(pin)), (uid, name)), (pin, name)
+    assert window.scene.wire((ring, "DOUT"), (strip, "DIN"))
+    program = window._programs[MCU]
+    on_board = board.rgb_pin
+    program.sketch.editor.setPlainText(f"const int DATA = {data}, SECOND = {second}, BOARD = {-1 if on_board is None else on_board};\n" + r'''
+#include <Adafruit_NeoPixel.h>
+Adafruit_NeoPixel line(32, DATA, NEO_GRB + NEO_KHZ800), one(1, SECOND, NEO_GRB + NEO_KHZ800), own(1, BOARD, NEO_GRB + NEO_KHZ800);
+void setup() {
+  Serial.begin(115200);
+  line.begin();
+  one.begin();
+  if (BOARD >= 0) own.begin();
+}
+void loop() {
+  static int turn = 0;
+  for (int i = 0; i < 32; i++) line.setPixelColor(i, i, 2 * i, turn);
+  line.show();
+  one.setPixelColor(0, 10, turn, 30);
+  one.show();
+  if (BOARD >= 0) {
+    if (turn % 2) { own.setPixelColor(0, 200, 100, turn); own.show(); }
+    else neopixelWrite(BOARD, 1, 2, turn);
+  }
+  Serial.printf("turn %d\n", turn);
+  turn = (turn + 1) % 250;
+  delay(100);
+}
+''')
+    parts, shown = window.engine.parts, lambda: program.serial.view.toPlainText()
+    seen = set()
+
+    def until(condition, seconds=20):
+        deadline = time.monotonic() + seconds
+        while not condition():
+            assert time.monotonic() < deadline, (shown()[-300:], parts[ring].state(), program.esp.rgb, seen, program.sketch.console.toPlainText()[-3000:])
+            app.processEvents()
+            if on_board is not None and on_board in program.esp.rgb:
+                seen.add(program.esp.rgb[on_board] >> 8)
+            time.sleep(.005)
+
+    try:
+        window._play_btn.click()
+        until(lambda: "turn 5" in shown(), 300)
+        colors = parts[ring].colors + parts[strip].colors
+        assert all(colors[3 * i:3 * i + 2] == bytes((2 * i, i)) for i in range(32)), colors.hex(" ", 3)
+        assert len(set(colors[2::3])) == 1 and colors[2] > 0, "All of them come from one picture"
+        assert parts[other].colors[1:] == bytes((10, 30)), parts[other].colors
+        if on_board is not None:
+            until(lambda: {0x64C8, 0x0201} <= seen)
+        window._stop_btn.click()
+        until(lambda: program.esp.state == "stopped")
+        print(f"{board.label}: 32 NeoPixels on one wire, one on another" + (", and the RGB LED of the board" if on_board is not None else ""))
+    finally:
+        window._saved_schematic = window._circuit_snapshot()
+        window.close()
+
+
 if __name__ == "__main__":
     with tempfile.TemporaryDirectory() as folder:
         check_flash_images(Path(folder))
@@ -695,3 +770,5 @@ if __name__ == "__main__":
         check_radio(key)
     for key in (name for name in ESP_BOARDS if "--card" in sys.argv or f"--card={name}" in sys.argv):
         check_card_and_touch(key)
+    for key in (name for name in ESP_BOARDS if "--pixels" in sys.argv or f"--pixels={name}" in sys.argv):
+        check_pixels(key)

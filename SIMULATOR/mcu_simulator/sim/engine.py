@@ -762,6 +762,7 @@ class SimulatorEngine:
 
     def esp_pixels(self, uid, pin, data: bytes) -> None:
         """The colors that an ESP32's RMT sent on a pin. Its pulses are too short for the samples of its pins."""
+        self._rewire_if_dirty()
         if self.powered(uid) and (part := self._pixel_at((MCU, board_pin(uid, pin)))) is not None:
             part.on_esp_bus = True
             part.show(data)

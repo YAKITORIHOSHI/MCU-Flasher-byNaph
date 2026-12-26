@@ -907,6 +907,9 @@ class MainWindow(QMainWindow):
             return
         with self.engine_thread.lock:
             self.engine.apply_esp_gpio(*state, board_id=uid)
+            pixels, program.esp.pixels = program.esp.pixels, {}
+            for pin, data in pixels.items():
+                self.engine.esp_pixels(uid, pin, data)
             drive = self.engine.esp_inputs(uid)
         program.esp.drive_gpio(*drive)
 
