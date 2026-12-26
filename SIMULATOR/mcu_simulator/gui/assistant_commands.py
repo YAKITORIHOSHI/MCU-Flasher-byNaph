@@ -11,13 +11,15 @@ from fnmatch import fnmatchcase
 from itertools import groupby
 from pathlib import Path
 
-from PySide6.QtCore import QPointF, QRectF
-from PySide6.QtGui import QColor, QImage, QPainter
+from PySide6.QtCore import QPointF
+from PySide6.QtGui import QColor
 from PySide6.QtWidgets import QLabel
 
 from gui import board_sketches, theme
 from gui.canvas_items import BoardItem, BreadboardItem, PartItem, make_part_item
+from gui.circuit_canvas import drawn_picture
 from gui.component_library import CATEGORIES
+from gui.map_layout import Arranger, Tangle, advice
 from gui.panels import PartsPanel
 from gui.chip_programming import NO_UNO, programmer, put_isp_sketch, steps
 from gui.pins_panel import pin_connections, pin_reading
@@ -381,12 +383,18 @@ class Commands:
         item.setPos(scene._onto_holes(item, scene.snap(position)))
         self._changed()
 
-    def do_move(self, item, x, y):
-        """move ID X Y
-        Move a part or board. Pins that land on a breadboard's holes are plugged in."""
+    def do_move(self, item, x, y, *more):
+        """move ID X Y [ID X Y...]
+        Move parts or boards. Pins that land on a breadboard's holes are plugged in."""
         self._editable()
-        self._put(self._item(item), QPointF(_number(x, -20000, 20000, "position"), _number(y, -20000, 20000, "position")))
-        return self._where(item)
+        words = item, x, y, *more
+        if len(words) % 3:
+            raise Refused("Use: sim move ID X Y, and three words again for each other part.")
+        moves = [(self._item(uid), QPointF(_number(left, -20000, 20000, "position"), _number(top, -20000, 20000, "position")))
+                 for uid, left, top in zip(words[::3], words[1::3], words[2::3])]
+        for part, position in moves:
+            self._put(part, position)
+        return "\n".join(map(self._where, words[::3]))
 
     def do_plug(self, pin, hole):
         """plug ID.PIN BREADBOARD.HOLE
@@ -478,6 +486,45 @@ class Commands:
             away = target - middle(self._item(uid))
             self._put(self._item(uid), self._item(uid).pos() + (QPointF(0, away.y()) if line == "row" else QPointF(away.x(), 0)))
         return "\n".join(self._where(uid) for uid in (first, *others))
+
+    def do_layout(self):
+        """layout
+        How neat the map is: which wires cross, which run over a part, and which parts to move."""
+        if not self._items():
+            raise Refused("The map is empty.")
+        self.scene._route_wires()
+        lines = advice(self.scene)
+        more = [f"and {len(lines) - 25} more"] if len(lines) > 25 else []
+        return "\n".join([Tangle(self.scene).summary(), *(lines[:25] or ["Nothing crosses or overlaps."]), *more])
+
+    def do_arrange(self, *ids):
+        """arrange [ID...]
+        Place these parts, or all, so that their wires are short and cross little. Boards, breadboards and plugged parts stay.
+        Wires that were led by hand find their own way again. `sim undo` takes it back."""
+        self._editable()
+        for uid in ids:
+            self._part(uid)
+        window, scene = self.window, self.scene
+        scene._route_wires()
+        arranger, before, saved = Arranger(scene, ids), Tangle(scene), window._circuit_snapshot()
+        if not arranger.loose:
+            raise Refused("No loose part with a wire is there. Boards, breadboards and what is plugged into them stay where they are.")
+        window.view.setEnabled(False)  # nobody moves a part meanwhile
+        try:
+            for _ in arranger.run():
+                window._history_timer.stop()  # it is one step to undo
+                yield
+                if window.scene is not scene or not scene.editable:
+                    raise Refused("The circuit changed meanwhile. Try again.")
+        finally:
+            window.view.setEnabled(True)
+        after = Tangle(scene)
+        if after.cost >= before.cost:
+            window._history_timer.stop()
+            window._restore_edit(saved)
+            return f"The parts stay as they were, because no better places were found: {before.summary()}."
+        self._changed()
+        return "\n".join([f"before: {before.summary()}", f"now: {after.summary()}", *map(self._where, arranger.loose), *advice(scene)[:12]])
 
     # ── the schematic ────────────────────────────────────────────────────────
     def _diagram(self):
@@ -924,13 +971,14 @@ class Commands:
     def do_screenshot(self, what="circuit"):
         """screenshot [circuit|schematic|window]
         Save a picture of the whole map, the whole schematic or the window, and print its path."""
+        if what != "window" and not self._items():
+            raise Refused("The map is empty.")
         if what == "window":
             with self.window.engine_thread.lock:
                 self.window.view.draw_picture()  # a change that Qt still has to report would leave the map black here
             image = self.window.grab().toImage()
         elif what == "circuit":
-            image = self._drawn(self.scene.itemsBoundingRect().adjusted(-20, -20, 20, 20), theme.map_color(),
-                                lambda painter, area, target: self.scene.render(painter, target, area))
+            image = self.window.view.whole_picture()
         elif what == "schematic":
             colors = drawing_theme(theme.Theme.active_theme)
             diagram = self._diagram()
@@ -942,22 +990,10 @@ class Commands:
                 painter.translate(-area.topLeft())
                 diagram.paint(painter, colors, area)
 
-            image = self._drawn(diagram.bounds, QColor(colors["paper"]), paint)
+            image = drawn_picture(diagram.bounds, QColor(colors["paper"]), paint)
         else:
             raise Refused("Use: sim screenshot circuit, schematic or window")
         path = self.folder / "screenshots" / f"{what}.png"
         if not image.save(str(path)):
             raise Refused(f"The picture could not be written to {path}.")
         return str(path)
-
-    def _drawn(self, area, paper, paint):
-        if not self._items():
-            raise Refused("The map is empty.")
-        scale = min(2, 2400 / max(area.width(), area.height()))
-        target = QRectF(0, 0, round(area.width() * scale), round(area.height() * scale))
-        image = QImage(target.size().toSize(), QImage.Format.Format_ARGB32_Premultiplied)
-        image.fill(paper)
-        with QPainter(image) as painter:
-            painter.setRenderHints(QPainter.RenderHint.Antialiasing | QPainter.RenderHint.SmoothPixmapTransform)
-            paint(painter, area, target)
-        return image

@@ -58,6 +58,7 @@ You have full control of this project. You may do all of this without asking, wh
    any time.
 3. Read the skill `simulator-parts`, then change the circuit in small steps. Read the answer of each command. A line that starts
    with "in practice" says what else the part needs, such as the 10 kΩ resistor of a push button. Add that too.
+   Plan the places first, as `simulator-circuit` says, and end with `layout`: correct crossings before you go on.
 4. `play`. When a build fails, the answer holds the compiler's errors. Correct the code and play again.
 5. Check it. Read `serial` and `inspect`. Press the buttons and read them again. `screenshot circuit` shows the LEDs and displays.
 6. Look for `warning` lines in `status`. A part that burned out needs a corrected circuit, and then `reset`.

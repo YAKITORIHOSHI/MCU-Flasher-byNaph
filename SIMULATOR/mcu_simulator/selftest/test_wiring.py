@@ -33,6 +33,7 @@ from gui.canvas_items import (BOARD_ART, BitTrain, BoardItem, ICItem, POWER_WIRE
                               supply_reading)
 from gui.circuit_canvas import CircuitScene, TracePoint
 from gui.main_window import MainWindow
+from gui.map_layout import Arranger, Tangle, advice
 from gui.projects import SaveProject, new_project
 from gui.panels import IDLE, PropertyDialog
 from gui.schematic_view import _symbol_svg
@@ -2017,6 +2018,16 @@ def check_open_map(app) -> None:
         next(button for button in view.controls.findChildren(QPushButton) if button.text() == "Fit").click()
         assert shows_everything() and view.transform().m11() < view.ZOOM[0]
         window._delete_part(far.part.id)
+        scene.clearSelection()
+        plain_picture, place = view.whole_picture(), view.mapToScene(empty)
+        servo.setSelected(True)
+        QApplication.clipboard().clear()
+        next(button for button in view.controls.findChildren(QPushButton) if button.text() == "Capture").click()
+        copied, drawn = QApplication.clipboard().image(), view.drawn_rect()
+        assert copied == plain_picture, "Capture leaves out what is chosen"
+        assert servo.isSelected() and view.mapToScene(empty) == place, "It changes neither the choice nor the view"
+        assert abs(copied.width() / copied.height() - (drawn.width() + 2 * view.FIT_MARGIN) / (drawn.height() + 2 * view.FIT_MARGIN)) < .02
+        assert max(copied.width(), copied.height()) >= 1200 and copied.pixelColor(2, 2) == theme.map_color(), copied.size()
         QTest.keyClick(view, Qt.Key.Key_0)
         assert shows_everything() and view.transform().m11() > .4
 
@@ -2534,6 +2545,55 @@ def check_trimmers(app) -> None:
                     assert format(item.part.props[name], "g") in item.setting_text(name)
                     window._set_supply_control(item.part.id, name, before)
         window._update_circuit_editing(editable=True)
+    finally:
+        close_fixture(window)
+
+
+def check_map_layout(app) -> None:
+    """A crowded map gets neater by itself: fewer crossings, short wires, nothing on top of each other, and the same nets."""
+    window = ghost_window()
+    try:
+        scene = window.scene
+        kinds = (("hcsr04", 0, 650), ("dht22", 900, -200), ("servo", -500, 0), ("oled", 600, 600), ("led", 900, 300), ("resistor", -500, 300),
+                 ("pot", -300, -300), ("dc-supply", 900, 900))
+        sonar, dht, servo, oled, led, resistor, pot, supply = (window._add_part(kind, QPointF(x, y)) for kind, x, y in kinds)
+        power = [((sonar, "VCC"), "5V"), ((sonar, "GND"), "GND1"), ((dht, "VCC"), "5V"), ((dht, "GND"), "GND1"), ((oled, "VCC"), "3V3"),
+                 ((oled, "GND"), "GND1"), ((led, "K"), "GND2"), ((pot, "VCC"), "5V"), ((pot, "GND"), "GND1"), ((supply, "GND"), "GND2")]
+        signals = [((sonar, "TRIG"), "12"), ((sonar, "ECHO"), "11"), ((dht, "DATA"), "7"), ((servo, "SIG"), "9"), ((oled, "SDA"), "18"),
+                   ((oled, "SCL"), "19"), ((resistor, "1"), "4"), ((pot, "W"), "14")]
+        for end, pin in power + signals:
+            assert scene.wire(end, (MCU, pin)), (end, pin)
+        for a, b in (((resistor, "2"), (led, "A")), ((supply, "V+"), (servo, "VCC")), ((supply, "GND"), (servo, "GND"))):
+            assert scene.wire(a, b)
+        buzzer = window._add_part("buzzer", QPointF(-600, 900))
+        scene._route_wires()
+        uid = next(uid for uid, ends in scene.wire_signatures.items() if (dht, "GND") in ends)
+        (ax, ay), (bx, by) = max(zip(scene._routes[uid], scene._routes[uid][1:]), key=lambda run: abs(run[0][0] - run[1][0]) + abs(run[0][1] - run[1][1]))
+        assert scene._connect((buzzer, "GND"), TracePoint(uid, ((ax + bx) / 2, (ay + by) / 2))) and scene._junctions
+        scene._route_wires()
+
+        def nets():
+            found = {}
+            for end, root in scene.nets().items():
+                if end[0] != JUNCTION:
+                    found.setdefault(root, set()).add(end)
+            return {frozenset(ends) for ends in found.values() if len(ends) > 1}
+
+        joined, before, board = nets(), Tangle(scene), scene.board.pos()
+        text = "\n".join(advice(scene))
+        assert sum(before.crossings.values()) > 30 and " crosses " in text and "Most crossings belong to" in text, before.summary()
+        for _ in Arranger(scene).run():
+            pass
+        after = Tangle(scene)
+        assert sum(after.crossings.values()) < .7 * sum(before.crossings.values()) and after.length < .7 * before.length, (
+            before.summary(), after.summary())
+        assert not after.close and nets() == joined and scene.board.pos() == board
+        assert scene.part_items[oled].rotation() == scene.part_items[supply].rotation() == 0, "A turned display cannot be read"
+        place = scene.part_items[dht].pos()
+        scene.part_items[pot].setPos(1500, 1500)
+        for _ in Arranger(scene, (pot,)).run():
+            pass
+        assert scene.part_items[dht].pos() == place and scene.part_items[pot].x() < 1400, "Only the named part moves"
     finally:
         close_fixture(window)
 
@@ -3745,6 +3805,7 @@ CHECKS = (
     check_new_instruments,
     check_added_parts,
     check_trimmers,
+    check_map_layout,
     check_own_current,
     check_rightward_wiring,
     check_rotated_led_wiring,

@@ -25,6 +25,8 @@ The canvas is an open map. This is an owner's rule, so never bring back a scroll
 - `gui/circuit_canvas.py::CircuitView.drawBackground` draws the grid for the zoom of the moment. It runs for every small repaint, so keep it cheap. A breadboard has hundreds of holes, so `gui/canvas_items.py::BreadboardItem` lets Qt keep its finished picture.
 - `gui/circuit_canvas.py::CircuitView.frame_board` is Fit. It looks at boards, parts and wires, wherever they are, and fills the view with them.
 
+`gui/map_layout.py::Tangle` counts what is untidy on the map: crossings of two nets' wires, wires over a part and parts on top of each other. `gui/map_layout.py::Arranger` moves loose parts to better places for the assistant's `arrange`. It leads the wires of a joint straight from pin to pin, because a joint would hold them where they were.
+
 What a person can count on:
 
 - A wire stays attached when its part moves, turns or is mirrored.

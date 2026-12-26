@@ -21,6 +21,13 @@ This is a part of `simulator-user-rules`. The same goes here: only the owner can
 - **Guard:** `selftest/test_wiring.py::check_open_map`.
 - **Ours:** it stops at four times the natural size, so that a single LED does not fill the window.
 
+### Capture copies a picture of the circuit
+
+- **Asked:** 2026-12-26, "On '-', '+', and 'Fix' below please do add 'Capture' this will just capture the simulator on a Fix view so that I can paste it on AI."
+- **Where:** `gui/circuit_canvas.py::CircuitView.capture` and `gui/circuit_canvas.py::CircuitView.whole_picture`, which `sim screenshot circuit` uses too.
+- **Guard:** `selftest/test_wiring.py::check_open_map`.
+- **Ours:** it shows what Fit shows, up to 2400 pixels wide, without the outline of what is chosen, and leaves the view as it is.
+
 ### The left button selects, and the middle or right button moves the map
 
 - **Asked:** 2026-12-23, "Mouse was on 'Hand' mode always, it should only do that if user moves/drags the sketch map via click only holding middle mouse button or holding right click on an empty area since hold left click was use for multiple selector."
@@ -189,6 +196,7 @@ This is a part of `simulator-user-rules`. The same goes here: only the owner can
 - **Where:** `gui/assistant_commands.py::Commands.do_schematic`, `gui/assistant_commands.py::Commands.do_route`, `gui/assistant_commands.py::Commands.do_align` and the assistant's own skill in `assistant/skills/simulator-schematic`.
 - **Guard:** `selftest/test_assistant.py::check_session`.
 - **Ours:** it reads the drawing as text, with every overlap and crossing named, and looks at a picture. It cannot delete anything in the schematic either.
+- **Also:** 2026-12-26, with a picture of many crossing wires: "Improve AI Skills again for wiring and placements, AI can rearrange the components for neat wiring planning." So `assistant/skills/simulator-circuit` starts with a plan for the places, `gui/assistant_commands.py::Commands.do_layout` names every crossing of the map, and `gui/assistant_commands.py::Commands.do_arrange` finds better places for the loose parts. `gui/map_layout.py::Arranger` tries some ways, lets the router draw each, and keeps the one that crosses least. Held by `selftest/test_wiring.py::check_map_layout`.
 
 ### The ATtiny is a component of its own
 

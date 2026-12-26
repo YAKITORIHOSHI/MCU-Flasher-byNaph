@@ -1966,6 +1966,18 @@ class CircuitScene(QGraphicsScene):
         return active
 
 
+def drawn_picture(area, paper, paint) -> QImage:
+    """A picture of an area of the map or the schematic. A small one gets twice its size, so its texts stay readable."""
+    scale = min(2, 2400 / max(area.width(), area.height()))
+    target = QRectF(0, 0, round(area.width() * scale), round(area.height() * scale))
+    image = QImage(target.size().toSize(), QImage.Format.Format_ARGB32_Premultiplied)
+    image.fill(paper)
+    with QPainter(image) as painter:
+        painter.setRenderHints(QPainter.RenderHint.Antialiasing | QPainter.RenderHint.SmoothPixmapTransform)
+        paint(painter, area, target)
+    return image
+
+
 class CircuitView(QGraphicsView):
     """An open map of the circuit without an edge or scrollbar.
 
@@ -2022,13 +2034,14 @@ class CircuitView(QGraphicsView):
         row.setContentsMargins(0, 0, 0, 0)
         row.setSpacing(2)
         for text, name, action in (("−", "Zoom out", lambda: self.zoom(-1)), ("+", "Zoom in", lambda: self.zoom(1)),
-                                   ("Fit", "Show the whole circuit (0)", self.frame_board)):
+                                   ("Fit", "Show the whole circuit (0)", self.frame_board),
+                                   ("Capture", "Copy a picture of the whole circuit, to paste it into a chat with an AI", self.capture)):
             button = ActionButton(text, self.controls)
             button.setProperty("wiringZoom", True)
             button.setAccessibleName(name)
             button.setToolTip(name)
             button.setFocusPolicy(Qt.FocusPolicy.NoFocus)  # the canvas keeps its keys
-            button.setFixedSize(30 if text == "Fit" else 24, 25)
+            button.setFixedSize({"Fit": 30, "Capture": 60}.get(text, 24), 25)
             button.clicked.connect(lambda _checked=False, run=action: run())
             row.addWidget(button)
         self.controls.adjustSize()
@@ -2163,6 +2176,30 @@ class CircuitView(QGraphicsView):
         self.scale(scale, scale)
         self.centerOn(circuit.center())
         self.redraw()
+
+    def whole_picture(self) -> QImage:
+        """The whole circuit as Fit shows it, sharp enough to read its labels, and without what is chosen."""
+        scene, margin = self.scene(), self.FIT_MARGIN
+        chosen = scene.selectedItems()
+        with self.engine_lock:
+            scene.blockSignals(True)
+            try:
+                scene.clearSelection()
+                area = self.drawn_rect().adjusted(-margin, -margin, margin, margin)
+                return drawn_picture(area, theme.map_color(), lambda painter, area, target: scene.render(painter, target, area))
+            finally:
+                for item in chosen:
+                    item.setSelected(True)
+                scene.blockSignals(False)
+
+    def capture(self) -> None:
+        """Put the picture on the clipboard."""
+        button = next(button for button in self.controls.findChildren(ActionButton) if button.text() == "Capture")
+        said = "There is nothing on the map yet."
+        if not self.drawn_rect().isEmpty():
+            QApplication.clipboard().setImage(self.whole_picture())
+            said = "Picture copied. Paste it with Ctrl+V."
+        QToolTip.showText(button.mapToGlobal(QPoint(0, -48)), said, button)
 
     def _pan_by(self, delta: QPoint) -> None:
         for bar, step in ((self.horizontalScrollBar(), delta.x()), (self.verticalScrollBar(), delta.y())):
