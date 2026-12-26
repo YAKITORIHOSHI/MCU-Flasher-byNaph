@@ -20,7 +20,7 @@ from PySide6.QtWidgets import (QApplication, QFrame, QGraphicsItem, QGraphicsPat
 from gui import look, theme, wire_colors
 from gui.canvas_items import (BreadboardItem, BoardItem, DCSupplyItem, DialItem, LedItem, MultimeterItem, OledItem, PartItem,
                               ResistorItem, RgbLedItem, ServoItem, TftItem, WireItem, make_part_item)
-from gui.part_items import GearmotorItem, MotorItem, PotItem, SegmentItem
+from gui.part_items import GearmotorItem, MotorItem, PotItem, SegmentItem, Trimmed
 from gui.canvas_items import DATA_HOLD_SECONDS, PWM_HOLD_SECONDS, BitTrain, painter_scale, pwm_label
 from gui.wire_routes import (GRID as WIRE_GRID, SEARCH_STEPS, follow_joint, join_routes, move_segment, project_on_segment,
                              route_through, route_via, route_wire, segment_at, slide_along, snap, snap_along, split_route,
@@ -1565,7 +1565,7 @@ class CircuitScene(QGraphicsScene):
     def _set_supply_dial(self, item, control, value):
         if value != item.part.props[control]:
             self.supply_changed.emit(item.part.id, control, value)
-            if isinstance(item, PotItem):  # it has no screen, so name the new setting beside the pointer
+            if isinstance(item, (PotItem, Trimmed)):  # they have no screen for it, so name the new setting beside the pointer
                 QToolTip.showText(QCursor.pos(), item.setting_text(control))
 
     def scroll_supply_dial(self, scene_pos, steps):

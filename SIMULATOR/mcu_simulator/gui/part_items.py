@@ -12,8 +12,8 @@ import math
 from PySide6.QtCore import QPointF, QRectF, Qt
 from PySide6.QtGui import QColor, QFont, QFontMetricsF, QLinearGradient, QPainterPath, QPen, QPolygonF, QTransform
 
-from gui.canvas_items import (LED_COLORS, PART_ITEM_CLASSES, DialItem, ModuleItem, Pad, PartItem, _component_svg,
-                              _draw_svg, _light_glow, paint_setting, row)
+from gui.canvas_items import (LCD_CELL, LED_COLORS, PART_ITEM_CLASSES, DialItem, LcdItem, ModuleItem, Pad, PartItem, _component_svg,
+                              _draw_svg, _light_glow, paint_setting, row, stretched)
 from sim.parts.analog import REGULATORS
 from sim.parts.basic import RESISTIVE_SENSORS
 from sim.parts.infrared import KEYS
@@ -263,7 +263,7 @@ class FieldItem(Controlled, ModuleItem):
         return QPointF(self.part.SIZE[0] / 2, self.INNER - self.GAP)
 
     def _scale(self) -> float:
-        return self.LONG[self.part.KIND] / self.part.FIELD[1]
+        return self.LONG[self.part.KIND] / getattr(self.part, "FAR", self.part.FIELD[1])
 
     def _spot(self, distance, angle) -> QPointF:
         away, turn = self.INNER + distance * self._scale(), math.radians(angle)
@@ -296,7 +296,7 @@ class FieldItem(Controlled, ModuleItem):
 
     def refresh(self):
         super().refresh()
-        if self.control_shown and (place := self.part.place()) != getattr(self, "_place", None):
+        if self.control_shown and (place := (self.part.place(), self.part.FIELD)) != getattr(self, "_place", None):
             self.prepareGeometryChange()
             self._place = place
 
@@ -402,6 +402,52 @@ class PotItem(DialItem, ModuleItem):
         painter.restore()
 
 
+class Trimmed(DialItem):
+    """A module with small trimmers, which turn like every other knob."""
+    TRIMMERS = {  # {property: (its middle, its radius, its picture, what follows the number)}
+        "lcd-i2c": {"contrast_knob": ((335, 223), 12, "trimmer", " V")},
+        "gas": {"threshold": ((158, 45), 11, "trimmer", " V")},
+        "pir": {"reach": ((34, 122), 6.6, "trimmer-orange", " m"), "hold": ((57.5, 122), 6.6, "trimmer-orange", " s")},
+    }
+    LOGARITHMIC = "hold",
+
+    def _trimmers(self) -> dict:
+        return self.TRIMMERS[self.part.KIND]
+
+    def _below(self) -> float:
+        """How far the trimmers lie below their place in the drawing."""
+        return 0.0
+
+    def dials(self):
+        return {name: (QPointF(x, y + self._below()), size + 3) for name, ((x, y), size, _, _) in self._trimmers().items()}
+
+    def setting_text(self, control):
+        return super().setting_text(control) + self._trimmers()[control][3]
+
+    def draw_body(self, painter, rect):
+        super().draw_body(painter, rect)
+        for name, (middle, _) in self.dials().items():
+            _, size, art, _ = self._trimmers()[name]
+            painter.save()
+            painter.translate(middle)
+            painter.rotate(135 + self.KNOB_SWEEP * self.dial_share(name))
+            _draw_svg(painter, _component_svg(f"BASIC/{art}.svg"), QRectF(-size, -size, 2 * size, 2 * size))
+            painter.restore()
+
+
+class BackpackLcdItem(Trimmed, LcdItem):
+    def _below(self):
+        return LCD_CELL[1] * (self.part.rows_n - 2)
+
+
+class GasItem(Trimmed, SlidingItem):
+    pass
+
+
+class PirItem(Trimmed, FieldItem):
+    pass
+
+
 class SlideSwitchItem(ModuleItem):
     def click_settings(self, local):
         right = self.part.props["position"] == "right"
@@ -487,22 +533,44 @@ class GearmotorItem(LooseItem):
 
 
 def _led(painter, spot, color, on):
-    painter.setPen(QPen(QColor("#69727a"), .5))
-    painter.setBrush(QColor(color) if on else QColor("#5a6066"))
-    painter.drawRoundedRect(QRectF(spot.x() - 2.7, spot.y() - 2, 5.4, 4), 1, 1)
+    """A small LED on a circuit board, on its seat in the picture."""
+    lens = QRectF(spot.x() - 3, spot.y() - 2.4, 6, 4.8)
+    painter.setPen(QPen(QColor(color).darker(150) if on else QColor("#7f8a92"), .5))
+    painter.setBrush(QColor(color) if on else QColor(color).darker(330))
+    painter.drawRoundedRect(lens, 1.2, 1.2)
     if on:
-        _light_glow(painter, spot, QColor(color), 11, .9)
+        _light_glow(painter, spot, QColor(color), 14, .95)
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(QColor(255, 255, 255, 220))
+        painter.drawEllipse(spot, 1.6, 1.3)
+
+
+RELAY_POWER, RELAY_ON = "#ff4b4b", "#43e08a"
+
+
+def _words(painter, area: QRectF, size: float, text: str, color="#e8eef2", weight=QFont.Weight.Bold,
+           alignment=Qt.AlignmentFlag.AlignCenter) -> None:
+    font = QFont(painter.font())
+    font.setWeight(weight)
+    font.setPixelSize(size)
+    painter.setFont(font)
+    painter.setPen(QColor(color))
+    painter.drawText(area, alignment, text)
 
 
 class RelayItem(LooseItem):
+    JUMPER = {"HIGH": QRectF(138.8, 116.5, 17.4, 9), "LOW": QRectF(147.3, 116.5, 17.4, 9)}
+
     def draw_body(self, painter, rect):
         super().draw_body(painter, rect)
         state = self.part.state()
-        _led(painter, QPointF(20.5, 106.8), "#ff4b4b", state["powered"])
-        _led(painter, QPointF(162.5, 106.8), "#43e08a", bool(state["on"]))
+        _draw_svg(painter, _component_svg("RELAYS/jumper.svg"), self.JUMPER[self.part.props["trigger"]])
+        _led(painter, QPointF(20.5, 90), RELAY_POWER, state["powered"])
+        _led(painter, QPointF(180, 90), RELAY_ON, bool(state["on"]))
 
 
 class RelayBoardItem(LooseItem):
+    """A picture of the board, one for each input and each channel, and the words upright over them."""
     LOOKS = "channels",
     WIDE = 70
 
@@ -532,45 +600,45 @@ class RelayBoardItem(LooseItem):
 
     def draw_body(self, painter, rect):
         state, (wide, high) = self.part.state(), self.part.SIZE
-        painter.setPen(QPen(QColor("#0b1014"), 1.2))
-        painter.setBrush(QColor("#1f2932"))
-        painter.drawRoundedRect(QRectF(.7, .7, wide - 1.4, high - 1.4), 5, 5)
-        font = QFont(painter.font())
-        font.setBold(True)
-        painter.setPen(Qt.PenStyle.NoPen)
-        painter.setBrush(QColor("#0f1214"))
-        inputs = [pad for pad in self._pads_at_rest() if pad[0].startswith(("VCC", "GND", "IN"))]
-        painter.drawRoundedRect(QRectF(1.5, inputs[0][1].y() - 8, 9, 15 * len(inputs) + 1), 1.5, 1.5)
-        font.setPixelSize(7)
-        for name, spot in inputs:
-            painter.setPen(QPen(QColor("#6b747a"), .5))
-            painter.setBrush(QColor("#d9dee1"))
-            painter.drawEllipse(spot, 2.4, 2.4)
-            painter.setFont(font)
-            painter.setPen(QColor("#e8eef2"))
-            painter.drawText(QRectF(15, spot.y() - 6, 30, 12), Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter, name)
-        _led(painter, QPointF(52, 150), "#ff4b4b", state["powered"])
-        font.setPixelSize(15)
+        _draw_svg(painter, stretched("RELAYS/board.svg", wide - 210), QRectF(0, 0, wide, high))
+        for name, spot in self._pads_at_rest():
+            if name.startswith(("VCC", "GND", "IN")):
+                _draw_svg(painter, _component_svg("RELAYS/input.svg"), QRectF(spot.x() - 6, spot.y() - 7.5, 12, 15))
+                _words(painter, QRectF(14, spot.y() - 6, 30, 12), 7, name, alignment=Qt.AlignmentFlag.AlignVCenter)
+        _led(painter, QPointF(52, 20), RELAY_POWER, state["powered"])
+        room, left = QRectF(72, 139, wide - 78, 22), Qt.AlignmentFlag.AlignVCenter
+        _words(painter, room.adjusted(0, 0, 0, -9), 8, f"{self.part.count} RELAY MODULE", weight=QFont.Weight.ExtraBold, alignment=left)
+        _words(painter, room.adjusted(0, 11, 0, 0), 6, "COIL 5V DC", "#93a5b1", alignment=left)
+        self._paint_trigger(painter, QPointF(room.right() - 47, 147))
         for number, name in enumerate(self.part.names):
-            x, upper = self._slot(number)
-            painter.save()
-            if upper:
-                painter.translate(x, 0)
-            else:
-                painter.translate(x + self.WIDE, high)
-                painter.rotate(180)
-            _draw_svg(painter, _component_svg("RELAYS/channel.svg"), QRectF(0, 0, 70, 132))
-            _led(painter, QPointF(50, 123.5), "#43e08a", name in state["on"])
-            painter.restore()
-            painter.setFont(font)
-            painter.setPen(QColor("#eaf4ff"))
-            painter.drawText(QRectF(x + 6, 42 if upper else high - 114, 58, 72), Qt.AlignmentFlag.AlignCenter, name)
-            small = QFont(font)
-            small.setPixelSize(7)
-            painter.setFont(small)
-            painter.setPen(QColor("#e8eef2"))
-            for place, contact in enumerate(("NO", "COM", "NC") if upper else ("NC", "COM", "NO")):
-                painter.drawText(QRectF(x + 5 + 20 * place, 30 if upper else high - 41, 20, 11), Qt.AlignmentFlag.AlignCenter, contact)
+            self._paint_channel(painter, *self._slot(number), high, name, name in state["on"])
+
+    def _paint_trigger(self, painter, spot):
+        """The jumper that chooses whether HIGH or LOW switches a channel on."""
+        _draw_svg(painter, _component_svg("RELAYS/jumper-pins.svg"), QRectF(spot.x() + 9, spot.y(), 27, 9))
+        _draw_svg(painter, _component_svg("RELAYS/jumper.svg"), QRectF(spot.x() + (9.8 if self.part.props["trigger"] == "HIGH" else 17.8), spot.y(), 17.4, 9))
+        for x, letter in ((spot.x(), "H"), (spot.x() + 37, "L")):
+            _words(painter, QRectF(x, spot.y() - 1, 8, 11), 6, letter)
+
+    def _paint_channel(self, painter, x, upper, high, name, on):
+        painter.save()
+        if upper:
+            painter.translate(x, 0)
+        else:
+            painter.translate(x + self.WIDE, high)
+            painter.rotate(180)
+        _draw_svg(painter, _component_svg("RELAYS/channel.svg"), QRectF(0, 0, 70, 132))
+        _led(painter, QPointF(49.5, 123.6), RELAY_ON, on)
+        painter.restore()
+        top = 42 if upper else high - 114  # of the relay itself
+        _words(painter, QRectF(x + 6, top + 6, 58, 30), 22, name, "#ffffff", QFont.Weight.ExtraBold)
+        _words(painter, QRectF(x + 6, top + 38, 58, 11), 8, "5V DC", "#ffffff")
+        _words(painter, QRectF(x + 6, top + 48, 58, 10), 6.4, "10A 250VAC", "#cfe4fb")
+        _words(painter, QRectF(x + 6, top + 57, 58, 9), 5.4, "SRD-05VDC", "#a9cdf2")
+        beside = QRectF(x + 56, 118.6, 14, 10) if upper else QRectF(x, high - 128.6, 14, 10)
+        _words(painter, beside, 6.4, f"K{name}")
+        for place, contact in enumerate(("NO", "COM", "NC") if upper else ("NC", "COM", "NO")):
+            _words(painter, QRectF(x + 5 + 20 * place, 30 if upper else high - 41, 20, 11), 7, contact)
 
     def _pads_at_rest(self):
         return [(pad.name, spot) for pad, spot in zip(self._pads, getattr(self, "_straight", [pad.pos for pad in self._pads]))]
@@ -796,7 +864,7 @@ PART_ITEM_CLASSES |= {
     **dict.fromkeys(("npn", "pnp", "nmos", "pmos", "battery-cr2032", "header-8"), ModuleItem),
     **dict.fromkeys(("battery-9v", "battery-aa"), LooseItem),
     **{part.KIND: SlidingItem for part in RESISTIVE_SENSORS},
-    "gas": SlidingItem, "ldr": LightModuleItem, "hcsr04": FieldItem, "ping": PingItem, "pir": FieldItem,
+    "gas": GasItem, "lcd-i2c": BackpackLcdItem, "ldr": LightModuleItem, "hcsr04": FieldItem, "ping": PingItem, "pir": PirItem,
     "pot": PotItem, "slide-switch": SlideSwitchItem, "ir-remote": RemoteItem, "ir-receiver": IrReceiverItem,
     "dc-motor": MotorItem, "gearmotor": GearmotorItem, "relay": RelayItem, "relay-board": RelayBoardItem,
     "seven-segment": SegmentItem, "seven-segment-clock": ClockItem,

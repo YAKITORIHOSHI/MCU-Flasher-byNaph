@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 12 15" width="48" height="60"><title>One pin of a relay board's input header</title><defs><linearGradient id="metal" x1="0" y1="0" x2="1" y2="0"><stop offset="0" stop-color="#8d969d"/><stop offset=".4" stop-color="#f3f5f6"/><stop offset="1" stop-color="#767f86"/></linearGradient>
+<radialGradient id="screw" cx=".38" cy=".32" r=".75"><stop offset="0" stop-color="#ffffff"/><stop offset=".5" stop-color="#c8ced2"/><stop offset="1" stop-color="#7a848b"/></radialGradient>
+<linearGradient id="cube" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#3b8fe0"/><stop offset=".5" stop-color="#1f69b8"/><stop offset="1" stop-color="#144a88"/></linearGradient>
+<linearGradient id="shine" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#fff" stop-opacity=".38"/><stop offset=".42" stop-color="#fff" stop-opacity=".04"/><stop offset="1" stop-color="#000" stop-opacity=".12"/></linearGradient>
+<linearGradient id="pcb" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#2a3742"/><stop offset="1" stop-color="#131a20"/></linearGradient>
+<linearGradient id="term" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#4cc486"/><stop offset=".55" stop-color="#2a8f5a"/><stop offset="1" stop-color="#1d6d43"/></linearGradient>
+<linearGradient id="chip" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#3a4045"/><stop offset=".3" stop-color="#1c2023"/><stop offset="1" stop-color="#0c0e10"/></linearGradient></defs>
+<rect x="1.4" y="0" width="9.2" height="15" fill="#0c0f11"/><rect x="3.4" y="4.9" width="5.2" height="5.2" rx=".8" fill="#e6c25e"/><circle cx="6" cy="7.5" r="1.5" fill="#fff4cf"/></svg>

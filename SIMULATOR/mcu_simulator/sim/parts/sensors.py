@@ -572,22 +572,28 @@ class PingPart(Hcsr04Part):
 
 
 class PirPart(_FieldSensor):
-    """HC-SR501: OUT is HIGH for a while after something warm moved in front of it."""
+    """HC-SR501: OUT is HIGH for a while after something warm moved in front of it. Its two trimmers set how far it sees
+    and for how long OUT stays HIGH."""
     KIND = "pir"
     LABEL = "PIR motion sensor"
     LOAD_AMPS = .0005
     READINGS = "OUT",
     SUPPLY_MIN, SUPPLY_MAX = 4.5, 20.0
-    FIELD = 10, 600, 50
-    LIVE = "distance", "angle", "hold", "show_control"
+    FAR = 700
+    LIVE = "distance", "angle", "reach", "hold", "show_control"
     distance = PropDef("float", 300.0, "Distance cm", minimum=0.0, maximum=700.0, step=1.0)
     angle = PropDef("float", 0.0, "Angle °", minimum=-70.0, maximum=70.0, step=1.0)
-    hold = PropDef("float", 3.0, "Stays on (s)", minimum=.5, maximum=300.0, step=.5)
+    reach = PropDef("float", 6.0, "Sensitivity, sees up to (m)", minimum=3.0, maximum=7.0, step=.1)
+    hold = PropDef("float", 3.0, "Time, stays on (s)", minimum=.5, maximum=300.0, step=.1)
     SIZE = (190, 150)
 
     def __init__(self, pid, props=None):
         super().__init__(pid, props)
         self._left = 0.0  # seconds until OUT goes LOW
+
+    @property
+    def FIELD(self):  # noqa: N802  The other sensors see equally far all the time.
+        return 10, 100 * self.props["reach"], 50
 
     def terminals(self):
         found = PoweredPart.terminals(self)

@@ -92,8 +92,8 @@ built, tell them first.
 - `hcsr04`: `VCC` to 5 V. Its `ECHO` gives 5 V, too much for an ESP32 pin without a divider. It works with an Uno. `distance` and `angle` put its target
   somewhere, and it sees 2 to 400 cm and 25° to each side. Out of that `pulseIn` takes 38 ms or runs out, so let the sketch check for it.
 - `ping`: the same with one pin. `SIG` is an output for the 5 µs pulse and then an input. It sees 2 to 300 cm.
-- `pir`: `VCC` to 5 V and `OUT` to a pin. `OUT` is HIGH for `hold` seconds after the target moved inside 6 m and 50° to each side. Change `distance` or
-  `angle` to move it.
+- `pir`: `VCC` to 5 V and `OUT` to a pin. `OUT` is HIGH for `hold` seconds after the target moved inside `reach` (3 to 7 m) and 50° to each side.
+  Change `distance` or `angle` to move it.
 - `gas`: `VCC` to 5 V, 160 mA for its heater. `AO` to an analog pin, through a divider on an ESP32. `DO` goes LOW above `threshold`. `ppm` is the gas around it.
 - `gas-mq?`, `gas-mq13?`: wired like `gas`, each for its own gas. The MQ-131 counts in ppb, and its `AO` falls with more ozone.
 - `gas-mq214`: the bare can. `H1` to 5 V and `H2` to GND heat it with 0.16 A. `A` to 5 V, and `B` to an analog pin with 10 kΩ from there to GND.
@@ -112,6 +112,7 @@ built, tell them first.
 - `ir-remote`: no wires. It reaches every `ir-receiver`, with address 0 and the usual 21 keys. A person holds its keys on the map.
 - `oled`: the module has its own pull-ups. `SDA` and `SCL` go to the board's I2C pins. Two on one bus need two addresses.
 - `lcd-i2c`: 5 V on `VCC`. Its pull-ups lead to 5 V, so a real one needs a level shifter to an ESP32. Say so.
+  `contrast_knob` is its trimmer, in volts: .9 is right, above 2.5 the text is gone, and at 0 every cell is a solid block.
 - `lcd`: `RW` to GND, `VO` to the wiper of a 10 kΩ potentiometer that you set to `percent=10`, because at 50 the text is invisible. `A`
   through 220 Ω to 5 V and `K` to GND. Four data wires, `D4` to `D7`, are enough. It works with an Uno.
 - `seven-segment`: `color` and `forward_volts` as for `led`. 220 Ω for each of `A` to `G` and `DP`, never one for all. `COM` to GND, or to the supply with `common=anode`, where LOW lights a segment.

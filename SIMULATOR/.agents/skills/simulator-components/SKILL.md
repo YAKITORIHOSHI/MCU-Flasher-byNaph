@@ -68,7 +68,7 @@ Three rules for a part:
 - `gui/panels.py::PartsPanel._make_card` builds the Inspector card. When the circuit is off it shows `gui/readouts.py::IDLE`, and changing text goes in a `gui/panels.py::SteadyLabel`. A part whose card is one line of words has it in `gui/readouts.py::READOUTS`. The card shows in the Inspector of each board that the part is wired to.
 - `gui/panels.py::PropertyDialog` builds itself from the property list.
 - Live controls such as a slider, a button or the supply's knobs work while the simulation runs. The wiring does not change then. `sim/parts/base.py::Part.LIVE` names the properties that may change in a run.
-- On the map, `gui/canvas_items.py::DialItem` has the knobs, and any other place to press or drag comes from `gui/canvas_items.py::PartItem.handle_at`. `gui/circuit_canvas.py::CircuitScene.handle_under` asks for both.
+- On the map, `gui/canvas_items.py::DialItem` has the knobs, `gui/part_items.py::Trimmed` the small trimmers of a module, and any other place to press or drag comes from `gui/canvas_items.py::PartItem.handle_at`. `gui/circuit_canvas.py::CircuitScene.handle_under` asks for both.
 - Changes from the window reach a part through `sim/engine.py::SimulatorEngine.set_slider` and `sim/engine.py::SimulatorEngine.press`, which hand them to the engine's own thread.
 
 ## Facts about single parts
