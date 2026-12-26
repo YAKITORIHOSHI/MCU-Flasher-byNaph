@@ -11,6 +11,7 @@ class CapacitorPart(Part):
     LABEL = "Ceramic capacitor"
     SIZE = (35, 45)
     STORES = True
+    KEEPS = 0  # its voltage goes on when everything else changes. An inductor's current does
     UNIT, SYMBOL = 1e-9, "nF"
     OHMS = .05  # the resistance inside, its ESR
     POLARIZED = False
@@ -24,6 +25,21 @@ class CapacitorPart(Part):
     @property
     def farads(self) -> float:
         return max(1e-12, float(self.props["capacitance"]) * self.UNIT)
+
+    size = farads
+
+    def companion(self, seconds) -> tuple[float, float]:
+        """What it is during a step: siemens, and the voltage behind them."""
+        return 1 / (self.OHMS + seconds / self.farads), self.volts
+
+    def take(self, amps, seconds) -> None:
+        self.volts += amps * seconds / self.farads
+        self.amps = amps
+
+    @property
+    def settled(self) -> bool:
+        """Whether nothing charges it any more."""
+        return abs(self.amps) < 1e-11
 
     def terminals(self):
         if self.POLARIZED:

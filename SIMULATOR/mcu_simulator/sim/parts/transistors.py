@@ -71,6 +71,20 @@ class PnpPart(NpnPart):
         return ("E", "B", self.BASE_OHMS, self.STARTS), ("E", "C", self.ON_OHMS, 0.0, (0, self.GAIN, self.STARTS))
 
 
+class DarlingtonPart(NpnPart):
+    """TIP120: two transistors in one, so a pin's few milliamperes switch several amperes. It keeps more volts to itself."""
+    KIND, LABEL = "tip120", "TIP120 Darlington transistor"
+    SIZE = (60, 110)
+    PINS = ("B", "Base"), ("C", "Collector"), ("E", "Emitter")
+    STARTS, ON_OHMS, LOSS = 1.25, .25, .7
+    GAIN = 1000 / NpnPart.BASE_OHMS
+    WARN_AMPS, MOST_AMPS, MOST_VOLTS, MOST_WATTS = 4.0, 5.0, 60.0, 2.0  # watts without a heat sink
+
+    def conductors(self):
+        return (("B", "E", self.BASE_OHMS, self.STARTS), ("C", "E", self.ON_OHMS, self.LOSS, (0, self.GAIN, self.STARTS)),
+                ("E", "C", .1, .8))
+
+
 class NmosPart(Transistor):
     KIND, LABEL = "nmos", "IRLZ44N MOSFET N-channel"
     SIZE = (60, 110)
@@ -92,6 +106,22 @@ class PmosPart(NmosPart):
 
     def conductors(self):
         return ("S", "G", self.GATE_OHMS, 0.0), ("S", "D", self.ON_OHMS, 0.0, (0, self.GAIN, self.STARTS)), ("D", "S", .02, .7)
+
+
+class SmallNmosPart(NmosPart):
+    KIND, LABEL = "nmos-small", "2N7000 small MOSFET N-channel"
+    SIZE = (50, 65)
+    PINS = ("S", "Source"), ("G", "Gate"), ("D", "Drain")
+    GAIN, STARTS, ON_OHMS = .32, 2.1, 1.8
+    WARN_AMPS, MOST_AMPS, MOST_VOLTS, MOST_WATTS, MOST_GATE_VOLTS = .2, .35, 60.0, .4, 20.0
+
+
+class SmallPmosPart(PmosPart):
+    KIND, LABEL = "pmos-small", "BS250 small MOSFET P-channel"
+    SIZE = (50, 65)
+    PINS = ("D", "Drain"), ("G", "Gate"), ("S", "Source")
+    GAIN, STARTS, ON_OHMS = .15, 2.2, 9.0
+    WARN_AMPS, MOST_AMPS, MOST_VOLTS, MOST_WATTS, MOST_GATE_VOLTS = .18, .3, 45.0, .7, 20.0
 
 
 class Lm317Part(Warms, Transistor):
@@ -122,5 +152,5 @@ class Lm317Part(Warms, Transistor):
                 "celsius": self.celsius, "resting": self.resting}
 
 
-TRANSISTORS = NpnPart, PnpPart, NmosPart, PmosPart
+TRANSISTORS = NpnPart, PnpPart, DarlingtonPart, SmallNmosPart, SmallPmosPart, NmosPart, PmosPart
 CATALOG.update((part.KIND, part) for part in (*TRANSISTORS, Lm317Part))

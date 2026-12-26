@@ -39,6 +39,12 @@ built, tell them first.
 - `photoresistor`: 1 to the board's supply, and 2 to an analog pin with 10 kΩ from there to GND. More light gives a higher reading.
 - `slide-switch`: `C` to the pin, 1 to GND and 2 to the supply, so the pin always has a level. Only up to 0.5 A.
 - `header-8`: eight sockets in a row for a breadboard. Its pins connect to nothing else.
+- `dip-spst-4`, `dip-spst-6`, `dip-dpst`: switches that a click on a lever sets, or `s1=true` and so on. `A1` and `B1` are the two pins of switch 1. Wire
+  each like a slide switch: one side to GND, the other to the pin with 10 kΩ to the supply. ON then reads LOW.
+- `inductor`: `inductance`, `unit` (pH, nH, uH, mH, H, kH, MH, GH) and `rating` in amperes. Whatever switches its current off needs a `diode-schottky` across
+  it, `K` to the plus side, or it makes some hundred volts.
+- `light-bulb`: `volts` and `watts` are its rating. It takes ten times its current at first, so it needs a supply or a transistor, never a pin.
+- `usb-cable`: `V+` 5 V and `GND` give 0.5 A. `D-` and `D+` are only drawn, because no board here takes data from it.
 - `buzzer`: 100 Ω between the pin and `S`. A passive one needs `tone()`, an active one only HIGH.
 - `breadboard*`: feed each rail with one wire, and take VCC and GND for the parts from the rails.
 
@@ -62,6 +68,15 @@ built, tell them first.
   HIGH, or it never switches off: then drive it with an `npn`.
 - `nmos`: 220 Ω from the pin to `G`, 10 kΩ from `G` to GND, `S` to GND and the load from its supply to `D`. An IRLZ44N opens at 5 V and also at 3.3 V.
 - `pmos`: `S` to the plus side, 10 kΩ from `G` to `S`, and the load at `D`. `G` toward GND switches it on. It needs a supply of 9 to 20 V to open fully.
+- `tip120`: like the `npn`, with a gain of 1000. 1 kΩ to `B`. It carries 5 A and loses about 1 V, so it gets warm.
+- `nmos-small`: a 2N7000, like the `nmos`, up to 0.2 A. It opens well at 5 V and only a little at 3.3 V.
+- `pmos-small`: a BS250, like the `pmos`, up to 0.18 A.
+- `vibration-motor`: 3 V and 0.1 A when it starts, so through a transistor with a diode across it. `M+` and `M-` may change places.
+- `stepper`, `uln2003`: `A` to `D` go to `BLUE`, `PINK`, `YELLOW` and `ORANGE`, and `COM` to `RED`. 5 V on the driver's `VCC` from a supply of 0.5 A or more,
+  `GND` joined with the board's, and `IN1` to `IN4` on four pins. With the library Stepper write `Stepper(2048, IN1, IN3, IN2, IN4)` and at most 15 turns a minute.
+- `stepper-set`: both in one, so it has only `IN1` to `IN4`, `VCC` and `GND`, wired as the driver.
+- `relay-spdt`, `relay-dpdt`: only the relay. `COIL1` to 5 V, `COIL2` to the `C` of an `npn` with 1 kΩ at its base, and a diode across the coil. The second one has
+  two contacts, `COM1`, `NO1`, `NC1` and `COM2`, `NO2`, `NC2`.
 - `dc-motor`, `gearmotor`: never on a pin. Use a transistor with a `diode-schottky` across the motor, its `K` to the plus side, or an `ic-l293d` to turn
   both ways. The DC motor takes 1.5 to 6 V and 0.8 A when it starts, the gearmotor 3 to 6 V and 1.2 A. PWM sets the speed. Give them a supply of their own.
 - `relay`: `VCC` to 5 V, `IN` to a pin. HIGH switches it on, or LOW with `trigger=LOW`. The load goes through `COM` and `NO`. It takes 72 mA, which the
@@ -80,6 +95,18 @@ built, tell them first.
 - `pir`: `VCC` to 5 V and `OUT` to a pin. `OUT` is HIGH for `hold` seconds after the target moved inside 6 m and 50° to each side. Change `distance` or
   `angle` to move it.
 - `gas`: `VCC` to 5 V, 160 mA for its heater. `AO` to an analog pin, through a divider on an ESP32. `DO` goes LOW above `threshold`. `ppm` is the gas around it.
+- `gas-mq?`, `gas-mq13?`: wired like `gas`, each for its own gas. The MQ-131 counts in ppb, and its `AO` falls with more ozone.
+- `gas-mq214`: the bare can. `H1` to 5 V and `H2` to GND heat it with 0.16 A. `A` to 5 V, and `B` to an analog pin with 10 kΩ from there to GND.
+- `phototransistor`: `C` to the supply, and `E` to an analog pin with 10 kΩ from there to GND.
+- `photodiode`: `K` to the supply, and `A` to the pin with 100 kΩ to GND.
+- `tilt`: closed while `tilt` is below 45°. One leg to GND, and the other to the pin with 10 kΩ to the supply.
+- `tmp36`: `VCC` to 3.3 or 5 V and `OUT` to an analog pin: °C = (volts - 0.5) × 100. `celsius` sets it.
+- `soil`: `VCC` to 3.3 or 5 V and `SIG` to an analog pin. The wetter, the higher. `moisture` sets it.
+- `ir-distance`: `VCC` to 5 V and `VO` to an analog pin: cm = 27.7 × volts to the power of -1.2, from 10 to 80 cm. Nearer than 10 cm its voltage falls again.
+- `vl53l1x`: `SDA` and `SCL` to the board's I2C pins, 0x29, 4 to 400 cm to the millimetre. It works with the libraries of Pololu and SparkFun. For two on one bus,
+  hold `XSHUT` of one at LOW while the other gets a new address.
+- `neopixel`, `neopixel-ring-*`, `neopixel-strip-*`: 330 Ω from the pin to `DIN`, 5 V and GND, and 1000 µF across them.
+  A light takes up to 36 mA here, so more than eight need a supply of their own. `DOUT` goes to the `DIN` of the next one. Works with Adafruit_NeoPixel and FastLED.
 - `flex`, `force`: 1 to the supply, and 2 to an analog pin with a resistor from there to GND: 47 kΩ for `flex` and 10 kΩ for `force`.
 - `ir-receiver`: `VCC` to 3.3 or 5 V, `OUT` to a pin. It works with an Uno and the library IRremote.
 - `ir-remote`: no wires. It reaches every `ir-receiver`, with address 0 and the usual 21 keys. A person holds its keys on the map.

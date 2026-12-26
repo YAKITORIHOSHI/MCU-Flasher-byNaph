@@ -25,7 +25,13 @@ Each part has one class for how it behaves and one for how it looks. They meet o
 | Slide switch, header, bare photoresistor, flex and force sensor | `sim/parts/basic.py` |
 | Three-pin ultrasonic, PIR and gas sensor | `sim/parts/sensors.py` |
 | Transistors, MOSFETs | `sim/parts/transistors.py` |
-| Batteries | `sim/parts/batteries.py` |
+| Batteries, USB cable | `sim/parts/batteries.py` |
+| Inductor | `sim/parts/inductors.py` |
+| Light bulb, phototransistor, photodiode | `sim/parts/optical.py` |
+| NeoPixel, its rings and strips | `sim/parts/neopixels.py` |
+| DIP switches, tilt sensor | `sim/parts/switches.py` |
+| TMP36, soil sensor, MQ gas sensors, IR distance sensor, VL53L1X | `sim/parts/probes.py` |
+| Bare relays, stepper motor and its driver, vibration motor | `sim/parts/coils.py` |
 | Motors, relays | `sim/parts/motors.py` |
 | Seven-segment digit and clock | `sim/parts/segments.py` |
 | IR receiver and remote | `sim/parts/infrared.py` |
@@ -48,18 +54,18 @@ Three rules for a part:
 
 ## Looks
 
-- `gui/canvas_items.py::PartItem` is the base item. The parts with a control on the map, the motors, relays, instruments and seven-segment displays are in `gui/part_items.py`, which adds itself to `gui/canvas_items.py::PART_ITEM_CLASSES`. That and `gui/canvas_items.py::make_part_item` choose the class.
+- `gui/canvas_items.py::PartItem` is the base item. The parts with a control on the map, the motors, relays, instruments and seven-segment displays are in `gui/part_items.py`. Coils and what they move are in `gui/coil_items.py`, lights in `gui/light_items.py`, and switches and sensors with a slider in `gui/probe_items.py`. Each adds itself to `gui/canvas_items.py::PART_ITEM_CLASSES`. That and `gui/canvas_items.py::make_part_item` choose the class.
 - Every picture is a file in `../src/assets/simulator_models/COMPONENTS`, one folder for each kind of part. Reuse one before you draw a new one, and never put a drawing into the code. `gui/canvas_items.py::PICTURES` names those that a part shows as they are: the root of such a file tells its pins in `data-pins` and the middle of its light in `data-lens`.
 - The library card is painted from the same item, so card and canvas always match. The categories are in `gui/component_library.py::CATEGORIES`. The page has three cards in every row, painted by `gui/component_library.py::_Rows` from one picture for each part, which `gui/component_library.py::_artwork` keeps. Never make a picture for a width: that once froze the app while somebody dragged the panel's edge.
 - All parts have one scale: two breadboard holes are `gui/wire_routes.py::PITCH` apart, and so are the pins of every part that fits a breadboard. `gui/canvas_items.py::PartItem.PLUGS` says whether a part does.
 - `gui/canvas_items.py::PartItem.body` is the outline of the drawing. A click takes a part by it, and not by the box around it.
 - Pin names stay upright when a part is rotated or mirrored. A part has no name or value on the map.
 - `gui/canvas_items.py::PartItem.stress_area` says where heat and scorch marks go.
-- Parts that move or glow between refreshes must be in the animated list that `gui/circuit_canvas.py::CircuitScene.add_part` fills.
+- Parts that move or glow between refreshes have `gui/canvas_items.py::PartItem.ANIMATED`, which puts them in the list that `gui/circuit_canvas.py::CircuitScene.add_part` fills.
 
 ## Controls
 
-- `gui/panels.py::PartsPanel._make_card` builds the Inspector card. When the circuit is off it shows `gui/panels.py::IDLE`, and changing text goes in a `gui/panels.py::SteadyLabel`. The card shows in the Inspector of each board that the part is wired to.
+- `gui/panels.py::PartsPanel._make_card` builds the Inspector card. When the circuit is off it shows `gui/readouts.py::IDLE`, and changing text goes in a `gui/panels.py::SteadyLabel`. A part whose card is one line of words has it in `gui/readouts.py::READOUTS`. The card shows in the Inspector of each board that the part is wired to.
 - `gui/panels.py::PropertyDialog` builds itself from the property list.
 - Live controls such as a slider, a button or the supply's knobs work while the simulation runs. The wiring does not change then. `sim/parts/base.py::Part.LIVE` names the properties that may change in a run.
 - On the map, `gui/canvas_items.py::DialItem` has the knobs, and any other place to press or drag comes from `gui/canvas_items.py::PartItem.handle_at`. `gui/circuit_canvas.py::CircuitScene.handle_under` asks for both.
@@ -72,7 +78,15 @@ Three rules for a part:
 - **Button:** `sim/parts/basic.py::ButtonPart` has four legs. The two of one side always connect. With only the first side wired it closes that side to ground, because old projects and quick circuits use one wire. `sim/parts/base.py::Part.fixed_connections` are the legs that always connect, and `sim/parts/basic.py::ButtonPart.internal_connections` adds what a press joins. A right click holds it down while the simulation runs.
 - **Diodes:** `sim/parts/diodes.py::DiodePart` loses a fixed voltage forward and a little more with the current. The Zener and TVS diodes also conduct backward from the voltage in their properties. `sim/stress.py` knows what each one stands.
 - **Resistor:** any value inside the limits of the class, with colour bands to three digits. Older names such as 2k2 still open. Its `watts` is one of the ratings that shops sell, and `sim/stress.py` burns it above that. A project without a rating gets 0.25 W.
-- **Drawings that follow a value:** `gui/component_art.py` fills the value and the bands into the pictures of resistors, diodes and capacitors. A resistor grows with its watts, is beige, blue with three digits, or grey from 1 W, and a white block from 5 W. `gui/canvas_items.py::PrintedItem` shows them.
+- **Drawings that follow a value:** `gui/component_art.py` fills the value and the bands into the pictures of resistors, diodes, capacitors and inductors. A resistor grows with its watts, is beige, blue with three digits, or grey from 1 W, and a white block from 5 W. `gui/canvas_items.py::PrintedItem` shows them.
+- **Inductor:** `sim/parts/inductors.py::InductorPart` is the second kind of part that `sim/transient.py::Charging` moves on in time. `sim/parts/base.py::Part.STORES` marks one, and its `companion`, `take` and `settled` say what it is during a step. How it is made follows from its value, so `gui/coil_items.py::InductorItem` has another drawing, size and place of its pins for each style.
+- **What a part stands:** a newer part names its limits itself in `sim/parts/base.py::Part.strain`, and `sim/stress.py` asks for them. `sim/parts/base.py::Part.HUNGRY` marks one whose current a pin cannot give.
+- **Light bulb:** `sim/parts/optical.py::LightBulbPart` has the temperature of its filament, which sets its resistance and its light. Cold it takes about ten times its current.
+- **Light sensors:** in `sim/parts/optical.py` the second path lets through what the light frees, and the first one only carries that number to `sim/circuit.py::solve`.
+- **NeoPixels:** `sim/parts/neopixels.py::PulseReader` tells a 1 from a 0 by the length of the pulse, as the chip does. On an Uno the edges of a data pin come the short way: `sim/engine.py::SimulatorEngine._pixel_at` finds the part, and `sim/parts/neopixels.py::NeoPixelPart.take_edges` works through them once a slice. `sim/parts/neopixels.py::NeoPixelPart.show` hands what is left to the next one in line. Colours are kept as they are sent, green first.
+- **Stepper motor:** `sim/parts/coils.py::Rotor` follows the coils that carry current, and loses steps when they run ahead. 4096 half steps are one turn. The set of motor and driver is a part of its own and needs four wires fewer.
+- **MQ gas sensors:** all but the MQ-2 and MQ-214 come from `sim/parts/probes.py::GAS_SERIES`, one row for each with the figures of its data sheet. They share the pins and the drawing of the MQ-2 module.
+- **VL53L1X:** `sim/parts/probes.py::Vl53l1xPart` keeps the registers that the libraries write and answers with a reading each time its period has passed. XSHUT at LOW switches it off, and a sketch may give it another address.
 - **Motors:** `sim/parts/motors.py::MotorPart` is a resistance that follows its speed, so the current is highest at the start. The picture turns slower than the motor, or the eye would see it stand still.
 - **Transistors:** `sim/parts/transistors.py::Transistor` has two paths, and the first one tells how far the second opens. `sim/circuit.py::solve` works both out together with everything around them. The LM317 is one too.
 - **Function generator:** `sim/parts/instruments.py::FunctionGeneratorPart` plans each step of a slow wave at its exact time. A faster one goes through its shape at a slower pace, with the right mean and peaks, and tells the oscilloscope its real frequency.
@@ -91,6 +105,6 @@ Three rules for a part:
 
 ## Checks
 
-`selftest/test_parts.py`, `selftest/test_components.py`, `selftest/test_chips.py` and `selftest/test_new_parts.py` for behavior, `selftest/test_uno_sketch.py::check_component_pictures` for pictures, `selftest/test_uno_sketch.py::check_property_menus` for Properties, `selftest/test_wiring.py::check_component_library` for the library.
+`selftest/test_parts.py`, `selftest/test_components.py`, `selftest/test_chips.py`, `selftest/test_new_parts.py` and `selftest/test_more_parts.py` for behavior, `selftest/test_uno_sketch.py::check_component_pictures` for pictures, `selftest/test_uno_sketch.py::check_property_menus` for Properties, `selftest/test_wiring.py::check_component_library` for the library.
 
 To add a part, follow `simulator-add-component`.

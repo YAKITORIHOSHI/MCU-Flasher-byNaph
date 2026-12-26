@@ -115,7 +115,8 @@ class Branch:
         self.control = control[0] if control else None  # a transistor: (the path that controls it, siemens, volts)
         self.mates = self,  # the paths that only make sense together, so all those of a transistor
         self.pins = first, second
-        self.store = part if part and part.STORES else None  # a capacitor lets nothing through once it is charged
+        # A capacitor lets nothing through once it is charged. Beside an inductor's wire lies the way of a spark.
+        self.store = part if part and part.STORES and index == 0 else None
         self.siemens = 0.0 if self.store else 1 / ohms
         self.on = part.switches.get(index, 1) if part else 1  # 0 while a transistor is off, or its (duty, frequency)
         self.flows = ()  # for each step of an AC cycle, or just one: [(share of the time, volts, amps), ...]
@@ -977,8 +978,8 @@ class PinHub:
                         return (rows[net], -charge) if net in rows else (apart.get(net.ref), net.source - charge)
 
                     # shortcut: PWM counts with its average here, use its states for an amplifier that must follow it.
-                    wires = [(*end(branch.a, store.volts if (store := branch.store) else 0.0), *end(branch.b),
-                              1 / store.OHMS if store else
+                    wires = [(*end(branch.a, store.companion(0)[1] if (store := branch.store) else 0.0), *end(branch.b),
+                              store.companion(0)[0] if store else
                               branch.siemens * (branch.on[0] if isinstance(branch.on, tuple) else branch.on), branch.drop)
                              for branch in branches]
                     found.append(solve(len(rows) + len(apart), wires, loads, controls_of(branches))[0][rows[net]])

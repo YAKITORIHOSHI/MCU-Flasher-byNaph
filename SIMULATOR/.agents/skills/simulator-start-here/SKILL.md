@@ -24,7 +24,7 @@ Paths are written from `mcu_simulator`.
 | ESP32 | `sim/esp32.py`, `gui/esp_session.py` | Board data and flash images, and the emulator process |
 | Radio | `esp32_link/link.c`, `sim/esp_link.py`, `sim/network.py`, `sim/bluetooth.py` | WiFi, Bluetooth, I2C and SPI of the ESP32 boards |
 | Window | `gui/main_window.py` | Joins the engine, canvas, panels, builds and projects |
-| Canvas | `gui/circuit_canvas.py`, `gui/canvas_items.py`, `gui/part_items.py`, `gui/component_art.py`, `gui/wire_routes.py` | The drawn circuit |
+| Canvas | `gui/circuit_canvas.py`, `gui/canvas_items.py`, `gui/part_items.py`, `gui/coil_items.py`, `gui/light_items.py`, `gui/probe_items.py`, `gui/component_art.py`, `gui/wire_routes.py` | The drawn circuit |
 | Schematic | `gui/schematic_view.py`, `gui/schematic_editor.py`, `gui/schematic_routes.py` | The Schematic tab |
 | AI | `gui/assistant.py`, `gui/assistant_commands.py`, `assistant/` | The AI tab, and what an assistant can do in the window |
 | Files and builds | `gui/schematic.py`, `gui/sketch_project.py`, `gui/board_sketches.py`, `gui/build_cache.py`, `gui/uno_sketch.py` | Projects, sketches, compiling |

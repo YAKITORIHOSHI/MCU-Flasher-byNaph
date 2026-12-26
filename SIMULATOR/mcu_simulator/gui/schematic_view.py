@@ -20,12 +20,16 @@ from sim.avr.machine import BOARD_PINS, UNO_3V3, UNO_GROUND, UNO_RESET, UNO_VCC,
 from sim.parts.basic import RESISTIVE_SENSORS, BreadboardPart, ResistorPart
 from sim.parts.batteries import BATTERIES
 from sim.parts.capacitors import CAPACITORS
+from sim.parts.coils import BARE_RELAYS, StepperDriverPart, StepperPart, StepperSetPart, VibrationMotorPart
 from sim.parts.diodes import DIODES
 from sim.parts.analog import Regulator
+from sim.parts.inductors import InductorPart
 from sim.parts.instruments import FunctionGeneratorPart
 from sim.parts.integrated import SUPPLIES, ACSupply, DCSupply, LogicIC
 from sim.parts.motors import MOTORS, RELAYS
+from sim.parts.neopixels import NEOPIXELS
 from sim.parts.segments import SevenSegmentPart
+from sim.parts.switches import DIP_SWITCHES
 from sim.parts.transistors import TRANSISTORS, Lm317Part
 from sim.parts.wireless import WIRELESS
 from sim.pinhub import MCU, board_pin
@@ -49,19 +53,25 @@ _LEAD_ART = {
     "diode-zener": "Diode-COM-Zener",
     "diode-tvs": "Diode-COM-Zener",
     **{part.KIND: f"Capacitor-IEEE-{'P' if part.POLARIZED else 'NonP'}olarized" for part in CAPACITORS},
+    "inductor": "Inductor-COM-Air",
+    "light-bulb": "Miscellaneous-COM-Lamp-Incandescent",
+    "photodiode": "Diode-COM-Photodiode",
+    "phototransistor": "Transistor-COM-Phototransitor",
     "button": "Switch-COM-Pushbutton-NO",
+    "tilt": "Switch-COM-SPST",
     "slide-switch": "Switch-COM-SPDT",
     "npn": "Transistor-COM-BJT-NPN",
     "pnp": "Transistor-COM-BJT-PNP",
-    "nmos": "Transistor-COM-MOSFET-N-Enhancement",
-    "pmos": "Transistor-COM-MOSFET-P-Enhancement",
+    "tip120": "Transistor-COM-Darlington-NPN",
+    **dict.fromkeys(("nmos", "nmos-small"), "Transistor-COM-MOSFET-N-Enhancement"),
+    **dict.fromkeys(("pmos", "pmos-small"), "Transistor-COM-MOSFET-P-Enhancement"),
     "photoresistor": "Resistor-IEEE-Photoresistor",
     "flex": "Resistor-IEEE-Rheostat",
     "force": "Resistor-IEEE-Rheostat",
     "battery-9v": "Source-COM-Battery-Multiple",
     "battery-aa": "Source-COM-Battery-Single",
     "battery-cr2032": "Source-COM-Battery-Single",
-    **{motor.KIND: "Motor-COM-DC" for motor in MOTORS},
+    **{motor.KIND: "Motor-COM-DC" for motor in (*MOTORS, VibrationMotorPart)},
     "pot": "Resistor-IEEE-Potentiometer",
     "buzzer": "Audio-COM-Buzzer",
     DCSupply.KIND: "Source-COM-DC",
@@ -71,10 +81,11 @@ _LEAD_ART = {
 # Where a symbol's pins are, from its middle, when they are not on its left, right and bottom side in that order.
 _LEADS = {
     "slide-switch": {"C": (-1, 0), "1": (1, -.5), "2": (1, .5)},
-    **{kind: {"B": (-1, 0), up: (1 / 3, -1), down: (1 / 3, 1)} for kind, up, down in (("npn", "C", "E"), ("pnp", "E", "C"))},
-    **{kind: {"G": (-1, 0), up: (1 / 3, -1), down: (1 / 3, 1)} for kind, up, down in (("nmos", "D", "S"), ("pmos", "S", "D"))},
+    "phototransistor": {"C": (1 / 3, -1), "E": (1 / 3, 1)},
+    **{kind: {"B": (-1, 0), up: (1 / 3, -1), down: (1 / 3, 1)} for kind, up, down in (("npn", "C", "E"), ("pnp", "E", "C"), ("tip120", "C", "E"))},
+    **{kind: {"G": (-1, 0), up: (1 / 3, -1), down: (1 / 3, 1)} for kind, up, down in (("nmos", "D", "S"), ("pmos", "S", "D"), ("nmos-small", "D", "S"), ("pmos-small", "S", "D"))},
 }
-_MODULE_ART = {"ldr": "Resistor-IEEE-Photoresistor", "rgbled": "Diode-COM-LED"}
+_MODULE_ART = {"ldr": "Resistor-IEEE-Photoresistor", "rgbled": "Diode-COM-LED", "usb-cable": "Connector-COM-USB"}
 
 _PIN_LABELS = {
     UNO_3V3: "3.3V", UNO_RESET: "RESET", 0: "D0 / RX", 1: "D1 / TX",
@@ -85,7 +96,9 @@ _REFERENCES = {"resistor": "R", "ldr": "R", "pot": "R", "led": "D", "rgbled": "D
                **{diode.KIND: "D" for diode in DIODES}, **{capacitor.KIND: "C" for capacitor in CAPACITORS},
                "button": "SW", "slide-switch": "SW", "servo": "M", "servo-360": "M", "buzzer": "BZ", "header-8": "J",
                **{part.KIND: "R" for part in RESISTIVE_SENSORS}, **{part.KIND: "Q" for part in TRANSISTORS},
-               **{part.KIND: "M" for part in MOTORS}, **{part.KIND: "K" for part in RELAYS},
+               "inductor": "L", "light-bulb": "LA", "photodiode": "D", "phototransistor": "Q", "usb-cable": "JP",
+               **{part.KIND: "SW" for part in DIP_SWITCHES}, "tilt": "SW", **{part.KIND: "D" for part in NEOPIXELS},
+               **{part.KIND: "M" for part in (*MOTORS, VibrationMotorPart, StepperPart, StepperSetPart)}, **{part.KIND: "K" for part in (*RELAYS, *BARE_RELAYS)},
                **{part.KIND: "BT" for part in BATTERIES}, FunctionGeneratorPart.KIND: "V",
                **{supply.KIND: "V" for supply in SUPPLIES}}
 
@@ -257,7 +270,7 @@ def _device_symbol(part, reference):
     if isinstance(part, Lm317Part):
         pads = {pin: ((part.id, pin), label, str(number)) for number, (pin, label) in enumerate(part.PINS, 1)}
         return _boxed_symbol(f"{reference} · LM317", "ic-regulator", [pads["IN"], pads["ADJ"]], [pads["OUT"]], 90)
-    name = part.spec().partition(",")[0] if isinstance(part, (ResistorPart, *CAPACITORS)) else part.LABEL
+    name = part.spec().partition(",")[0] if isinstance(part, (ResistorPart, InductorPart, *CAPACITORS)) else part.LABEL
     title = f"{reference} · {name}"
     if kind in SERVO_KINDS:
         pins = []
@@ -286,12 +299,15 @@ def _device_symbol(part, reference):
                 for key, direction in zip(keys, (QPointF(-1, 0), QPointF(1, 0), QPointF(0, 1)))]
         return _Symbol(title, kind, QRectF(-half, -half, SYMBOL_SIZE, SYMBOL_SIZE), pins,
                        rotation=90 if kind == "button" else 0)
-    if isinstance(part, (*RELAYS, SevenSegmentPart)):  # its contacts are on the other side
+    if isinstance(part, (*RELAYS, *BARE_RELAYS, SevenSegmentPart, StepperDriverPart, *DIP_SWITCHES)):  # its contacts are on the other side
         sides = [], []
+        contacts = ("B",) if isinstance(part, DIP_SWITCHES) else ("NO", "COM", "NC") if kind != "uln2003" else ("A", "B", "C", "D")
         for key in part.terminals():
-            sides[key.startswith(("NO", "COM", "NC"))].append(((part.id, key), key, ""))
+            sides[key.startswith(contacts)].append(((part.id, key), key, ""))
         return _boxed_symbol(title, kind, *sides, max(138, 20 + QFontMetricsF(QFont()).horizontalAdvance(title)))
-    return _boxed_symbol(title, kind, [((part.id, key), key, "") for key in part.terminals()], [], 138)
+    names = {"V+": "VCC"} if kind == "usb-cable" else {}
+    width = max(138, 20 + QFontMetricsF(QFont()).horizontalAdvance(title)) if names else 138
+    return _boxed_symbol(title, kind, [((part.id, key), names.get(key, key), "") for key in part.terminals()], [], width)
 
 
 def _layout_devices(boards, devices, pin_nets, supply_nets, direct):

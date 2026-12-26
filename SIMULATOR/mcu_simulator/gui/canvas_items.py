@@ -48,14 +48,14 @@ UNO_ART = BOARD_ART / "Arduino-UNO-R3" / "arduino-uno-r3.svg"
 PART_ART = MODEL_ART / "COMPONENTS"
 # The parts that show one picture. Its file names the pins and says where they are.
 PICTURES = {
-    "rgbled": "LED/rgb-led", "button": "BASIC/pushbutton", "button-pressed": "BASIC/pushbutton-pressed", "buzzer": "BASIC/buzzer",
+    "rgbled": "LED/rgb-led", "button": "BASIC/pushbutton", "button-pressed": "BASIC/pushbutton-pressed",
     "ldr": "SENSORS/photoresistor-module", "dht22": "SENSORS/dht22", "servo-connector": "SERVO/servo-connector", "socket": "BASIC/pin-socket",
     **{f"led-{size}{lit}": f"LED/led-{size}{lit}" for size in ("3mm", "5mm") for lit in ("", "-lit")},
 }
 
 PIN_NAMES = {
     "button": {"P": "1.l", "P2": "1.r", "C": "2.r", "C2": "2.l"},
-    "ldr": {"S": "AO"}, "buzzer": {"S": "2", "GND": "1"},
+    "ldr": {"S": "AO"},
     "servo": {"SIG": "PWM", "VCC": "V+", "GND": "GND"},
     "dht22": {"DATA": "SDA"},
 }
@@ -289,6 +289,7 @@ class PartItem(StressMarks, QGraphicsObject):
     PLUGS = True  # its pins fit the holes of a breadboard
     TURN = 45  # degrees that one press of R turns it
     DRAWS_LEGS = False  # draw_body() leads its legs to where the pins are
+    ANIMATED = False  # it is drawn as often as the window can
     LOOKS = ("cols", "rows", "horn", "watts")  # the properties that change its outline
 
     def __init__(self, part, parent=None):
@@ -824,13 +825,6 @@ class CapacitorItem(PrintedItem):
         return component_art.capacitor(name, value, volts, room)
 
 
-class BuzzerItem(PartItem):
-    def draw_body(self, painter, rect):
-        super().draw_body(painter, rect)
-        if self.part.state()["active"]:
-            _light_glow(painter, rect.center(), QColor(theme.accent()), rect.width() * 0.5, 0.20)
-
-
 def servo_readout(state: dict) -> str:
     if not state["powered"]:
         return "No power"
@@ -1102,7 +1096,6 @@ PART_ITEM_CLASSES = {
     "resistor": ResistorItem,
     **{diode.KIND: DiodeItem for diode in DIODES},
     **dict.fromkeys(CapacitorItem.CASES, CapacitorItem),
-    "buzzer": BuzzerItem,
     "servo": ServoItem,
     "servo-360": ServoItem,
     "dht11": ModuleItem,
@@ -2264,4 +2257,4 @@ class WireItem(QGraphicsItem):
             painter.drawEllipse(QPointF(x, y), 4, 4)
 
 
-from gui import part_items  # noqa: E402,F401  the parts with moving pieces, which add themselves to PART_ITEM_CLASSES
+from gui import coil_items, light_items, part_items, probe_items  # noqa: E402,F401  they add their parts to PART_ITEM_CLASSES

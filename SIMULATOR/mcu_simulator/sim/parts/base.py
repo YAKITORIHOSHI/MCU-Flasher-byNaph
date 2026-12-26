@@ -40,9 +40,10 @@ class Part:
     LOAD_AMPS, SUPPLY_MIN = 0.0, 0.0  # a typical supply current, from the datasheet
     GIVES = False  # a supply, so its readings are what it delivers
     STACKS = False  # a battery: on the plus of another supply it adds to it
-    STORES = False  # a capacitor: what lies between its terminals holds a charge
+    STORES = False  # a capacitor or an inductor: its first path remembers. See `sim/transient.py`
     LEADS = ()  # the properties that bring others along, see follow()
     LIVE = ()  # the properties that a person changes on the map or in the Inspector while the circuit runs
+    HUNGRY = False  # a coil or a filament, which can take more than a pin of a board gives
     WATCHES = False  # acts at the moment when a charging net gets to one of its thresholds()
 
     def __init__(self, pid: str, props: dict | None = None):
@@ -141,6 +142,10 @@ class Part:
     def load_amps(self, volts: float) -> float:
         """What it draws from ``volts`` at its supply pins, on top of what conducts through it."""
         return self.LOAD_AMPS if volts >= self.SUPPLY_MIN else 0.0
+
+    def strain(self, engine):
+        """What wears it out, beside too high a supply: (title, where, reading, warning, damage, unit), ..."""
+        return ()
 
     def on_current(self, pins, flow, strength: float, nominal: float, cycles: int) -> None:  # noqa: B027
         """What a diode of this part carries now, as [(share of the time, volts, amps), ...], on a supply of

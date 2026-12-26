@@ -5,7 +5,7 @@ description: How MCU Simulator models electricity. Covers nets, the circuit solv
 
 # The electrical model
 
-The model aims for results a person would recognise from a bench. Kirchhoff's current law gives the voltages and currents, capacitors keep a charge through time, and there are no coils. Simplifications are marked in the code with a comment that starts with "shortcut:" and says what a better model would need. Keep that habit, so nobody mistakes an estimate for a fact.
+The model aims for results a person would recognise from a bench. Kirchhoff's current law gives the voltages and currents, capacitors keep a charge and inductors a current through time, and the coils of relays and motors are plain resistances. Simplifications are marked in the code with a comment that starts with "shortcut:" and says what a better model would need. Keep that habit, so nobody mistakes an estimate for a fact.
 
 ## Nets
 

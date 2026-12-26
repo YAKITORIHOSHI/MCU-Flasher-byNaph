@@ -81,8 +81,8 @@ class Wave:
                 return False
         old = dict(kept[1])
         return all(group in old and all(
-            abs(volts - before) < ALIKE_CHARGE + 3 * abs(amps) / (CLOCK_HZ * store.farads)
-            for store, (volts, amps), (before, _) in zip(group.stores, state[-1], old[group][-1])) for group, state in step[1])
+            abs(now[store.KEEPS] - before[store.KEEPS]) < ALIKE_CHARGE + 3 * abs(now[1 - store.KEEPS]) / (CLOCK_HZ * store.size)
+            for store, now, before in zip(group.stores, state[-1], old[group][-1])) for group, state in step[1])
 
     def _carries(self, net) -> bool:
         """Whether current flows here. An end that hangs behind an open button takes any voltage, another in each cycle."""

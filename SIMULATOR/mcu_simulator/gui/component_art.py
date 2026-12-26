@@ -1,4 +1,4 @@
-"""The drawings of resistors, diodes and capacitors. They carry what a real one has printed on it, and its size.
+"""The drawings of resistors, diodes, capacitors and inductors. They carry what a real one has printed on it, and its size.
 
 Each picture is a file of the parts folder with places such as {volts} to fill in. A function here gives its finished text,
 and `gui/canvas_items.py` turns that into a picture and keeps it.
@@ -60,3 +60,22 @@ def capacitor_code(farads: float) -> str:
 def capacitor(name: str, value: str, volts: str, room: int) -> str:
     """``room`` is how many characters of the value fit in full size."""
     return _filled(f"CAPACITORS/{name}", value=value, volts=volts, scale=f"{min(1.0, room / len(value)):.2f}")
+
+
+INDUCTOR_TURNS = {"air": (3, 5, 7, 9), "ring": (10, 14, 18, 22)}  # a coil has a picture for each number of turns
+
+
+@lru_cache(maxsize=128)
+def inductor(style: str, value: str, rating: str, bands: tuple[str, ...], amps: float, turns: int) -> str:
+    """How it is made follows from its value, and the thickness of its wire from the current it is made for."""
+    if style == "axial":
+        return _filled("INDUCTORS/axial", **{f"band{at}": band for at, band in enumerate(bands, 1)})
+    name = style
+    room, most, space = {"drum": ((31, 28), (9, 6.5), 0), "ring": ((24, 22), (7.5, 6.5), 44), "iron": ((48, 46), (12, 8.5), 0)}.get(style, ((1, 1), (1, 1), 31))
+    if style in INDUCTOR_TURNS:
+        turns = min(INDUCTOR_TURNS[style], key=lambda number: abs(number - turns))
+        name = f"{style}-{turns}-turns"
+    wide = min(5.0, max(1.4, 2.2 * amps ** .35), space / turns)
+    sizes = [f"{min(top, wide_enough / (.62 * len(text))):.1f}" for text, wide_enough, top in zip((value, rating), room, most)]
+    return _filled(f"INDUCTORS/{name}", value=value, rating=rating, valuesize=sizes[0], ratingsize=sizes[1],
+                   wide=f"{wide:.2f}", edge=f"{wide + 1:.2f}", shine=f"{wide * .3:.2f}")

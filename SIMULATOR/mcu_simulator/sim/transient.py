@@ -1,9 +1,10 @@
-"""Joined nets that hold a capacitor. Their voltages follow its charge through time.
+"""Joined nets that hold a capacitor or an inductor. Their voltages follow its charge or its current through time.
 
 Every other circuit settles at once, so `sim/pinhub.py` solves it once per change. A capacitor remembers, so its group is
 solved again and again in small steps (backward Euler: during a step a capacitor is a source of its present voltage behind
 its own resistance and step / capacitance). The charge that leaves one capacitor arrives in the others exactly, which is
-what makes smoothing, voltage doublers and charge pumps come out right.
+what makes smoothing, voltage doublers and charge pumps come out right. An inductor is the same with its present current.
+Both say what they are during a step in ``companion``, and ``take`` what it did to them.
 """
 
 from math import expm1, inf, log
@@ -18,7 +19,6 @@ MOST_STEPS = 200  # for one advance, however long it waited
 # Step its real edges if someone measures the ripple of fast PWM.
 SHORTEST_PERIOD = CLOCK_HZ // 2000
 SHORT_PHASE = 16_000  # cycles, 1 ms. Meters take a step of an AC cycle that is shorter as a whole, once it has passed
-STILL_AMPS = 1e-11  # nothing charges any more
 STILL_VOLTS = 2e-6  # a PWM cycle that ends this close to where it began repeats itself
 
 
@@ -39,6 +39,8 @@ class Charging:
         self._grown = 0
         self._cycle, self._before = [], None  # the steps of the present PWM cycle, and the charges it began with
         self._wave = []  # the steps since the AC supply's last one, however often someone looked in between
+        self._coils = tuple(store for store in self.stores if store.KEEPS)  # those that hold a current, not a voltage
+        self.stretch = 1.0  # how much slower than in reality fast PWM goes here
         self._gates = tuple((1, 0) for _ in branches)  # for each branch: how long it is on in each period
         self.due = self.end = None  # when a net gets to the threshold of a part, and that part's terminal
 
@@ -49,8 +51,13 @@ class Charging:
     def follow(self, hub, held, now) -> None:
         """Take over what drives the group from now on."""
         held = sorted(held, key=lambda net: net.nid)
+        # The current of a coil would swing too far in a cycle that is longer than the real one. Everything here is slower
+        # by as much then, so each cycle has its real shape and only the way there takes longer.
+        self.stretch = 1.0 if not self._coils else max(
+            [1.0, *(pwm[1] * SHORTEST_PERIOD / CLOCK_HZ for pwm in (*(net.pwm for net in held), *(branch.on for branch in self.branches))
+                    if isinstance(pwm, tuple) and pwm[1])])
         shape = (tuple((net.nid, net.ref) for net in held), tuple((net.pull_up, net.pull_down) for net in self.nets),
-                 tuple(branch.siemens for branch in self.branches))
+                 tuple(branch.siemens for branch in self.branches), self.stretch)
         volts = (*((net.source, net.high, net.pwm) for net in held), *(branch.on for branch in self.branches))
         phase = next((net.phase for net in held if net.phase is not None), None)
         if self._wave and self.phase is not None:
@@ -97,21 +104,29 @@ class Charging:
         slow = self._slowness(conducting)
         return slow * expm1(min(step / slow, 30.0))
 
+    def _seconds(self, span) -> float:
+        """How long a step of so many cycles is for the stores."""
+        return span / (CLOCK_HZ * self.stretch)
+
     def _slowness(self, conducting) -> float:
-        """The time constant of the only capacitor, in cycles."""
+        """The time constant of the only capacitor or inductor, in cycles."""
         inverse, _, _ = self._matrices.get((inf, conducting)) or self._matrix(inf, conducting)
         (a, _, b, _, _, store), = (term for term in self._terms if term[5] is not None)
         ohms = sum(sign * inverse[row][col] for row, col, sign in ((a, a, 1), (b, b, 1), (a, b, -1), (b, a, -1))
                    if row is not None and col is not None)
-        return max(1e-9, CLOCK_HZ * store.farads * (store.OHMS + ohms))
+        if store.KEEPS:  # its own resistance was part of what this measured, beside everything else
+            around = 1 / max(1e-12, 1 / max(1e-12, ohms) - 1 / store.OHMS)
+            return max(1e-9, CLOCK_HZ * self.stretch * store.size / (store.OHMS + around))
+        return max(1e-9, CLOCK_HZ * store.size * (store.OHMS + ohms))
 
     def _matrix(self, step, conducting):
         if len(self._matrices) > 400:
             self._matrices.clear()
         span = self._span(step, conducting)
         limited = [(index, *control) for index, control in self._controls.items() if conducting[index] == 2]
+        seconds = self._seconds(span)
         siemens = [0.0 if not on or on == 2 and index in self._controls else branch.siemens if branch.store is None else
-                   1 / (branch.store.OHMS + span / (CLOCK_HZ * branch.store.farads))
+                   branch.store.companion(seconds)[0]
                    for index, (branch, on) in enumerate(zip(self.branches, conducting))]
         matrix = [[self._base[row] if row == col else 0.0 for col in range(self._size)] for row in range(self._size)]
         for (a, _, b, *_), value in zip(self._terms, siemens):
@@ -135,8 +150,8 @@ class Charging:
         """The voltages that drive the group at this moment, and 0 for an end without a source, which finds it at -1."""
         return [*(high if not period or now % period < on else 0.0 for high, on, period in self._drives), 0.0]
 
-    def _readings(self, volts, inverse, siemens, conducting):
-        pushed = self._rest[:]
+    def _readings(self, volts, inverse, siemens, conducting, span):
+        pushed, seconds = self._rest[:], self._seconds(span)
         for index, (other, value, over) in self._controls.items():
             if conducting[index] == 2:
                 (a, _, b, *_), (_, from_c, _, from_d, *_) = self._terms[index], self._terms[other]
@@ -147,7 +162,7 @@ class Charging:
                     pushed[b] += push
         for (a, from_a, b, from_b, drop, store), value in zip(self._terms, siemens):
             if value:
-                push = value * (volts[from_a] - volts[from_b] - (drop if store is None else store.volts))
+                push = value * (volts[from_a] - volts[from_b] - (drop if store is None else store.companion(seconds)[1]))
                 if a is not None:
                     pushed[a] -= push
                 if b is not None:
@@ -156,8 +171,9 @@ class Charging:
         return nodes, [volts[from_a] + (0.0 if a is None else nodes[a]) - volts[from_b] - (0.0 if b is None else nodes[b])
                        for a, from_a, b, from_b, _, _ in self._terms]
 
-    def _amps(self, siemens, across, conducting) -> list:
-        amps = [value * (volts_across - (term[4] if term[5] is None else term[5].volts))
+    def _amps(self, siemens, across, conducting, span) -> list:
+        seconds = self._seconds(span)
+        amps = [value * (volts_across - (term[4] if term[5] is None else term[5].companion(seconds)[1]))
                 for term, value, volts_across in zip(self._terms, siemens, across)]
         for index, (other, value, over) in self._controls.items():
             if conducting[index] == 2:
@@ -172,8 +188,8 @@ class Charging:
             if len(self._rests) > 100:
                 self._rests.clear()
             inverse, siemens, _ = self._matrices.get((inf, self._conducting)) or self._matrix(inf, self._conducting)
-            nodes, across = self._readings(volts, inverse, siemens, self._conducting)
-            found = self._rests[key] = nodes, across, self._amps(siemens, across, self._conducting)
+            nodes, across = self._readings(volts, inverse, siemens, self._conducting, inf)
+            found = self._rests[key] = nodes, across, self._amps(siemens, across, self._conducting, inf)
         return found
 
     def _solve(self, step, now):
@@ -187,7 +203,7 @@ class Charging:
                             for index, (term, shut, on) in enumerate(zip(self._terms, closed, self._conducting))])
         for attempt in range(80):
             inverse, siemens, span = self._matrices.get((step, conducting)) or self._matrix(step, conducting)
-            nodes, across = self._readings(volts, inverse, siemens, conducting)
+            nodes, across = self._readings(volts, inverse, siemens, conducting, span)
             # A diode that conducts next to nothing goes on, or a floating group would switch it back and forth.
             wanted = [shut and (term[4] <= 0 or value > term[4] + (-1e-9 if on else 1e-9))
                       for term, value, on, shut in zip(self._terms, across, conducting, closed)]
@@ -204,7 +220,7 @@ class Charging:
                 conducting = (*conducting[:turn], wanted[turn], *conducting[turn + 1:])
         if conducting != self._conducting:
             self._conducting, self.due = conducting, None
-        return nodes, across, self._amps(siemens, across, conducting), span
+        return nodes, across, self._amps(siemens, across, conducting, span), span
 
     def expect(self, thresholds) -> None:
         """Work out when the first of these is reached: [(row of the net, volts, the terminal that waits for it), ...]."""
@@ -270,8 +286,7 @@ class Charging:
             self.nodes, across, amps, span = self._solve(step, self.time)
             for (*_, store), flowing in zip(self._terms, amps):
                 if store is not None:
-                    store.volts += flowing * span / (CLOCK_HZ * store.farads)
-                    store.amps = flowing
+                    store.take(flowing, self._seconds(span))
             if span != step:  # all voltages and currents move together, so their average over the step is known too
                 _, volts_then, amps_then = self._at_rest(self.time)
                 across = [then + (value - then) * span / step for value, then in zip(across, volts_then)]
@@ -292,12 +307,12 @@ class Charging:
             # A look in the middle of a charging pulse would take its peak for the whole step.
             if self.phase is None or sum(step for step, _, _ in steps) > SHORT_PHASE:
                 self._record(steps)
-            self.still = self.phase is None and all(abs(store.amps) < STILL_AMPS for store in self.stores)
+            self.still = self.phase is None and all(store.settled for store in self.stores)
         return True
 
     def _end_cycle(self) -> None:
         cycle, self._cycle = self._cycle, []
-        charges = [store.volts for store in self.stores]
+        charges = [store.amps if store.KEEPS else store.volts for store in self.stores]
         if sum(step for step, _, _ in cycle) == self.period:
             self._record(cycle)
             self.still = self._before is not None and all(
