@@ -167,6 +167,18 @@ def test_batteries():
         engine.set_live(False)
         assert engine.planned_power(())[MCU].issue or runs
 
+    # An LED on batteries alone, without any board, stays dark before Play and after Stop.
+    lamp = [*row, (("b3", "V+"), ("d", "A")), (("d", "K"), ("b0", "GND"))]
+    engine = SimulatorEngine()
+    engine.set_live(False)
+    engine.replace_circuit([*(create_part("battery-aa", pid) for pid in four), create_part("led", "d")], lamp, board_keys={})
+    for live in (False, True, False):
+        engine.set_live(live)
+        engine.set_wires(engine.wires)
+        settle(engine, .1)
+        engine.parts["d"].sample_light(engine.cpu_cycles())
+        assert (engine.parts["d"].state()["display_brightness"] > 0) == live == (engine.parts["b0"].amps > 0), (live, engine.parts["d"].state())
+
     # A battery on top of a bench supply adds to it, and one below the ground makes a negative voltage.
     engine = bench({"s": ("dc-supply", {"voltage": 5}), "b": ("battery-9v", {}), "l": resistor(1000)},
                    [(("s", "GND"), G), (("s", "V+"), ("b", "GND")), (("b", "V+"), ("l", "1")), (("l", "2"), G)])
