@@ -101,6 +101,54 @@ This is a part of `simulator-user-rules`. Current, power and damage are in `simu
 - **Guard:** `selftest/test_new_parts.py::test_transistors`.
 - **Ours:** 2N2222, 2N2907, IRLZ44N and IRF9540N, which open as far as their base current or gate voltage tells.
 
+### The inductor looks like what its value needs
+
+- **Asked:** 2026-12-26, with a picture of an inductance of 100 and a list of units from pH to GH, "Please do add indictor too, change appearance depending on the specs."
+- **Where:** `sim/parts/inductors.py::InductorPart`, `gui/coil_items.py::InductorItem` and `gui/component_art.py::inductor`.
+- **Guard:** `selftest/test_more_parts.py::test_inductor` and `selftest/test_wiring.py::check_added_parts`.
+- **Ours:** an air coil below 1 µH, then one with color bands like a resistor, a drum, a ring for more than 1.5 A, and a coil on an iron core from 0.1 H. Its wire is thicker for more current. Cut off without a diode, it makes the high voltage of a real one.
+
+### Power parts: Darlington, small MOSFETs and bare relays
+
+- **Asked:** 2026-12-26, "I want these:" with a list of NPN, PNP, small signal and power MOSFETs of both kinds, TIP120, a relay SPDT and one DPDT, two regulators and an H-bridge.
+- **Where:** `sim/parts/transistors.py::TRANSISTORS` and `sim/parts/coils.py::BARE_RELAYS`.
+- **Guard:** `selftest/test_more_parts.py::test_power_switches`.
+- **Ours:** the small ones are the 2N7000 and the BS250. The coil of a bare relay needs a transistor, and breaks a pin that feeds it.
+
+### More switches, sensors and lights
+
+- **Asked:** 2026-12-26, "Vibration Motor with Vibration animation, Ambient Light Sensor [Phototransistor], Photodiode, DIP Switch DPST(Red 1 Switch)|SPST x4(Blue x4 Switches)| SPST x6 (RED x6 Switches), Tilt Sensor, Temperature Sensor(Sliding Bar), and Soil Sensor(Sliding Bar too)." Then "IR Sensor (Distance Sensor) and a ToF = Time-Of-Flight sensor VL53L1X. TAKE NOTE THAT THIS CAN DETECT MORE ACCURATE AND FURTHER", and a picture with a light bulb, NeoPixels, rings of 12, 16 and 24 and strips of 4 to 20.
+- **Where:** `sim/parts/optical.py`, `sim/parts/switches.py`, `sim/parts/probes.py`, `sim/parts/neopixels.py` and `sim/parts/coils.py::VibrationMotorPart`.
+- **Guard:** `selftest/test_more_parts.py::main` and `selftest/test_wiring.py::check_added_parts`.
+- **Ours:** the temperature sensor is a TMP36 and the IR one a GP2Y0A21, which sees 10 to 80 cm with a few percent of error. The VL53L1X sees 4 to 400 cm to the millimetre.
+
+### A NeoPixel is a white square with a round window
+
+- **Asked:** 2026-12-26, with a picture: a white square, four grey pads at its sides, and a round window that shows the chip and its parts.
+- **Where:** `gui/light_items.py::NeoPixelItem` with its drawings, and `gui/light_items.py::paint_pixel` for its light.
+- **Guard:** `selftest/test_wiring.py::check_added_parts`.
+
+### The whole MQ series of gas sensors
+
+- **Asked:** 2026-12-26, "This is the GAS SENSOR SERIES SO ADD IT TOO", with a picture of the MQ-2 to 9, 131, 135 to 138 and 214.
+- **Where:** `sim/parts/probes.py::GAS_SERIES` and `sim/parts/probes.py::Mq214Part`.
+- **Guard:** `selftest/test_more_parts.py::test_gas`.
+- **Ours:** each has the curve of its main gas. The MQ-214 is the bare can, so its heater and its load resistor are wired as with a real one.
+
+### The stepper motor and its driver, singly and as one
+
+- **Asked:** 2026-12-26, with a photo of a 28BYJ-48 and its green ULN2003 board, "Add these two separately and grouped so meaning two types."
+- **Where:** `sim/parts/coils.py::STEPPERS`.
+- **Guard:** `selftest/test_more_parts.py::test_steppers`.
+- **Ours:** the plug of the motor lines up with the socket of the driver. The set has the plug in already.
+
+### The buzzer shows what it does, and there is a cut USB cable
+
+- **Asked:** 2026-12-26, "I need a buzzer too, it does not need to produce sound but have it animated when triggered. I need this too, maybe user wants to use the MCU Simulator to create their blueprints right?" with a USB-A cable whose four wires are bare, and its symbol.
+- **Where:** `gui/coil_items.py::BuzzerItem`, `sim/parts/batteries.py::UsbCablePart` and `gui/schematic_view.py`.
+- **Guard:** `selftest/test_wiring.py::check_added_parts` and `selftest/test_more_parts.py::test_usb_cable`.
+- **Ours:** the buzzer trembles and waves leave it, closer together for a higher tone. The cable gives 5 V and 0.5 A, as if its plug were in a computer.
+
 ### Motors, resistive sensors, displays, batteries and relays
 
 - **Asked:** 2026-12-26, with a picture: "Add these DC Motor, Hobby Gearmotor, Photoresistor(the sliding should be present when only slected too). Also improved the design." Then: "Add the 3 Pin Ultrasonic Sensor too" and "MORE: Add Slide Switch, 7-Segment Hex Display and 7-Segment Clock Display, 9v & 1.5v & a Coin Cell 3V battery, IR Sensor and IR Remote, Flex and Force Sensor, 8-Pin Header, Gas Sensor, and a Relay Module & 4 to 16 Relay Channel(Confugurable)."
@@ -127,7 +175,7 @@ This is a part of `simulator-user-rules`. Current, power and damage are in `simu
 - **Asked:** 2026-12-25, "The circuit simulator should have knowledge on step-up when diode and capacitor comes together - with that said add the well known type of capacitors on the components."
 - **Where:** `sim/transient.py::Charging`, `sim/pinhub.py::PinHub` and `sim/parts/capacitors.py::CAPACITORS`.
 - **Guard:** `selftest/test_components.py::test_capacitors`.
-- **Ours:** ceramic, film, electrolytic, tantalum and supercapacitor, with a rating that breaks them and a polarity where the real one has it. There are no coils.
+- **Ours:** ceramic, film, electrolytic, tantalum and supercapacitor, with a rating that breaks them and a polarity where the real one has it. Coils came on 2026-12-26, see the inductor.
 
 ### Resistors have a power rating
 

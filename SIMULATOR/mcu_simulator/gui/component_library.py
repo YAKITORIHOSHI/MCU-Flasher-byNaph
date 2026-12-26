@@ -13,14 +13,18 @@ from sim.esp32 import ESP_BOARDS
 from sim.parts import CATALOG, create_part
 from sim.parts.analog import ANALOG_MODELS, REGULATORS
 from sim.parts.basic import BREADBOARD_VARIANTS, BreadboardPart
-from sim.parts.batteries import BATTERIES
+from sim.parts.batteries import BATTERIES, UsbCablePart
 from sim.parts.capacitors import CAPACITORS
+from sim.parts.coils import BARE_RELAYS, STEPPERS, VibrationMotorPart
 from sim.parts.diodes import DIODES
 from sim.parts.meter import MultimeterPart
 from sim.parts.instruments import INSTRUMENTS
 from sim.parts.integrated import MODELS
 from sim.parts.motors import MOTORS, RELAYS
+from sim.parts.neopixels import NEOPIXELS
+from sim.parts.probes import GAS_SERIES
 from sim.parts.segments import SEGMENT_DISPLAYS
+from sim.parts.switches import DIP_SWITCHES
 from sim.parts.transistors import TRANSISTORS, Lm317Part
 from sim.parts.wireless import WIRELESS
 from sim.power import ATTINYS
@@ -39,16 +43,19 @@ def _chips() -> dict:
 
 CATEGORIES = {
     "Boards": ("board:uno", *(f"board:{key}" for key in ESP_BOARDS), *(f"board:{key}" for key in reversed(ATTINYS))),
-    "Basic": ("led", "rgbled", "resistor", "button", "slide-switch", "pot", "buzzer", "header-8"),
+    "Basic": ("led", "rgbled", "resistor", "button", "slide-switch", "pot", *(part.KIND for part in DIP_SWITCHES), "inductor", "buzzer", "header-8"),
     "Capacitors": tuple(capacitor.KIND for capacitor in CAPACITORS),
     "Diodes": tuple(diode.KIND for diode in DIODES),
     "Transistors": tuple(part.KIND for part in TRANSISTORS),
     **_chips(),
-    "Sensors": ("photoresistor", "ldr", "dht11", "dht22", "hcsr04", "ping", "pir", "gas", "flex", "force", "ir-receiver", "ir-remote"),
+    "Lights": ("light-bulb", *(part.KIND for part in NEOPIXELS)),
+    "Sensors": ("photoresistor", "ldr", "phototransistor", "photodiode", "dht11", "dht22", "tmp36", "soil", "hcsr04", "ping", "ir-distance", "vl53l1x", "pir",
+                "tilt", "flex", "force", "ir-receiver", "ir-remote"),
+    "Gas sensors": ("gas", *(part.KIND for part in GAS_SERIES), "gas-mq214"),
     "Displays": ("oled", "lcd", "lcd-i2c", "tft-gmt130", *(part.KIND for part in SEGMENT_DISPLAYS)),
-    "Motors and relays": ("servo", "servo-360", *(part.KIND for part in (*MOTORS, *RELAYS))),
+    "Motors and relays": ("servo", "servo-360", *(part.KIND for part in (*MOTORS, VibrationMotorPart, *STEPPERS, *RELAYS, *BARE_RELAYS))),
     "Wireless": tuple(part.KIND for part in WIRELESS),
-    "Power": ("dc-supply", "ac-supply", *(part.KIND for part in (*BATTERIES, *REGULATORS, Lm317Part))),
+    "Power": ("dc-supply", "ac-supply", *(part.KIND for part in (*BATTERIES, UsbCablePart, *REGULATORS, Lm317Part))),
     "Instruments": (MultimeterPart.KIND, *(part.KIND for part in INSTRUMENTS)),
     "Breadboards": (*(cls.KIND for cls in BREADBOARD_VARIANTS), BreadboardPart.KIND),
 }
@@ -56,7 +63,7 @@ CATEGORIES = {
 
 # The filter lists the categories under these headings.
 FILTERS = {
-    "Components": ("Basic", "Capacitors", "Diodes", "Transistors", *_chips(), "Sensors", "Displays", "Motors and relays", "Wireless"),
+    "Components": ("Basic", "Capacitors", "Diodes", "Transistors", *_chips(), "Lights", "Sensors", "Gas sensors", "Displays", "Motors and relays", "Wireless"),
     "Boards and power": ("Boards", "Breadboards", "Power", "Instruments"),
 }
 ALL = "All components"

@@ -29,7 +29,7 @@ from PySide6.QtWidgets import (
 )
 
 from gui import schematic, theme
-from gui.canvas_items import (BOARD_ART, BitTrain, BoardItem, ICItem, POWER_WIRE_COLOR, WireItem, _flow_badge, _resolution,
+from gui.canvas_items import (BOARD_ART, BitTrain, BoardItem, ICItem, POWER_WIRE_COLOR, WireItem, _flow_badge, _resolution, make_part_item,
                               supply_reading)
 from gui.circuit_canvas import CircuitScene, TracePoint
 from gui.main_window import MainWindow
@@ -3285,6 +3285,72 @@ def check_printed_parts() -> None:
     print("Resistors, diodes and capacitors show their own value and size")
 
 
+def check_added_parts(app) -> None:
+    """The parts of the second list have a drawing for each pin, a card, and what a person moves on them works on the map."""
+    from gui.component_library import CATEGORIES
+    from gui.light_items import pixel_color
+    from gui.readouts import READOUTS
+    window = ghost_window()
+    try:
+        scene, view = window.scene, window.view
+        viewport, left = view.viewport(), Qt.MouseButton.LeftButton
+
+        def point(item, spot):
+            view.centerOn(item)
+            return view.mapFromScene(item.mapToScene(spot))
+
+        # An inductor becomes another part with its value, and keeps its wires.
+        coil = scene.part_items[window._add_part("inductor", QPointF(700, 100))]
+        kept = scene.wire((coil.part.id, "1"), (MCU, "GND1"))
+        looks = []
+        for unit, amount, rating, style in ("nH", 200, 1, "air"), ("uH", 100, 1, "axial"), ("mH", 4.7, .5, "drum"), ("mH", 1, 5, "ring"), ("H", 2, 1, "iron"):
+            window._set_properties(coil.part.id, {"unit": unit, "inductance": amount, "rating": rating})
+            app.processEvents()
+            coil.refresh()
+            assert coil.part.style == style and kept in scene.wire_items
+            assert all(pad.pos.x() % 5 == pad.pos.y() % 5 == 0 and coil.body_bounds().contains(pad.pos) for pad in coil.pads())
+            ElementTree.fromstring(coil.art())
+            looks.append((coil.part.SIZE, coil.art()))
+        assert len({size for size, _ in looks}) == 5, "Each style has its own size"
+        window._set_properties(coil.part.id, {"rating": 8})
+        assert coil.art() != looks[-1][1], "More current needs a thicker wire"
+
+        # A click on a lever of a DIP switch moves that one, also in a run.
+        switch, tilt, eye = (scene.part_items[window._add_part(kind, QPointF(x, 500))] for kind, x in (("dip-spst-4", 700), ("tilt", 900), ("vl53l1x", 1200)))
+        window._update_circuit_editing(editable=False)
+        for name, area in switch._levers():
+            QTest.mouseClick(viewport, left, pos=point(switch, area.center()))
+            assert switch.part.props[name], name
+        QTest.mouseClick(viewport, left, pos=point(switch, switch._levers()[1][1].center()))
+        assert switch.part.state()["on"] == (True, False, True, True)
+        window._update_circuit_editing(editable=True)
+        for item, prop, value in (tilt, "tilt", 60.0), (eye, "distance", 250.0):
+            item.part.set_prop("show_control", True)
+            item.refresh()
+            before = item.grip()
+            item.part.set_prop(prop, value)
+            assert item.control_shown and item.grip() != before and item.handle_at(item.grip()) == "grip"
+            assert abs(item.settings_at("grip", item.grip())[prop] - value) < 1
+
+        # Every one of them can be placed, has a card with words, and is drawn again while it moves.
+        added = [kind for kind in dict.fromkeys(kind for kinds in CATEGORIES.values() for kind in kinds) if kind in READOUTS or kind.startswith(("gas-", "neopixel"))]
+        assert len(added) > 30
+        for kind in added:
+            part = create_part(kind, "x")
+            item = make_part_item(part)
+            assert all(pad.pos.x() % 5 == pad.pos.y() % 5 == 0 for pad in item.pads()), kind
+            assert {pad.name for pad in item.pads()} == set(part.terminals()), kind
+            assert kind not in READOUTS or READOUTS[kind](part), kind
+        assert pixel_color(0, 0, 0)[1] == 0 and pixel_color(255, 0, 0)[0].red() == 255 and pixel_color(255, 0, 0)[0].green() < 60
+        assert pixel_color(10, 10, 10)[1] < pixel_color(200, 200, 200)[1]
+        for kind in "neopixel-ring-12", "stepper", "uln2003", "light-bulb", "buzzer", "vibration-motor":
+            uid = window._add_part(kind, QPointF(2000, 500))
+            assert uid in scene._animated_parts, kind
+        print("The added parts have their drawings, cards and controls")
+    finally:
+        close_fixture(window)
+
+
 def check_phone_screen() -> None:
     """The phone's screen has room for the name of each board that another one is connected to, and counts what is left over."""
     from types import SimpleNamespace
@@ -3608,7 +3674,7 @@ CHECKS = (
     check_terminal_alignment,
     check_supply_controls,
     check_sensor_controls,
-    check_new_instruments,
+    check_new_instruments, check_added_parts,
     check_rightward_wiring,
     check_rotated_led_wiring,
     check_connections,

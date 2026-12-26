@@ -262,6 +262,9 @@ class Currents:
         if (waves := self._waves_of.get(uid)) and (not isinstance(part, LogicIC) or isinstance(part, OptocouplerIC)):
             shown = [(volts.shown(), amps.shown(), volts.mean(amps)) for _, volts, amps in waves]
             (volts, ac), _, _ = max(shown, key=lambda row: abs(row[0][0]))
+            if part.STORES and part.KEEPS:
+                (volts, ac), (amps, _), watts = shown[0]
+                return Reading(volts, amps, abs(watts), ac)
             if part.STORES:  # it gives back what it took, so a whole cycle only costs what its own resistance loses
                 (_, _, amps), = waves
                 return Reading(volts, amps.shown()[0], abs(volts * amps.mean()) + part.OHMS * amps.mean(amps), ac)

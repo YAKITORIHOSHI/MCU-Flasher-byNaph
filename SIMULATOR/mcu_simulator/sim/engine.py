@@ -22,6 +22,7 @@ from .metering import Currents
 from .parts import Part
 from .parts.analog import Regulator
 from .parts.integrated import SUPPLIES, DCSupply, LogicIC
+from .parts.neopixels import NeoPixelPart
 from .pinhub import IDLE_SIEMENS, PinHub, I2CBus, MCU, board_pin, native_pin
 from .isp import BAUD, MISO, MOSI, SCK, ChipLoader, Upload
 from .power import (ATTINYS, BOARD_AMPS, KEEPS_RUNNING, SERVO_KINDS, BoardPower, input_limits, resolve_power,
@@ -53,6 +54,8 @@ class UnoState:
         self.machine: AVRMachine | None = None
         self.i2c: list[SoftI2C] = []  # on the pins that the sketch moves itself
         self.quiet = frozenset()  # their pins, where nothing but the I2C devices needs to see a transfer
+        self.pixels = {}  # pin: the NeoPixel at the other end of its wire, which takes the edges on the short way
+        self.moved = set()  # those pins that changed since the nets heard of them
         self.light = LightOutput(freq)
         self.firmware_path: str | None = None
         self.firmware_format: str | None = None
@@ -719,7 +722,36 @@ class SimulatorEngine:
             uno.machine.spi.sink = None
             if (found := self._spi_display(uno)) is not None:
                 self._spi_lines.append((uno.machine.spi, *found))
+            uno.pixels = {num: part for num in uno.chip.PINS if (part := self._pixel_at((MCU, board_pin(uno.uid, num)))) is not None}
+        for part in self.parts.values():
+            if isinstance(part, NeoPixelPart):
+                part.next_in_line = self._pixel_at((part.id, "DOUT"))
+                part.direct = any(part in uno.pixels.values() for uno in self._loaded())
         self._pass_spi()
+
+    def _pixel_at(self, start):
+        """The NeoPixel whose DIN is at the other end of this wire, also behind a resistor or a level shifter."""
+        net = self.hub.nets.get(self.hub.term_net.get(start))
+        while net is not None:
+            others = [other for other in net.ends if other != start]
+            part = self.parts.get(others[0][0]) if len(others) == 1 else None
+            if isinstance(part, NeoPixelPart):
+                return part if others[0][1] == "DIN" else None
+            if part is not None and part.KIND == "resistor" and part.resistance <= 2000:
+                start = part.id, "2" if others[0][1] == "1" else "1"
+            elif isinstance(part, LogicIC) and (output := part.repeats(others[0][1])) is not None:
+                start = part.id, output
+            else:
+                return None
+            net = self.hub.nets.get(self.hub.term_net.get(start))
+        return None
+
+    def esp_pixels(self, uid, pin, data: bytes) -> None:
+        """The colors that an ESP32's RMT sent on a pin. Its pulses are too short for the samples of its pins."""
+        if self.powered(uid) and (part := self._pixel_at((MCU, board_pin(uid, pin)))) is not None:
+            part.on_esp_bus = True
+            part.show(data)
+            self.hub.sent[MCU, board_pin(uid, pin)] = f"{data[-1]:08b}" if data else "0"
 
     def _wire_soft_i2c(self, uno) -> None:
         """Find the I2C parts on any two pins of a board, for a sketch that moves the lines itself."""
@@ -860,6 +892,11 @@ class SimulatorEngine:
             diffs = value ^ old
             ddr = port.last_ddr
             for num, mask, key in pins:
+                if num in uno.pixels and ddr & mask and self.hub.mcu[key]["mode"] == "out":
+                    if diffs & mask:  # far too many edges for the nets, which hear of the last one
+                        uno.pixels[num].edges.append((uno.machine.cpu.cycles, bool(value & mask)))
+                        uno.moved.add(num)
+                    continue
                 if num in uno.quiet and any(busy) or spi.moving and spi.sink is not None and num in spi_pins:
                     continue
                 if diffs & mask or bool(ddr & mask) != (self.hub.mcu[key]["mode"] == "out"):
@@ -1229,6 +1266,10 @@ class SimulatorEngine:
             executed += delta
             self._tick_parts(part_cycles)
             self._pass_spi()
+            for uno in unos:
+                if uno.moved:
+                    moved, uno.moved = uno.moved, set()
+                    self._refresh_mcu_pin_states(uno, moved)
             for uno in unos:
                 spi, twi = uno.machine.spi, uno.machine.twi
                 if spi.sent is not None:

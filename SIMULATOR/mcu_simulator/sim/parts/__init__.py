@@ -13,6 +13,7 @@ from .sensors import ContinuousServoPart, ServoPart, Dht11Part, Dht22Part, Hcsr0
 from .displays import Ssd1306Part, Hd44780Part, I2cLcdPart, TftPart
 from .diodes import DIODES
 from .capacitors import CAPACITORS
+from .inductors import INDUCTORS
 from .meter import MultimeterPart
 from .integrated import DCSupply, LogicIC
 from .analog import REGULATORS
@@ -21,6 +22,11 @@ from .batteries import BATTERIES
 from .instruments import INSTRUMENTS
 from .motors import MOTORS, RELAYS
 from .segments import SEGMENT_DISPLAYS
+from .optical import OPTICAL
+from .switches import DIP_SWITCHES
+from .probes import PROBES
+from .coils import STEPPERS
+from .neopixels import NEOPIXELS
 from .infrared import INFRARED
 from .wireless import WIRELESS
 

@@ -89,11 +89,24 @@ def stress_readings(engine):
             hub.term_net.get((MCU, board_pin(uid, "5V"))), hub.term_net.get((MCU, board_pin(uid, "3V3"))))), default=0.0)
         return max((supply.most_amps if supply is not None else usb for supply in supplies), default=0.0)
 
+    def feeding_pins(branch):
+        """A pin of a board that has to feed a motor, a coil or a filament by itself."""
+        amps = branch.mean(lambda volts, amps: abs(amps)) * 1000
+        for net in (branch.a, branch.b):
+            for kind, key in net.ends:
+                if kind == MCU and isinstance(native_pin(key), int) and hub.mcu[key]["mode"] == "out":
+                    board = engine.board_of(key)
+                    record(board, "Overcurrent", pin_name(engine.board_keys[board], native_pin(key)), amps, PIN_AMPS * 1000, PIN_AMPS * 1000, "mA")
+
     for part in engine.parts.values():
         if part.broken:
             continue
         uid = part.id
         nets = hub.term_net
+        for reading in part.strain(engine):
+            record(uid, *reading)
+        for branch in hub.part_branches.get(uid, ()) if part.HUNGRY else ():
+            feeding_pins(branch)
         if part.KIND == "resistor":
             for branch in hub.part_branches.get(uid, ()):
                 record(uid, "Overheating", "Resistor", branch.mean(lambda volts, amps: volts * amps),
@@ -105,12 +118,7 @@ def stress_readings(engine):
         elif isinstance(part, MotorPart):
             for branch in hub.part_branches.get(uid, ()):
                 record(uid, "Overvoltage", "Motor", abs(branch.mean(lambda volts, amps: volts)), part.WARN_VOLTS, part.MOST_VOLTS, "V")
-                amps = branch.mean(lambda volts, amps: abs(amps)) * 1000
-                for net in (branch.a, branch.b):  # a pin of a board that has to turn a motor by itself
-                    for kind, key in net.ends:
-                        if kind == MCU and isinstance(native_pin(key), int) and hub.mcu[key]["mode"] == "out":
-                            board = engine.board_of(key)
-                            record(board, "Overcurrent", pin_name(engine.board_keys[board], native_pin(key)), amps, PIN_AMPS * 1000, PIN_AMPS * 1000, "mA")
+                feeding_pins(branch)
         elif part.KIND in ("led", "rgbled", "seven-segment"):
             most = part.props.get("most_ma", 20)
             for branch in hub.part_branches.get(uid, ()):

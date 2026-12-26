@@ -18,6 +18,7 @@ from sim.parts.analog import REGULATORS
 from sim.parts.basic import RESISTIVE_SENSORS
 from sim.parts.infrared import KEYS
 from sim.parts.instruments import DIVISIONS, VOLTS
+from sim.parts.probes import GAS_SERIES
 from sim.parts.transistors import Lm317Part
 
 ModuleItem.ART |= {
@@ -116,8 +117,10 @@ class Controlled:
 class SliderControl(Controlled):
     """A slider above the part, upright however the part is turned."""
     LONG = 96
-    SLIDERS = {"ldr": "lux", "photoresistor": "lux", "flex": "bend", "force": "force", "gas": "ppm"}
-    COLORS = {"lux": ("#39414b", "#ffc93c"), "bend": ("#8fb7d9", "#2b6cb0"), "force": ("#9fd8c4", "#0f7f63"), "ppm": ("#9ccf9f", "#c2562e")}
+    SLIDERS = {"ldr": "lux", "photoresistor": "lux", "flex": "bend", "force": "force", "gas": "ppm", "gas-mq214": "ppm",
+               **{part.KIND: "ppm" for part in GAS_SERIES}, "phototransistor": "lux", "photodiode": "lux", "tilt": "tilt", "tmp36": "celsius", "soil": "moisture"}
+    COLORS = {"lux": ("#39414b", "#ffc93c"), "bend": ("#8fb7d9", "#2b6cb0"), "force": ("#9fd8c4", "#0f7f63"), "ppm": ("#9ccf9f", "#c2562e"),
+              "tilt": ("#c9d3da", "#5b7384"), "celsius": ("#4aa3e0", "#e0503a"), "moisture": ("#c79a62", "#2f83c9")}
 
     @property
     def _prop(self) -> str:
@@ -202,6 +205,34 @@ class SliderControl(Controlled):
             painter.setBrush(ink)
             painter.drawEllipse(left, 2.5, 2.5)
             painter.drawEllipse(right, 6.5, 6.5)
+        elif self._prop == "tilt":  # a can that stands, and one that lies
+            painter.setPen(QPen(ink, 1.2))
+            painter.setBrush(QColor("#cfd8dd"))
+            painter.drawRoundedRect(QRectF(left.x() - 4, -7, 8, 14), 2, 2)
+            painter.drawRoundedRect(QRectF(right.x() - 7, -4, 14, 8), 2, 2)
+        elif self._prop == "celsius":  # ice and fire
+            painter.setPen(QPen(low.darker(115), 1.4, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
+            for step in range(6):
+                painter.drawLine(left, left + 6.5 * QPointF(math.cos(step * math.pi / 3), math.sin(step * math.pi / 3)))
+            painter.setPen(Qt.PenStyle.NoPen)
+            for color, size in ((high, 1.0), (QColor("#ffc04a"), .55)):
+                flame = QPainterPath(right + QPointF(0, -8 * size + 1))
+                flame.cubicTo(right + QPointF(2, -3) * size, right + QPointF(7, 0) * size, right + QPointF(4.5, 5))
+                flame.cubicTo(right + QPointF(2.5, 7.5), right + QPointF(-2.5, 7.5), right + QPointF(-4.5, 5))
+                flame.cubicTo(right + QPointF(-6.5, 1) * size, right + QPointF(-2, -1) * size, right + QPointF(0, -8 * size + 1))
+                painter.setBrush(color)
+                painter.drawPath(flame)
+        elif self._prop == "moisture":  # cracked ground and a drop
+            painter.setPen(QPen(low.darker(140), 1.4, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin))
+            for crack in (((-6, 4), (-2, 0), (-3, -5)), ((-2, 0), (3, 2), (6, -2)), ((3, 2), (2, 6))):
+                painter.drawPolyline([left + QPointF(*point) for point in crack])
+            drop = QPainterPath(right + QPointF(0, -7.5))
+            drop.cubicTo(right + QPointF(2, -3), right + QPointF(5.5, -.5), right + QPointF(5.5, 2.5))
+            drop.cubicTo(right + QPointF(5.5, 8.5), right + QPointF(-5.5, 8.5), right + QPointF(-5.5, 2.5))
+            drop.cubicTo(right + QPointF(-5.5, -.5), right + QPointF(-2, -3), right + QPointF(0, -7.5))
+            painter.setPen(Qt.PenStyle.NoPen)
+            painter.setBrush(high)
+            painter.drawPath(drop)
         else:
             painter.setPen(pen)
             painter.setBrush(Qt.BrushStyle.NoBrush)

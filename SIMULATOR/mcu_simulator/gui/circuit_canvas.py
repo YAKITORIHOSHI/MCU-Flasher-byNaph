@@ -289,7 +289,7 @@ class CircuitScene(QGraphicsScene):
         part.canvas_position = item.pos().toTuple()
         self.addItem(item)
         self.part_items[part.id] = item
-        if isinstance(item, (LedItem, RgbLedItem, ServoItem, OledItem, TftItem, SegmentItem, MotorItem, GearmotorItem)):  # drawn as often as the window can
+        if isinstance(item, (LedItem, RgbLedItem, ServoItem, OledItem, TftItem, SegmentItem, MotorItem, GearmotorItem)) or item.ANIMATED:  # drawn as often as the window can
             self._animated_parts[part.id] = item
         self._route_wires()
         self.changed.emit()

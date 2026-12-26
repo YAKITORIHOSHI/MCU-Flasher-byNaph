@@ -1,0 +1,310 @@
+"""The parts of the second list of 2026-12-26 in circuits that people build with them: the inductor, light, DIP switches,
+probes, gas sensors, bare relays, the stepper motor, NeoPixels, the distance sensors, and the SD card.
+Run it with names to do only those: test_more_parts.py inductor steppers
+"""
+
+from __future__ import annotations
+
+import math
+import sys
+from pathlib import Path
+
+from test_new_parts import FREQ, G, MCU, V, bench, near, out, programmed, settle
+
+from sim.parts import CATALOG
+from sim.parts.neopixels import NEOPIXELS
+from sim.parts.probes import GAS_SERIES
+
+
+SKETCHES = Path(__file__).parent / "sketches"
+
+
+def powered(part, plus="VCC", ground="GND"):
+    return [(V, (part, plus)), (G, (part, ground))]
+
+
+def loaded(engine, name):
+    engine.load_firmware(SKETCHES / f"{name}.hex")
+    engine.start()
+    return engine
+
+
+def seconds(engine, time):
+    engine.run_slice(round(FREQ * time))
+
+
+def volts(engine, part, pin):
+    return engine.hub.volts((part, pin))
+
+
+def test_inductor():
+    """Its current climbs and falls as the formula says, it smooths fast PWM, and its spark needs a diode."""
+    engine = programmed(bench({"r": ("resistor", {"ohms": 100}), "l": ("inductor", {"inductance": 1, "unit": "H", "rating": 1})},
+                              [(9, ("r", "1")), (("r", "2"), ("l", "1")), (("l", "2"), G)]))
+    coil = engine.parts["l"]
+    assert near(coil.OHMS, 20) and coil.style == "iron"
+    out(engine, 9)
+    seconds(engine, .008)
+    high = engine.hub.volts(("r", "1"))
+    assert near(coil.amps, high / 120 * (1 - math.exp(-.96)), .04), coil.amps
+    seconds(engine, .1)
+    assert near(coil.amps, high / 120, .02)
+    out(engine, 9, 0)
+    seconds(engine, .008)
+    assert near(coil.amps, high / 120 * math.exp(-.96), .06), coil.amps
+
+    # A buck converter: 40 % of 5 V at the Uno's fastest PWM give 2 V behind the coil.
+    engine = programmed(bench({"l": ("inductor", {"inductance": 330}), "c": ("capacitor-electrolytic", {}), "r": ("resistor", {"ohms": 100})},
+                              [(9, ("l", "1")), (("l", "2"), ("c", "+")), (("c", "-"), G), (("r", "1"), ("c", "+")), (("r", "2"), G)]))
+    engine.hub.mcu_update(9, mode="out", level=1, duty=.4, freq=62_500)
+    seconds(engine, .6)
+    assert near(engine.parts["c"].volts, 2.0, .03), engine.parts["c"].volts
+
+    # A transistor cuts its current. A diode beside it lets that fade, and without one the voltage jumps far above the supply.
+    for diode in True, False:
+        parts = {"s": ("dc-supply", {"voltage": 9}), "b": ("resistor", {"ohms": 1000}), "q": ("npn", {}),
+                 "l": ("inductor", {"inductance": 100, "unit": "mH", "rating": .5})}
+        wires = [(9, ("b", "1")), (("b", "2"), ("q", "B")), (("q", "E"), G), (("s", "GND"), G), (("s", "V+"), ("l", "1")), (("l", "2"), ("q", "C"))]
+        if diode:
+            parts["d"], wires = ("diode", {}), [*wires, (("d", "A"), ("q", "C")), (("d", "K"), ("s", "V+"))]
+        engine = programmed(bench(parts, wires))
+        out(engine, 9)
+        seconds(engine, .2)
+        before = engine.parts["l"].amps
+        out(engine, 9, 0)
+        spike = 0.0
+        for _ in range(40):
+            seconds(engine, 5e-6)
+            engine.hub.charge()
+            spike = max(spike, volts(engine, "q", "C"))
+        left = engine.parts["l"].amps
+        assert before > .5 and (left > .5 * before and spike < 11 if diode else left < .01 * before and spike > 100), (diode, before, left, spike)
+
+    looks = {engine.parts["l"].style}
+    for value, unit, rating in (100, "nH", 1), (100, "uH", 1), (10, "mH", .5), (470, "uH", 5), (2, "H", .3), (1, "GH", .1), (1, "pH", 1):
+        part = CATALOG["inductor"]("x", {"inductance": value, "unit": unit, "rating": rating})
+        looks.add(part.style)
+        assert part.conductors()[0][2] > 0 and part.SIZE
+    assert looks == {"air", "axial", "drum", "ring", "iron"}
+
+
+def test_light():
+    """The bulb is bright at its rated voltage, dim below it, burns out above, and a cold one takes much more current."""
+    def lit(supply, seconds=.6, **props):
+        engine = bench({"s": ("dc-supply", {"voltage": supply}), "b": ("light-bulb", {"volts": 6.0, "watts": 3.0} | props)},
+                       [(("s", "V+"), ("b", "1")), (("s", "GND"), ("b", "2"))])
+        settle(engine, .004, .001)
+        first = engine.hub.part_branches["b"][0].mean(lambda volts, amps: amps)
+        settle(engine, seconds, .001)
+        return engine.parts["b"], first
+    bulb, first = lit(6)
+    assert near(bulb.light, 1, .15) and near(bulb.taken, 3, .06) and first > 1, (bulb.light, bulb.taken, first)
+    assert 0 < lit(4)[0].light < .4 and lit(1)[0].light < .02
+    assert lit(12, 3.2)[0].broken
+    engine = bench({"b": ("light-bulb", {})}, [(9, ("b", "1")), (("b", "2"), G)])
+    out(engine, 9)
+    settle(engine, 1.5)
+    assert MCU in engine.damaged_boards  # a pin cannot feed it
+
+    # The phototransistor and the photodiode against 10 kΩ and 100 kΩ.
+    for kind, plus, minus, ohms in ("phototransistor", "C", "E", 10_000), ("photodiode", "K", "A", 100_000):
+        engine = bench({"p": (kind, {"lux": 0.0}), "r": ("resistor", {"ohms": ohms})}, [(V, ("p", plus)), (("p", minus), ("r", "1")), (("r", "2"), G)])
+        seen = []
+        for lux in 0, 25, 50, 75, 100:
+            engine.set_slider("p", "lux", float(lux))
+            engine.run_slice(1)
+            while engine.inbox:
+                engine.inbox.popleft()()
+            settle(engine, .01)
+            seen.append(volts(engine, "r", "1"))
+        assert seen == sorted(seen) and seen[0] < .05 and seen[-1] > 4.4 and seen[1] < seen[2] < 2.6, (kind, seen)
+    engine = bench({"p": ("photodiode", {"lux": 80.0}), "r": ("resistor", {"ohms": 1_000_000})}, [(("p", "A"), ("r", "1")), (("p", "K"), G), (("r", "2"), G)])
+    settle(engine, .01)
+    assert .3 < volts(engine, "r", "1") < .5  # a small solar cell
+
+
+def test_switches():
+    """Each lever joins its own two pins, the double one two pairs, and the tilt sensor opens when it leans."""
+    for kind, levers, contacts in ("dip-spst-4", 4, 4), ("dip-spst-6", 6, 6), ("dip-dpst", 1, 2):
+        engine = bench({"d": (kind, {})}, [(V, ("d", f"A{n}")) for n in range(1, contacts + 1)] + [((1 + n), ("d", f"B{n}")) for n in range(1, contacts + 1)])
+        for n in range(1, contacts + 1):
+            engine.hub.mcu_update(1 + n, mode="in", pull=False)
+        part = engine.parts["d"]
+        assert len(part.LIVE) == levers and set(part.prop_defs()) == set(part.LIVE) and len(part.terminals()) == 2 * contacts
+        part.set_prop(f"s{levers}", True)
+        engine.run_idle(.01)
+        engine._rewire_if_dirty()
+        joined = [n for n in range(1, contacts + 1) if engine.hub.term_net["d", f"A{n}"] == engine.hub.term_net["d", f"B{n}"]]
+        assert joined == ([1, 2] if levers == 1 else [levers]), (kind, joined)
+    engine = bench({"t": ("tilt", {}), "r": ("resistor", {"ohms": 10_000})}, [(V, ("t", "1")), (("t", "2"), ("r", "1")), (("r", "2"), G)])
+    settle(engine, .01)
+    assert volts(engine, "r", "1") > 4.5
+    engine.parts["t"].set_prop("tilt", 60.0)
+    engine._rewire_if_dirty()
+    settle(engine, .01)
+    assert volts(engine, "r", "1") < .1
+
+
+def test_probes():
+    engine = bench({"t": ("tmp36", {"celsius": 25.0}), "s": ("soil", {"moisture": 0.0})}, [*powered("t"), *powered("s"), (18, ("t", "OUT")), (19, ("s", "SIG"))])
+    assert near(engine.hub.pin_voltage(18), .75)
+    engine.parts["t"].set_prop("celsius", -40.0)
+    assert near(engine.hub.pin_voltage(18), .1)
+    wet = []
+    for moisture in 0, 30, 60, 100:
+        engine.parts["s"].set_prop("moisture", float(moisture))
+        wet.append(engine.hub.pin_voltage(19))
+    assert wet == sorted(wet) and wet[0] < .1 and wet[-1] > 4, wet
+    engine = bench({"t": ("tmp36", {})}, [(V, ("t", "VCC")), (18, ("t", "OUT"))])  # no ground
+    settle(engine, .01)
+    assert not engine.parts["t"].powered
+
+
+def test_gas():
+    """More gas moves AO the way of the data sheet, DO follows its trimmer, and the bare can needs its heater."""
+    assert len(GAS_SERIES) == 12
+    for part in GAS_SERIES:
+        engine = bench({"g": (part.KIND, {})}, [*powered("g"), (18, ("g", "AO")), (2, ("g", "DO"))])
+        seen = []
+        for share in 0, .1, .4, 1:
+            engine.parts["g"].set_prop("ppm", share * part.ppm.maximum)
+            seen.append(engine.hub.pin_voltage(18))
+        rising = part.SLOPE < 0
+        assert seen == sorted(seen, reverse=not rising) and abs(seen[-1] - seen[0]) > .3 and max(seen) < 5, (part.LABEL, seen)
+        engine.parts["g"].set_prop("threshold", (seen[0] + seen[-1]) / 2)
+        assert engine.parts["g"].state()["alarm"] is rising
+    engine = bench({"g": ("gas-mq214", {"ppm": 5000.0}), "r": ("resistor", {"ohms": 10_000})},
+                   [(("g", "A"), V), (("g", "B"), ("r", "1")), (("r", "2"), G), (("g", "H2"), G), (("g", "H1"), ("s", "V+")), (("s", "GND"), G)][:4])
+    settle(engine, .02)
+    cold = volts(engine, "r", "1")
+    engine = bench({"g": ("gas-mq214", {"ppm": 5000.0}), "r": ("resistor", {"ohms": 10_000})},
+                   [(("g", "A"), V), (("g", "B"), ("r", "1")), (("r", "2"), G), (("g", "H2"), G), (("g", "H1"), V)])
+    settle(engine, .02)
+    assert cold < .1 and near(volts(engine, "r", "1"), 2.27, .06), (cold, volts(engine, "r", "1"))
+
+
+def test_power_switches():
+    """A TIP120 and the two small MOSFETs switch, and the bare relays move on their coil's voltage only."""
+    engine = bench({"b": ("resistor", {"ohms": 1000}), "q": ("tip120", {}), "s": ("dc-supply", {"voltage": 12}), "l": ("resistor", {"ohms": 12, "watts": 25.0})},
+                   [(9, ("b", "1")), (("b", "2"), ("q", "B")), (("q", "E"), G), (("s", "GND"), G), (("s", "V+"), ("l", "1")), (("l", "2"), ("q", "C"))])
+    out(engine, 9)
+    settle(engine, .05)
+    assert near(engine.parts["q"].amps, .9, .06) and volts(engine, "q", "C") < 1.2, engine.parts["q"].state()
+    out(engine, 9, 0)
+    settle(engine, .01)
+    assert engine.parts["q"].amps < 1e-3
+    engine = bench({"q": ("nmos-small", {}), "l": ("resistor", {"ohms": 100, "watts": 1.0})}, [(9, ("q", "G")), (("q", "S"), G), (("l", "2"), ("q", "D")), (V, ("l", "1"))])
+    out(engine, 9)
+    settle(engine, .01)
+    assert volts(engine, "q", "D") < .3
+    engine = bench({"q": ("pmos-small", {}), "l": ("resistor", {"ohms": 1000})}, [(9, ("q", "G")), (("q", "S"), V), (("l", "1"), ("q", "D")), (G, ("l", "2"))])
+    for level, wanted in (1, 0), (0, 5):
+        out(engine, 9, level)
+        settle(engine, .01)
+        assert abs(volts(engine, "l", "1") - wanted) < .4
+
+    for kind, poles in ("relay-spdt", ("",)), ("relay-dpdt", ("1", "2")):
+        engine = bench({"k": (kind, {}), "b": ("resistor", {"ohms": 1000}), "q": ("npn", {}), "d": ("diode", {})},
+                       [(9, ("b", "1")), (("b", "2"), ("q", "B")), (("q", "E"), G), (V, ("k", "COIL1")), (("k", "COIL2"), ("q", "C")),
+                        (("d", "K"), ("k", "COIL1")), (("d", "A"), ("k", "COIL2")), *((V, ("k", f"COM{pole}")) for pole in poles)])
+        relay, net = engine.parts["k"], engine.hub.term_net
+        settle(engine, .05)
+        assert not relay.on
+        out(engine, 9)
+        settle(engine, .05)
+        engine._rewire_if_dirty()
+        assert relay.on and all(net["k", f"COM{pole}"] == net["k", f"NO{pole}"] != net["k", f"NC{pole}"] for pole in poles)
+        out(engine, 9, 0)
+        settle(engine, .05)
+        assert not relay.on
+        engine = bench({"k": (kind, {})}, [(9, ("k", "COIL1")), (("k", "COIL2"), G)])
+        out(engine, 9)
+        settle(engine, 3)
+        assert (MCU in engine.damaged_boards) is (kind == "relay-spdt")  # the coil of the double one takes just under 40 mA
+
+
+def test_vibration():
+    engine = bench({"s": ("dc-supply", {"voltage": 3}), "m": ("vibration-motor", {})}, [(("s", "V+"), ("m", "M+")), (("s", "GND"), ("m", "M-"))])
+    settle(engine, .5)
+    state = engine.parts["m"].state()
+    assert state["shake"] > .9 and near(state["rpm"], 12_000, .12) and .04 < state["amps"] < .06, state
+    engine.set_live(False)
+    assert not engine.parts["m"].state()["shake"]
+
+
+def test_usb_cable():
+    """The bare end of a USB cable gives 5 V between red and black, and its data wires carry nothing."""
+    engine = bench({"u": ("usb-cable", {}), "r": ("resistor", {"ohms": 100, "watts": .5})}, [(("u", "V+"), ("r", "1")), (("u", "GND"), ("r", "2"))])
+    settle(engine, .05)
+    assert near(engine.parts["u"].amps, .05) and set(engine.parts["u"].terminals()) == {"V+", "D-", "D+", "GND"}
+    engine = bench({"u": ("usb-cable", {})}, [(("u", "V+"), V), (("u", "GND"), G)])
+    engine.set_usb_power(())
+    settle(engine, .05)
+    assert engine.powered(MCU)
+
+
+def test_steppers():
+    """The Stepper library turns the motor by its number of steps, through the board and as one set."""
+    pins = tuple(enumerate((8, 9, 10, 11), 1))
+    motor = [(("d", a), ("m", b)) for a, b in zip("ABCD", ("BLUE", "PINK", "YELLOW", "ORANGE"))] + [(("d", "COM"), ("m", "RED"))]
+    for parts, wires, uid in (({"d": ("uln2003", {}), "m": ("stepper", {})}, [*((pin, ("d", f"IN{n}")) for n, pin in pins), *powered("d"), *motor], "m"),
+                              ({"m": ("stepper-set", {})}, [*((pin, ("m", f"IN{n}")) for n, pin in pins), *powered("m")], "m")):
+        engine = loaded(bench(parts, wires), "stepper")
+        seconds(engine, 1.0)
+        assert float(engine.usb_reading(MCU).split(" · ")[2].split()[0]) > .1, engine.usb_reading(MCU)
+        seconds(engine, .8)
+        assert near(engine.parts[uid].state()["angle"], 45, .01) and not engine.damaged_boards, engine.parts[uid].state()
+    engine = bench({"m": ("stepper", {})}, [(8, ("m", "BLUE")), (V, ("m", "RED"))])
+    out(engine, 8, 0)
+    settle(engine, 1.5)
+    assert MCU in engine.damaged_boards
+
+
+def test_neopixels():
+    """Adafruit's library lights a ring behind a resistor, and one strip after the other. Without power they stay dark."""
+    counts = sorted(part.COUNT for part in NEOPIXELS)
+    assert counts == [1, 4, 6, 8, 10, 12, 12, 16, 16, 20, 24]
+    engine = loaded(bench({"r": ("resistor", {"ohms": 330}), "ring": ("neopixel-ring-12", {}), "a": ("neopixel-strip-4", {}), "b": ("neopixel-strip-6", {}), "off": ("neopixel", {})},
+                          [(6, ("r", "1")), (("r", "2"), ("ring", "DIN")), (5, ("a", "DIN")), (("a", "DOUT"), ("b", "DIN")), *powered("ring"), *powered("a"), *powered("b")]), "pixels")
+    seconds(engine, .11)
+    lights = lambda uid: [tuple(engine.parts[uid].colors[at:at + 3]) for at in range(0, len(engine.parts[uid].colors), 3)]
+    assert lights("a") + lights("b")[:5] == [(200 - at, 10 * at, 77 if at == 8 else 3) for at in range(9)], lights("a")
+    assert lights("b")[5] == (0, 0, 0) and sorted(lights("ring"))[-1] == (100, 255, 7) and lights("ring").count((0, 0, 0)) == 11
+    assert engine.parts["ring"].load_amps(5) > .02
+    engine.set_live(False)
+    assert not any(engine.parts["a"].colors)
+    # Another part on the same wire: its bits go through the nets then.
+    engine = loaded(bench({"ring": ("neopixel-ring-12", {}), "l": ("led", {}), "r": ("resistor", {})}, [(6, ("ring", "DIN")), (6, ("l", "A")), (("l", "K"), ("r", "1")), (("r", "2"), G), *powered("ring")]), "pixels")
+    seconds(engine, .06)
+    assert sum(map(bool, engine.parts["ring"].colors)) == 3
+
+
+def test_distance():
+    """The IR sensor's voltage, and what Pololu's library reads from the VL53L1X."""
+    engine = bench({"d": ("ir-distance", {"distance": 10.0})}, [*powered("d"), (18, ("d", "VO"))])
+    seen = []
+    for distance in 10, 20, 40, 80:
+        engine.parts["d"].set_prop("distance", float(distance))
+        seen.append(round(engine.hub.pin_voltage(18), 2))
+    assert seen == sorted(seen, reverse=True) and near(seen[0], 2.33, .03) and near(seen[-1], .41, .05), seen
+    engine = bench({"s": ("vl53l1x", {"distance": 123.4})}, [*powered("s"), (18, ("s", "SDA")), (19, ("s", "SCL"))])
+    text = bytearray()
+    engine.on("serial_tx", lambda byte, **_: text.append(byte))
+    loaded(engine, "tof")
+    for distance, wanted in (123.4, "1234 range valid"), (380.0, "3800 range valid"), (450.0, "0 signal fail"), (5.5, "55 range valid"):
+        engine.set_slider("s", "distance", distance)
+        seconds(engine, .4)
+        assert text.decode().splitlines()[-2] == wanted, (wanted, text.decode()[-80:])
+
+
+def main() -> int:
+    tests = {name.removeprefix("test_"): test for name, test in globals().items() if name.startswith("test_")}
+    for name in sys.argv[1:] or tests:
+        tests[name]()
+        print(f"  ok    {name}")
+    print("The parts of the second list passed")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

@@ -54,5 +54,20 @@ class CoinCellPart(BatteryPart):
     VOLTS, OHMS, WARN_AMPS, MOST_AMPS, MOST_CHARGE = 3.0, 15.0, .05, .12, .01
 
 
+class UsbCablePart(BatteryPart):
+    """The end of a USB-A cable with its four wires bare. Its plug is in a computer, so it gives 5 V."""
+    KIND, LABEL = "usb-cable", "USB cable with bare wires"
+    SIZE = (330, 85)
+    VOLTS, OHMS, WARN_AMPS, MOST_AMPS = 5.0, .25, .5, 3.0
+
+    def terminals(self):
+        found = super().terminals()
+        return {"V+": {**found["V+"], "label": "VCC (red, 5 V)"}, "D-": {"kind": "digital", "label": "D− (white)"},
+                "D+": {"kind": "digital", "label": "D+ (green)"}, "GND": {**found["GND"], "label": "GND (black)"}}
+
+    def spec(self):
+        return "5 V, 0.5 A"
+
+
 BATTERIES = NineVoltPart, PenlightPart, CoinCellPart
-CATALOG.update((part.KIND, part) for part in BATTERIES)
+CATALOG.update((part.KIND, part) for part in (*BATTERIES, UsbCablePart))

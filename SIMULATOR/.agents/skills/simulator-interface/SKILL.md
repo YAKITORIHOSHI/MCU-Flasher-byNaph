@@ -71,7 +71,7 @@ A value that changes must not move or resize anything around it. The owner repor
 
 - Use `gui/panels.py::SteadyLabel` for changing text, and fixed columns in tables.
 - Change a widget only when its text really changed.
-- While the circuit is off, show `gui/panels.py::IDLE` or nothing, not an old value.
+- While the circuit is off, show `gui/readouts.py::IDLE` or nothing, not an old value.
 
 ## Other threads
 

@@ -14,6 +14,7 @@ from PySide6.QtWidgets import (QCheckBox, QComboBox, QDialog, QDoubleSpinBox, QF
 
 from gui import theme
 from gui.canvas_items import servo_readout, supply_reading
+from gui.readouts import IDLE, READOUTS
 from gui.wireless import PhoneCard, RouterCard
 from main.core.constants import MONITOR_BAUD_RATES
 from main.qt.combo_popup import install_combo_popup
@@ -27,6 +28,7 @@ from sim.parts.instruments import OscilloscopePart
 from sim.parts.integrated import SUPPLIES
 from sim.parts.meter import MultimeterPart, amount
 from sim.parts.motors import MOTORS, RELAYS
+from sim.parts.probes import GAS_SERIES
 from sim.parts.segments import SEGMENTS
 from sim.parts.transistors import TRANSISTORS, Lm317Part
 from sim.parts.wireless import WIRELESS, WifiRouterPart
@@ -199,8 +201,10 @@ class SteadyLabel(QLabel):
 
 
 SLIDERS = {"pot": ("percent", "{:.0f}%"), "ldr": ("lux", "Light {:.0f}%"), "photoresistor": ("lux", "Light {:.0f}%"),
-           "flex": ("bend", "Bent {:.0f}°"), "force": ("force", "{:.1f} N"), "gas": ("ppm", "{:.0f} ppm")}
-IDLE = "Off. Press Play to see live values."
+           "flex": ("bend", "Bent {:.0f}°"), "force": ("force", "{:.1f} N"), "gas": ("ppm", "{:.0f} ppm"), "gas-mq214": ("ppm", "Methane {:.0f} ppm"),
+           **{part.KIND: ("ppm", f"{part.GAS} {{:.0f}} {part.UNIT}") for part in GAS_SERIES},
+           "phototransistor": ("lux", "Light {:.0f}%"), "photodiode": ("lux", "Light {:.0f}%"), "tilt": ("tilt", "Leans {:.0f}°"),
+           "tmp36": ("celsius", "{:.1f} °C"), "soil": ("moisture", "Moisture {:.0f}%")}
 METER_LEADS = {"V": "V and COM go to both sides of what you measure.",
                "A": "The current runs from 10A to COM, so put the meter in line with the part.",
                "W": "10A and COM go in line with the part, and V to its other side."}
@@ -355,6 +359,15 @@ class PartsPanel(QWidget):
         self._updaters.append(update)
         update()
 
+    def _add_setting(self, layout, part, text) -> None:
+        """A button to the part's properties, for a part that is nothing without its value."""
+        edit = QPushButton(text)
+        edit.setProperty("look", "quiet")
+        edit.setProperty("circuitEdit", True)
+        edit.setEnabled(self._editable)
+        edit.clicked.connect(lambda _checked, pid=part.id: self.property_requested.emit(pid))
+        layout.addWidget(edit)
+
     def _make_card(self, part) -> QWidget:
         box = QGroupBox(f"{part.LABEL}  ·  {part.id}")
         lay = QVBoxLayout(box)
@@ -384,7 +397,7 @@ class PartsPanel(QWidget):
             field = getattr(type(part), prop)
             slider = QSlider(Qt.Orientation.Horizontal)
             scale = 1 if field.step >= 1 else 10  # a slider counts in whole steps
-            slider.setRange(0, round(field.maximum * scale))
+            slider.setRange(round(field.minimum * scale), round(field.maximum * scale))
             slider.setAccessibleName(field.label)
             slider.setValue(round(part.props[prop] * scale))
             slider.valueChanged.connect(lambda v, pid=part.id: self.prop_changed.emit(pid, prop, v / scale))
@@ -403,6 +416,10 @@ class PartsPanel(QWidget):
                 if "ohms" in (state := p.state()):
                     size, unit = next(step for step in ((1e6, "MΩ"), (1e3, "kΩ"), (0, "Ω")) if state["ohms"] >= step[0])
                     shown += f"  →  {state['ohms'] / (size or 1):.4g} {unit}"
+                elif "closed" in state:
+                    shown += "  →  its legs are joined" if state["closed"] else "  →  its legs are apart"
+                elif "amps" in state:
+                    shown += f"  →  {amount(state['amps'], 'A')}" if p.live else ""
                 elif p.live:
                     shown += f"  →  {state['volts']:.2f} V"
                     if "alarm" in state:
@@ -484,7 +501,11 @@ class PartsPanel(QWidget):
                 if not p.live:
                     s.setText(IDLE)
                 elif not state["powered"]:
-                    s.setText("Connect 5 V and GND")
+                    s.setText("XSHUT is LOW, which switches it off" if getattr(p, "shut", False) else "Connect 5 V and GND")
+                elif "volts" in state:
+                    s.setText(f"VO gives {state['volts']:.2f} V" + ("" if state["seen"] else ". The target is outside its field."))
+                elif "mm" in state:
+                    s.setText("Waits for the sketch" if not state["ranging"] else f"Measures {state['mm']} mm" if state["mm"] is not None else "Sees nothing in its reach")
                 elif "motion" in state:
                     s.setText("Motion: OUT is HIGH" if state["motion"] else "No motion. Drag its target on the map.")
                 elif not state["seen"]:
@@ -535,13 +556,15 @@ class PartsPanel(QWidget):
                     s.setText(f"tone {float(state.get('frequency', 0.0)):.0f} Hz")
                 else:
                     s.setText("silent")
+        elif kind in READOUTS:
+            if kind == "inductor":
+                self._add_setting(lay, part, "Set inductance and current…")
+
+            def update(p=part, s=status, read=READOUTS[kind]):
+                s.setText(read(p))
+            update()
         elif kind == "resistor":
-            edit = QPushButton("Set resistance and power…")
-            edit.setProperty("look", "quiet")
-            edit.setProperty("circuitEdit", True)
-            edit.setEnabled(self._editable)
-            edit.clicked.connect(lambda _checked, pid=part.id: self.property_requested.emit(pid))
-            lay.addWidget(edit)
+            self._add_setting(lay, part, "Set resistance and power…")
 
             def update(p=part, s=status):
                 s.setText(p.spec())
