@@ -112,11 +112,12 @@ def stress_readings(engine):
                             board = engine.board_of(key)
                             record(board, "Overcurrent", pin_name(engine.board_keys[board], native_pin(key)), amps, PIN_AMPS * 1000, PIN_AMPS * 1000, "mA")
         elif part.KIND in ("led", "rgbled", "seven-segment"):
+            most = part.props.get("most_ma", 20)
             for branch in hub.part_branches.get(uid, ()):
                 pin = next(pin for pin in branch.pins if pin in part.LIGHTS)
                 name = part.LABEL if part.KIND == "led" else f"{pin} channel" if part.KIND == "rgbled" else f"Segment {pin}"
-                record(uid, "Overcurrent", name, branch.mean(lambda volts, amps: amps) * 1000, 20, 30, "mA")
-                record(uid, "Peak overcurrent", name, branch.peak(lambda volts, amps: amps) * 1000, 120, 160, "mA")
+                record(uid, "Overcurrent", name, branch.mean(lambda volts, amps: amps) * 1000, most, 1.5 * most, "mA")
+                record(uid, "Peak overcurrent", name, branch.peak(lambda volts, amps: amps) * 1000, 6 * most, 8 * most, "mA")
                 record(uid, "Reverse voltage", name, branch.peak(lambda volts, amps: -volts), 4, 5, "V")
         elif isinstance(part, DiodePart):
             watts = 0.0

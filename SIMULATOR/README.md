@@ -113,7 +113,7 @@ You see each step on the circuit, and **Undo** takes back what it changed there.
 
 | Component | Pads | Typical wiring | Interaction |
 | --- | --- | --- | --- |
-| **LED** | `A` (anode), `K` (cathode) | Digital or PWM output → series resistor → `A`. Connect `K` to `GND`. | Brightness follows the current: the resistor, the PWM duty and the voltage of an overloaded board. Sustained overcurrent or excessive reverse voltage can burn it out. |
+| **LED** | `A` (anode), `K` (cathode) | Digital or PWM output → series resistor → `A`. Connect `K` to `GND`. | Brightness follows the current: the resistor, the PWM duty and the voltage of an overloaded board. Sustained overcurrent or excessive reverse voltage can burn it out. Choose its color, 3 or 5 mm, forward voltage, wavelength and highest current in **Properties**; a color brings its usual data along. |
 | **RGB LED** | `R`, `G`, `B`, `COM` | `R`/`G`/`B` → a resistor each → three PWM pins (e.g. D9/D10/D11). `COM` → `GND`, or 5 V for common anode. | `analogWrite` mixes any color, and Inspector shows the mix as three numbers from 0 to 255. Choose common cathode or anode in **Properties**. |
 | **Pushbutton** | `1.l`, `1.r`, `2.l`, `2.r`. Both legs of a side always connect. | One side → D2, the other → `GND` with `INPUT_PULLUP`, or → 5 V with a pull-down resistor from D2 to `GND` | Hold the body on the canvas or the **Hold to press** button in Inspector. A right click keeps it down. |
 | **Diodes**: 1N4007, 1N4148, 1N5819 Schottky, Zener, TVS | `A` (anode), `K` (cathode, the end with the band) | In series, `A` toward the plus side. A Zener or TVS diode goes backward across the voltage it limits, behind a resistor. | Inspector shows the current. Set the voltage of a Zener or TVS diode in **Properties**. Too much current or reverse voltage burns it out. |
@@ -142,11 +142,11 @@ You see each step on the circuit, and **Undo** takes back what it changed there.
 | **Slide switch** | `1`, `C`, `2` | `C` → a pin, `1` → GND, `2` → 5 V | Click it to move its slider. |
 | **8-pin header** | `1`–`8` | In a breadboard, for wires | |
 | **Photoresistor**, **Flex sensor**, **Force sensor** | `1`, `2` | With a resistor as a divider: 5 V → sensor → an analog pin → 10 kΩ → GND | Drag the slider that shows beside the chosen sensor. |
-| **PING)))** | `SIG`, `VCC`, `GND` | `SIG` → a digital pin, `VCC` → 5 V | The ultrasonic sensor with one signal pin. Drag its target, from 2 to 300 cm. |
+| **Ultrasonic 3-pin** | `SIG`, `VCC`, `GND` | `SIG` → a digital pin, `VCC` → 5 V | The ultrasonic sensor with one signal pin, as Parallax sells it under the name PING))). Drag its target, from 2 to 300 cm. |
 | **PIR motion sensor** | `VCC`, `OUT`, `GND` | `OUT` → a digital pin, `VCC` → 5 V | Drag the person in its field, and `OUT` is HIGH for a few seconds. |
 | **Gas sensor MQ-2** | `AO`, `DO`, `VCC`, `GND` | `AO` → an analog pin, `VCC` → 5 V | Its slider sets the gas around it. `DO` goes LOW above the threshold in **Properties**. |
 | **IR receiver**, **IR remote** | `OUT`, `GND`, `VCC`. The remote has none | `OUT` → a digital pin | Hold a key of the remote on the map while the circuit runs. Works with the IRremote library. |
-| **7-segment hex display** | `A`–`G`, `DP`, `COM` | Each segment → 220 Ω → a pin or a decoder. `COM` → GND, or 5 V for common anode | Choose its color and common cathode or anode in **Properties**. |
+| **7-segment hex display** | `A`–`G`, `DP`, `COM` | Each segment → 220 Ω → a pin or a decoder. `COM` → GND, or 5 V for common anode | Choose its color, its data and common cathode or anode in **Properties**. |
 | **7-segment clock display** | `SDA`, `SCL`, `VCC`, `GND` | `SDA` → A4, `SCL` → A5 | Four digits and a colon at `0x70`, for Adafruit's LED Backpack library. |
 | **Batteries** 9 V, 1.5 V AA, 3 V coin cell | `V+`, `GND` | In a row, plus to minus, they add up | A load pulls their voltage down, and a short circuit damages them. |
 | **Function generator** | `V~` (red), `GND` (black) | `V~` → what you test | 1 Hz to 1 MHz, 0 to 10 V, moved by −5 to +5 V, as a square, sine or triangle wave. Turn its knobs, also while it runs. |
@@ -222,4 +222,4 @@ The ATtiny runs at 16 MHz from its internal PLL, as ATTinyCore sets it up. For a
 
 Start with [AGENTS.md](AGENTS.md). It leads to a map of the code, the rules the simulator follows and the tests.
 
-The component drawings come from [Wokwi Elements](https://github.com/wokwi/wokwi-elements) under the [MIT license](mcu_simulator/gui/WOKWI-LICENSE). The ESP32 emulators are [Espressif's QEMU](https://github.com/espressif/qemu) under the GPL, built by [build-qemu.sh](build-qemu.sh) with [this change](esp32-gpio.patch).
+Some of the component drawings come from [Wokwi Elements](https://github.com/wokwi/wokwi-elements) under the [MIT license](../src/assets/simulator_models/COMPONENTS/WOKWI-LICENSE). The ESP32 emulators are [Espressif's QEMU](https://github.com/espressif/qemu) under the GPL, built by [build-qemu.sh](build-qemu.sh) with [this change](esp32-gpio.patch).

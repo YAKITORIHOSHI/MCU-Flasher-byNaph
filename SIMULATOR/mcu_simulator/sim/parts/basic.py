@@ -4,6 +4,7 @@ buzzer, LDR."""
 from __future__ import annotations
 
 from collections import deque
+from typing import NamedTuple
 
 from ..circuit import LED_DROP, LED_OHMS
 from ..light import LightOutput
@@ -48,7 +49,8 @@ class Glow:
 
 
 class _LightPart(Part):
-    """Shared by the LED and the RGB LED. Their pins carry the current that the circuit works out."""
+    """Shared by everything made of LEDs. Their pins carry the current that the circuit works out."""
+    drop = LED_DROP
 
     def __init__(self, pid: str, props=None):
         super().__init__(pid, props)
@@ -58,8 +60,9 @@ class _LightPart(Part):
         return LED_OHMS + (FULL_BRIGHTNESS_OHMS if self.props["protected"] else 0.0)
 
     def on_current(self, pins, flow, strength, nominal, cycles):
+        volts = LED_DROP + strength * (nominal - LED_DROP)  # what a sagging supply still gives, see PinHub.recompute
         self.glow[next(pin for pin in pins if pin in self.glow)].record(
-            cycles, 0.0 if self.broken else brightness(flow, strength * (nominal - LED_DROP)), strength)
+            cycles, 0.0 if self.broken else brightness(flow, volts - self.drop), strength)
 
     def on_rewire(self) -> None:
         for glow in self.glow.values():
@@ -83,12 +86,68 @@ class _LightPart(Part):
             self.hub.conductors_changed()
 
 
-class LedPart(_LightPart):
+class LedColor(NamedTuple):
+    """What LEDs of one color have in common, as the owner's table of 2026-12-26 lists it for 3 and 5 mm at 20 mA."""
+    nanometers: tuple[int, int] | None  # None for a mixed light such as white
+    volts: tuple[float, float]
+    ohms: int  # the resistor that lets about 10 mA through at 5 V
+    typical: tuple[int, float]  # wavelength and forward voltage of the usual one
+
+
+LED_TYPES = {
+    "infrared": LedColor((850, 940), (1.2, 1.7), 390, (940, 1.4)),
+    "red": LedColor((620, 660), (1.8, 2.2), 330, (625, 2.0)),
+    "orange": LedColor((590, 620), (2.0, 2.2), 330, (605, 2.1)),
+    "yellow": LedColor((585, 595), (2.0, 2.4), 330, (590, 2.1)),
+    "yellow-green": LedColor((565, 575), (2.0, 2.4), 330, (570, 2.1)),
+    "green": LedColor((515, 535), (2.8, 3.4), 220, (525, 3.0)),
+    "blue": LedColor((450, 475), (2.8, 3.4), 220, (465, 3.0)),
+    "uv-a": LedColor((365, 405), (3.0, 4.0), 180, (395, 3.4)),
+    "white": LedColor(None, (2.8, 3.4), 220, (0, 3.0)),
+    "pink": LedColor(None, (2.8, 3.4), 220, (0, 3.0)),
+    "purple": LedColor(None, (2.8, 3.4), 220, (0, 3.0)),
+}
+LED_TEST_AMPS = .020  # the current at which a forward voltage is given
+
+
+class ColoredLight(_LightPart):
+    """Light of one color. Choosing the color brings the values that it usually has, and each can be changed after that."""
+    color = PropDef("choice", "red", "Color", choices=list(LED_TYPES))
+    wavelength = PropDef("int", 625, "Wavelength (nm)", minimum=0, maximum=1000, step=1, lowest="Mixed")
+    forward_volts = PropDef("float", 2.0, "Forward voltage at 20 mA (V)", minimum=1.0, maximum=4.5, step=.1)
+    most_ma = PropDef("int", 20, "Highest current (mA)", minimum=1, maximum=100, step=1)
+    LEADS = "color",
+
+    def follow(self, name, value):
+        kind = LED_TYPES.get(value)
+        return dict(zip(("wavelength", "forward_volts"), kind.typical)) if kind else {}
+
+    @property
+    def drop(self) -> float:
+        return float(self.props["forward_volts"]) - LED_TEST_AMPS * LED_OHMS
+
+    def on_prop(self, name, value):
+        if name in ("color", "forward_volts") and self.hub is not None:
+            self.hub.conductors_changed()
+        super().on_prop(name, value)
+
+    def data(self) -> str:
+        """What its datasheet would say, in one line."""
+        length = self.props["wavelength"]
+        return f"{f'{length} nm' if length else 'mixed light'}, {self.props['forward_volts']:g} V, up to {self.props['most_ma']} mA"
+
+    @property
+    def advice(self) -> str:
+        """The resistor for about 10 mA at 5 V."""
+        ohms = LED_TYPES[self.props["color"]].ohms
+        return f"{ohms} Ω at 5 V gives about {max(0.0, 5 - self.drop) / (ohms + LED_OHMS) * 1000:.0f} mA"
+
+
+class LedPart(ColoredLight):
     KIND = "led"
     LABEL = "LED"
 
-    color = PropDef("choice", "red", "Color",
-                    choices=["red", "green", "blue", "yellow", "orange", "white", "purple"])
+    size = PropDef("choice", "5 mm", "Size", choices=["3 mm", "5 mm"])
     protected = PropDef("bool", False, "Series resistor present")
 
     SIZE = (56, 72)
@@ -101,10 +160,10 @@ class LedPart(_LightPart):
         }
 
     def conductors(self):
-        return (("A", "K", self._ohms(), LED_DROP),)
+        return (("A", "K", self._ohms(), self.drop),)
 
     def spec(self):
-        return self.props["color"]
+        return f"{self.props['color']}, {self.props['size']}"
 
     @property
     def brightness(self) -> float:
@@ -112,7 +171,7 @@ class LedPart(_LightPart):
 
     def state(self):
         return {"brightness": self.brightness, "display_brightness": self.glow["A"].seen, "broken": self.broken,
-                "color": self.props.get("color", "red")}
+                "color": self.props["color"], "size": self.props["size"]}
 
 
 class RgbLedPart(_LightPart):

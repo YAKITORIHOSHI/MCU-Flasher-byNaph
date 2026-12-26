@@ -2,15 +2,15 @@
 
 from functools import lru_cache
 
-from PySide6.QtCore import QEvent, QSize, Qt, Signal
-from PySide6.QtGui import QColor, QFont, QFontMetricsF, QIcon, QPainter, QPixmap
-from PySide6.QtWidgets import (QComboBox, QLabel, QLineEdit, QListView, QListWidget, QListWidgetItem, QStyledItemDelegate,
-                               QVBoxLayout, QWidget)
+from PySide6.QtCore import QEvent, QRectF, QSize, Qt, Signal
+from PySide6.QtGui import QColor, QFont, QFontMetrics, QFontMetricsF, QIcon, QPainter, QPixmap
+from PySide6.QtWidgets import (QComboBox, QLabel, QLineEdit, QListView, QListWidget, QListWidgetItem, QStyle, QStyledItemDelegate,
+                               QStyleOptionViewItem, QVBoxLayout, QWidget)
 
 from gui import look, theme
 from gui.canvas_items import BoardItem, make_part_item
 from sim.esp32 import ESP_BOARDS
-from sim.parts import create_part
+from sim.parts import CATALOG, create_part
 from sim.parts.analog import ANALOG_MODELS, REGULATORS
 from sim.parts.basic import BREADBOARD_VARIANTS, BreadboardPart
 from sim.parts.batteries import BATTERIES
@@ -61,41 +61,80 @@ FILTERS = {
 }
 ALL = "All components"
 HEADING_HEIGHT = 30
+COLUMNS = 3
+CARD_HEIGHT = 108
+PICTURE_HEIGHT = 65
 
 
 class _Rows(QStyledItemDelegate):
-    """Draws a category's heading across the whole list: its name, then an etched line."""
+    """Draws the page: a heading across the whole list, and the cards of a category in rows of three.
+
+    A card is laid out as it is painted and its picture is made only once, so a panel that somebody drags wider costs
+    no new pictures.
+    """
+
+    def sizeHint(self, option, index):
+        room = self.parent().viewport().width() - 1
+        if index.data(Qt.ItemDataRole.UserRole) is None:
+            return QSize(room, HEADING_HEIGHT)
+        return QSize(room // COLUMNS, CARD_HEIGHT)
 
     def paint(self, painter, option, index):
-        if index.data(Qt.ItemDataRole.UserRole) is not None:
-            return super().paint(painter, option, index)
         painter.save()
+        painter.setRenderHints(QPainter.RenderHint.Antialiasing | QPainter.RenderHint.SmoothPixmapTransform)
+        if (kind := index.data(Qt.ItemDataRole.UserRole)) is None:
+            self._paint_heading(painter, option, index.data())
+        else:
+            self._paint_card(painter, option, index, kind)
+        painter.restore()
+
+    @staticmethod
+    def _paint_heading(painter, option, name):
         font = option.font
         font.setWeight(QFont.Weight.Medium)
         painter.setFont(font)
         painter.setPen(QColor(theme.muted_color()))
-        box, name = option.rect.adjusted(4, 4, -6, 0), index.data()
+        box = option.rect.adjusted(4, 4, -6, 0)
         painter.drawText(box, Qt.AlignmentFlag.AlignVCenter, name)
         start = box.left() + QFontMetricsF(font).horizontalAdvance(name) + 10
         look.paint_groove(painter, start, box.right(), box.center().y() + .5)
-        painter.restore()
+
+    def _paint_card(self, painter, option, index, kind):
+        card = QStyleOptionViewItem(option)
+        self.initStyleOption(card, index)
+        name, card.text = card.text, ""
+        card.widget.style().drawControl(QStyle.ControlElement.CE_ItemViewItem, card, painter, card.widget)
+        state = card.state
+        usable = bool(state & QStyle.StateFlag.State_Enabled)
+        tile = QRectF(option.rect.adjusted(9, 9, -9, 0))
+        tile.setHeight(PICTURE_HEIGHT)
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(theme.tile_color())
+        painter.drawRoundedRect(tile, 9, 9)
+        painter.setOpacity(1 if usable else .3)
+        art = _artwork(kind, theme.Theme.active_theme)[1]
+        shown = art.size().scaled(QSize(int(tile.width()) - 6, PICTURE_HEIGHT), Qt.AspectRatioMode.KeepAspectRatio)
+        picture = QRectF(0, 0, shown.width(), shown.height())
+        picture.moveCenter(tile.center())
+        painter.drawPixmap(picture, art, QRectF(art.rect()))
+        chosen = usable and state & (QStyle.StateFlag.State_MouseOver | QStyle.StateFlag.State_Selected)
+        painter.setPen(QColor(theme.Theme.TEXT_BRIGHT if chosen else theme.Theme.TEXT))
+        box = option.rect.adjusted(7, 9 + PICTURE_HEIGHT, -7, -5)
+        painter.setFont(option.font)
+        name = QFontMetrics(option.font).elidedText(name, Qt.TextElideMode.ElideRight, int(1.8 * box.width()))
+        painter.drawText(box, Qt.AlignmentFlag.AlignCenter | Qt.TextFlag.TextWordWrap, name)
 
 
-def _entry(kind):
+@lru_cache(maxsize=None)
+def _name(kind) -> str:
     if kind.startswith("board:"):
-        board = BoardItem(board_key=kind.removeprefix("board:"))
-        return board, board.name
-    part = create_part(kind, "")
-    return make_part_item(part), part.LABEL
+        return BoardItem(board_key=kind.removeprefix("board:")).name
+    return CATALOG[kind].LABEL
 
 
-CARD_WIDTH = 132  # narrowest card, before the row takes one more column
-PICTURE_HEIGHT = 65
-
-
-@lru_cache(maxsize=96)
+@lru_cache(maxsize=None)
 def _artwork(kind, mode):
-    item, name = _entry(kind)
+    item = BoardItem(board_key=kind.removeprefix("board:")) if kind.startswith("board:") else make_part_item(create_part(kind, ""))
     art = item.wire_body() | item.usb_hit_rect() if isinstance(item, BoardItem) else item.wire_body()
     image = QPixmap(252, 2 * PICTURE_HEIGHT)
     image.fill(Qt.GlobalColor.transparent)
@@ -109,36 +148,29 @@ def _artwork(kind, mode):
             item.paint(painter, None)
         else:
             item.draw_body(painter, art)
-    return name, image
+    return _name(kind), image
 
 
 @lru_cache(maxsize=256)
 def _thumbnail(kind, mode, width, height=PICTURE_HEIGHT):
-    """The component's whole picture on a panel of this size."""
+    """The component's whole picture on a tile of this size, for the table of components."""
     name, art = _artwork(kind, mode)
     room = QSize(2 * width, 2 * height)
     shown = art.size().scaled(room.boundedTo(art.size()), Qt.AspectRatioMode.KeepAspectRatio)
-
-    def picture(opacity):
-        image = QPixmap(room)
-        image.fill(Qt.GlobalColor.transparent)
-        with QPainter(image) as painter:
-            painter.setRenderHint(QPainter.RenderHint.Antialiasing)
-            painter.setPen(Qt.PenStyle.NoPen)
-            painter.setBrush(theme.tile_color())
-            painter.drawRoundedRect(image.rect(), 18, 18)
-            painter.setOpacity(opacity)
-            painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
-            painter.drawPixmap((room.width() - shown.width()) // 2, (room.height() - shown.height()) // 2,
-                               shown.width(), shown.height(), art)
-        image.setDevicePixelRatio(2)
-        return image
-
-    normal = picture(1)
-    icon = QIcon(normal)
-    # Qt tints or greys the picture of a selected or unavailable card unless it is given one to show.
-    icon.addPixmap(normal, QIcon.Mode.Selected)
-    icon.addPixmap(picture(.3), QIcon.Mode.Disabled)
+    image = QPixmap(room)
+    image.fill(Qt.GlobalColor.transparent)
+    with QPainter(image) as painter:
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(theme.tile_color())
+        painter.drawRoundedRect(image.rect(), 18, 18)
+        painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
+        painter.drawPixmap((room.width() - shown.width()) // 2, (room.height() - shown.height()) // 2,
+                           shown.width(), shown.height(), art)
+    image.setDevicePixelRatio(2)
+    icon = QIcon(image)
+    # Qt tints the picture of a selected row unless it is given one to show.
+    icon.addPixmap(image, QIcon.Mode.Selected)
     return name, icon
 
 
@@ -186,8 +218,9 @@ class ComponentLibrary(QWidget):
         self.cards.setWrapping(True)
         self.cards.setWordWrap(True)
         self.cards.setItemDelegate(_Rows(self.cards))
-        self._card_width = self._room = CARD_WIDTH
-        self.cards.installEventFilter(self)
+        self.cards.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOn)  # or the cards jump when it comes
+        self.cards.setMouseTracking(True)
+        self.cards.viewport().installEventFilter(self)
         self.cards.itemClicked.connect(self._pick)
         self.cards.itemActivated.connect(self._pick)
         self.cards.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
@@ -204,8 +237,8 @@ class ComponentLibrary(QWidget):
         self.filter.setCurrentIndex(0 if category is None else self.filter.findData(category))
 
     def eventFilter(self, watched, event):
-        if watched is self.cards and event.type() == QEvent.Type.Resize:
-            self._fit_cards()
+        if event.type() == QEvent.Type.Resize and event.size().width() != event.oldSize().width():
+            self.cards.scheduleDelayedItemsLayout()
         return super().eventFilter(watched, event)
 
     def kinds(self) -> list[str]:
@@ -215,24 +248,6 @@ class ComponentLibrary(QWidget):
     def _rows(self):
         return [self.cards.item(index) for index in range(self.cards.count())]
 
-    def _fit_cards(self):
-        """Fill the row edge to edge, with as many columns as the panel has room for."""
-        room = self.cards.contentsRect().width() - self.cards.verticalScrollBar().sizeHint().width() - 1
-        width = max(CARD_WIDTH, room // max(1, room // CARD_WIDTH))
-        if (width, room) == (self._card_width, self._room):
-            return
-        self._card_width, self._room = width, room
-        self._size_rows()
-
-    def _size_rows(self):
-        self.cards.setIconSize(QSize(self._card_width - 14, PICTURE_HEIGHT))
-        for row in self._rows():
-            if (kind := row.data(Qt.ItemDataRole.UserRole)) is None:
-                row.setSizeHint(QSize(max(CARD_WIDTH, self._room), HEADING_HEIGHT))
-            else:
-                row.setIcon(_thumbnail(kind, theme.Theme.active_theme, self._card_width - 14)[1])
-                row.setSizeHint(QSize(self._card_width, 108))
-
     def refresh(self, *_):
         self.cards.clear()
         fields = self.search.text().casefold().split()
@@ -240,14 +255,13 @@ class ComponentLibrary(QWidget):
         for category, kinds in CATEGORIES.items():
             if chosen not in (None, category):
                 continue
-            names = {kind: _artwork(kind, theme.Theme.active_theme)[0] for kind in kinds}
+            names = {kind: _name(kind) for kind in kinds}
             found = [kind for kind, name in names.items()
                      if all(field in f"{name} {category}".casefold() for field in fields)]
             if found:
                 QListWidgetItem(category, self.cards).setFlags(Qt.ItemFlag.NoItemFlags)
             for kind in found:
                 QListWidgetItem(names[kind], self.cards).setData(Qt.ItemDataRole.UserRole, kind)
-        self._size_rows()
         self.update_availability(self._can_place)
 
     def update_availability(self, can_place):

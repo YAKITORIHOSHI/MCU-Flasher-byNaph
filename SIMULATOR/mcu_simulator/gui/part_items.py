@@ -42,7 +42,7 @@ ModuleItem.ART |= {
     "hcsr04": ("SENSORS/hc-sr04.svg", row(105, 140, "VCC", "TRIG", "ECHO", "GND")),
     "ping": ("SENSORS/ping.svg", row(120, 145, "GND", "VCC", "SIG")),
     "pir": ("SENSORS/pir.svg", row(80, 145, "VCC", "OUT", "GND")),
-    "seven-segment": ("DISPLAYS/seven-segment.svg", {**row(10, 100, "E", "D", "COM", "C", "DP"), **row(10, 10, "G", "F", "COM2", "A", "B")}),
+    "seven-segment": ("DISPLAYS/seven-segment.svg", {**row(10, 125, "E", "D", "COM", "C", "DP"), **row(10, 5, "G", "F", "COM2", "A", "B")}),
     "seven-segment-clock": ("DISPLAYS/clock.svg", row(130, 160, "GND", "VCC", "SDA", "SCL")),
     "ir-receiver": ("INFRARED/receiver.svg", row(10, 85, "OUT", "GND", "VCC")),
     "ir-remote": ("INFRARED/remote.svg", {}),
@@ -579,7 +579,7 @@ def paint_digit(painter, area: QRectF, light, color: str) -> None:
 class SegmentItem(ModuleItem):
     def draw_body(self, painter, rect):
         super().draw_body(painter, rect)
-        paint_digit(painter, QRectF(18, 22, 37, 66), self.part.state()["segments"], self.part.props["color"])
+        paint_digit(painter, QRectF(17, 29, 39, 72), self.part.state()["segments"], self.part.props["color"])
 
 
 class ClockItem(ModuleItem):

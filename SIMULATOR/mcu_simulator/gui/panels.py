@@ -502,12 +502,13 @@ class PartsPanel(QWidget):
             def update(p=part, s=status):
                 state = p.state()
                 if not p.live:
-                    s.setText(IDLE)
+                    s.setText(f"{p.data()}\n{p.advice}")
                 elif state.get("broken"):
                     s.setText("Burned out. Add a series resistor, then press Reset.")
                 else:
                     level = round(state["display_brightness"] * 100)
-                    s.setText("On" if level == 100 else f"On, {max(1, level)}% bright" if state["display_brightness"]
+                    unseen = " · infrared, which the eye does not see" if state["color"] == "infrared" else ""
+                    s.setText("On" + unseen if level == 100 else f"On, {max(1, level)}% bright{unseen}" if state["display_brightness"]
                               else "Off")
         elif kind == "rgbled":
             def update(p=part, s=status):
@@ -642,7 +643,7 @@ class PartsPanel(QWidget):
             def update(p=part, s=status):
                 lit = [name for name, light in zip(SEGMENTS, p.state()["segments"]) if light > .02]
                 s.setText("Burned out. Give each segment its own resistor, then press Reset." if p.broken else
-                          IDLE if not p.live else f"Lit: {' '.join(lit)}" if lit else "Off")
+                          f"{p.data()}\n{p.advice} for a segment" if not p.live else f"Lit: {' '.join(lit)}" if lit else "Off")
         elif kind == "seven-segment-clock":
             def update(p=part, s=status):
                 s.setText(IDLE if not p.live else "HT16K33 · I²C 0x70" if p.powered else "Connect 5 V and GND")
@@ -731,6 +732,7 @@ def property_editor(pd, current) -> QWidget:
         editor = number_field(QSpinBox)
         editor.setRange(int(pd.minimum if pd.minimum is not None else -9999),
                         int(pd.maximum if pd.maximum is not None else 9999))
+        editor.setSpecialValueText(pd.lowest)
         editor.setValue(int(current))
     elif pd.ptype == "str":
         editor = QLineEdit(str(current))
@@ -743,6 +745,7 @@ def property_editor(pd, current) -> QWidget:
         editor.setDecimals(3 if pd.step == .001 else 2)
         editor.setValue(float(current))
     if isinstance(editor, QComboBox):
+        editor.setMaxVisibleItems(16)
         rows = QListView(editor)
         rows.setUniformItemSizes(True)
         rows.setSpacing(1)
@@ -793,6 +796,8 @@ class PropertyDialog(QDialog):
             editor = property_editor(pd, current)
             form.addRow(pd.label, editor)
             self._editors[name] = (pd, editor)
+        for name in part.LEADS:
+            self._editors[name][1].activated.connect(lambda *_, name=name: self._bring_along(name))
         lay.addLayout(form)
         buttons = QHBoxLayout()
         buttons.addStretch(1)
@@ -810,6 +815,11 @@ class PropertyDialog(QDialog):
             editor.setFocus()
             if isinstance(editor, QDoubleSpinBox):
                 editor.selectAll()
+
+    def _bring_along(self, name) -> None:
+        """Fill in what the chosen value usually comes with."""
+        for other, value in self.part.follow(name, property_value(*self._editors[name])).items():
+            self._editors[other][1].setValue(value)
 
     def _apply(self) -> None:
         values = {}

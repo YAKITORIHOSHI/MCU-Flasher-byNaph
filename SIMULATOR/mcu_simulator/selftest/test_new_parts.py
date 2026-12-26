@@ -13,6 +13,7 @@ sys.path.insert(0, str(ROOT))
 
 from sim.engine import SimulatorEngine
 from sim.parts import create_part
+from sim.parts.basic import LED_TYPES
 from sim.parts.sensors import FREQ
 from sim.pinhub import MCU
 
@@ -51,6 +52,33 @@ def programmed(engine):
 
 def near(value, wanted, by=.02):
     return abs(value - wanted) <= by * abs(wanted) + 1e-9
+
+
+def test_led_colors():
+    """Each color has the voltage of its row in the owner's table, so its resistor there gives about 10 mA at 5 V."""
+    for color, kind in LED_TYPES.items():
+        low, high = kind.volts
+        assert low <= kind.typical[1] <= high and (kind.nanometers is None or kind.nanometers[0] <= kind.typical[0] <= kind.nanometers[1]), color
+        for part, pins in (("led", ("A", "K")), ("seven-segment", ("A", "COM"))):
+            if part == "seven-segment" and color in ("infrared", "uv-a"):
+                continue
+            engine = bench({"r": ("resistor", {"ohms": kind.ohms}), "d": (part, {"color": color})},
+                           [(V, ("r", "1")), (("r", "2"), ("d", pins[0])), (("d", pins[1]), G)])
+            amps = engine.measure().part("d").amps
+            assert .008 < amps < .0112 and not engine.stress_alerts, (color, amps)
+    # A part keeps what somebody set, whether alone or together with its color, and an old project gets the color's data.
+    led = create_part("led", "d", {"color": "blue"})
+    assert (led.props["forward_volts"], led.props["wavelength"]) == LED_TYPES["blue"].typical[::-1]
+    led.set_props({"forward_volts": 2.9, "color": "green"})
+    assert led.props["forward_volts"] == 2.9 and led.props["wavelength"] == 525, led.props
+    led.set_prop("color", "red")
+    assert led.props["forward_volts"] == 2.0 and create_part("led", "d", {"color": "red", "forward_volts": 1.7}).props["forward_volts"] == 1.7
+    # What it stands follows its highest current.
+    for most, breaks in ((5, True), (20, False)):
+        engine = bench({"s": ("dc-supply", {"voltage": 5}), "r": ("resistor", {"ohms": 220}), "d": ("led", {"most_ma": most})},
+                       [(("s", "V+"), ("r", "1")), (("r", "2"), ("d", "A")), (("d", "K"), ("s", "GND"))])
+        settle(engine, 8, .02)
+        assert engine.parts["d"].broken == breaks, (most, engine.stress_alerts)
 
 
 def test_transistors():

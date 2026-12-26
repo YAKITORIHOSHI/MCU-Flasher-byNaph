@@ -119,13 +119,34 @@ This is a part of `simulator-user-rules`. The same goes here: only the owner can
 - **Asked:** 2026-12-25, "Rework the Display OLED SSD1306, please improve the design. Rework on ULTRASONIC SENSOR too. [...] they might have the wrong size to make it work aligned for wirings and such."
 - **Where:** `gui/canvas_items.py::ModuleItem.ART` has the drawing and the pins of the DHT11, the HC-SR04 and the OLED. One unit of the drawing is one unit of the map.
 - **Guard:** `selftest/test_wiring.py::check_breadboard_pitch` for the pins, and `selftest/test_wiring.py::check_older_sizes` for old projects.
-- **Ours:** the OLED is the common module of 0.96 inch with GND, VCC, SCL and SDA in a row. Its pins were elsewhere before, so `gui/schematic.py::_replace_old_oleds` gives an older project wires to the holes that its OLED stood in.
+- **Ours:** the OLED is the common module of 0.96 inch with GND, VCC, SCL and SDA in a row. Its pins were elsewhere before, so `gui/schematic.py::_replace_old_pins` gives an older project wires to the holes that its OLED stood in.
+
+### A pin is where its drawn leg ends
+
+- **Asked:** 2026-12-26, with a picture of a wire that ended inside the hex display: "Why does the connecting pin of the hex display were actually inside?"
+- **Where:** `gui/canvas_items.py::ModuleItem` has the pins of each drawing.
+- **Guard:** `selftest/test_uno_sketch.py::check_legs_reach_pins`.
+- **Ours:** the display became longer for it. One that stood in a breadboard of an older project gets wires to the holes that it stood in, by `gui/schematic.py::_replace_old_pins`.
 
 ### A wire has no outline
 
 - **Asked:** 2026-12-26, "We already agreed there will be no outline on wires unless if it was a connection end-point or joint".
 - **Where:** `gui/canvas_items.py::WireItem._paint_trace`. Only its ends and joints have a rim, `gui/canvas_items.py::WireItem._contact_rim`.
 - **Guard:** `selftest/test_wiring.py::check_wire_colors`.
+
+### A chosen wire is highlighted as a whole
+
+- **Asked:** 2026-12-26, "Have the highlight of the whole wire when selected only."
+- **Where:** `gui/canvas_items.py::WireItem.paint`, a band in the accent color from one end to the other.
+- **Guard:** `selftest/test_wiring.py::check_round_bends`.
+- **Ours:** hovering a wire highlights nothing.
+
+### Every bend of a wire is round
+
+- **Asked:** 2026-12-26, with a picture of a sharp red corner beside a round black one: "Always use curve/rounded on turning/angle for wires".
+- **Where:** `gui/wire_routes.py::wire_paths` and `gui/wire_routes.py::CORNER`.
+- **Guard:** `selftest/test_wiring.py::check_round_bends`.
+- **Ours:** a bend right beside a hop gets a smaller curve, and a wire also bends round under a joint. The schematic keeps its square corners.
 
 ### Wires do not lie on each other, and a crossing has a hop
 

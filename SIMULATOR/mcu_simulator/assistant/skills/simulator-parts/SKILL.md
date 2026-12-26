@@ -30,7 +30,7 @@ built, tell them first.
   supply. Pressed reads LOW. Write `pinMode(PIN, INPUT)`. Use `INPUT_PULLUP` instead of a resistor only when the person asks for it.
   `P` and `P2` are one side and `C` and `C2` the other, so use one of each. Real contacts bounce: let the sketch wait 20 to 50 ms
   with `millis()` before it believes a change.
-- `led`: 220 Ω in series, which gives 13 mA at 5 V and 6 mA at 3.3 V. `A` toward the pin, `K` to GND. Two LEDs never share one resistor.
+- `led`: `color` is infrared, red, orange, yellow, yellow-green, green, blue, uv-a, white, pink or purple, and brings the usual `forward_volts` and `wavelength` along. In series from 5 V for about 10 mA: 390 Ω for infrared, 330 Ω for red to yellow-green, 220 Ω for green, blue, white, pink and purple, 180 Ω for uv-a. 220 Ω is safe for all of them and gives a red one 14 mA. At 3.3 V green, blue and white only just light. `A` toward the pin, `K` to GND. Two LEDs never share one resistor.
 - `rgbled`: three resistors of 220 Ω, on `R`, `G` and `B`, and none on `COM`. `COM` goes to GND, or to the supply with
   `common=anode`, where LOW lights a color. Use PWM pins.
 - `resistor`: 10 kΩ for pull-ups and pull-downs, 220 to 330 Ω for an LED, 4.7 kΩ for a bus. Volts times amperes is its heat.
@@ -87,7 +87,7 @@ built, tell them first.
 - `lcd-i2c`: 5 V on `VCC`. Its pull-ups lead to 5 V, so a real one needs a level shifter to an ESP32. Say so.
 - `lcd`: `RW` to GND, `VO` to the wiper of a 10 kΩ potentiometer that you set to `percent=10`, because at 50 the text is invisible. `A`
   through 220 Ω to 5 V and `K` to GND. Four data wires, `D4` to `D7`, are enough. It works with an Uno.
-- `seven-segment`: 220 Ω for each of `A` to `G` and `DP`, never one for all. `COM` to GND, or to the supply with `common=anode`, where LOW lights a segment.
+- `seven-segment`: `color` and `forward_volts` as for `led`. 220 Ω for each of `A` to `G` and `DP`, never one for all. `COM` to GND, or to the supply with `common=anode`, where LOW lights a segment.
   `COM` and `COM2` are joined. It shows hexadecimal digits with the right table in the sketch.
 - `seven-segment-clock`: four digits and a colon behind an HT16K33, at 0x70. Only `SDA`, `SCL`, 5 V and GND. Works with Adafruit's LED Backpack library.
 - `tft-gmt130`: 3.3 V on `VCC`. An Uno's pins give 5 V, so a real one needs a 74HC4050 at 3.3 V in its signals. Say so.

@@ -1,0 +1,21 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="56" height="72" viewBox="0 0 56 72" data-pins='{"A": [20, 65], "K": [35, 65]}' data-lens="[27.5, 19.5]">
+<defs>
+<linearGradient id="lead" x1="0" x2="1" y1="0" y2="0"><stop offset="0" stop-color="#6d767d"/><stop offset=".4" stop-color="#eef2f4"/><stop offset="1" stop-color="#7b848b"/></linearGradient>
+<linearGradient id="side" x1="0" x2="1" y1="0" y2="0"><stop offset="0" stop-color="#000" stop-opacity=".34"/><stop offset=".2" stop-color="#000" stop-opacity=".04"/><stop offset=".7" stop-color="#fff" stop-opacity=".06"/><stop offset="1" stop-color="#000" stop-opacity=".38"/></linearGradient>
+<radialGradient id="heart" cx=".5" cy=".42" r=".62"><stop offset="0" stop-color="#fff"/><stop offset=".35" stop-color="#a20304"/><stop offset="1" stop-color="#a10203"/></radialGradient>
+</defs>
+<rect x="18.7" y="49" width="2.6" height="16.5" rx="1" fill="url(#lead)"/>
+<rect x="33.7" y="49" width="2.6" height="16.5" rx="1" fill="url(#lead)"/>
+<rect x="17.9" y="53" width="4.2" height="2.2" rx=".7" fill="#a9b2b8"/><rect x="32.9" y="53" width="4.2" height="2.2" rx=".7" fill="#a9b2b8"/>
+<path d="M13.0 45V17.5A14.5 14.5 0 0 1 42.0 17.5V45Z" fill="#a10203" fill-opacity=".94"/>
+<path d="M18.6 45V30.0L21.4 24.0H24.0V29.0L21.8 32.0V45Z" fill="#d6dde1" fill-opacity=".55"/>
+<path d="M36.4 45V33.0L39.0 28.0V20.5H26.0V24.0L33.0 31.5V45Z" fill="#c3ccd1" fill-opacity=".6"/>
+<path d="M28.0 20.5h8l-1.6 2.6h-4.8Z" fill="#8f999f" fill-opacity=".8"/>
+<path d="M22.8 24.0C24.0 17.0 29.0 16.5 31.5 20.5" fill="none" stroke="#f3e3b0" stroke-width="0.7" stroke-opacity=".8"/>
+<path d="M13.0 45V17.5A14.5 14.5 0 0 1 42.0 17.5V45Z" fill="url(#side)"/>
+<path d="M12.5 44H42.8V50H12.5Q10.5 50 10.5 48V46Q10.5 44 12.5 44Z" fill="#a10203"/>
+<path d="M12.5 44H42.8V50H12.5Q10.5 50 10.5 48V46Q10.5 44 12.5 44Z" fill="url(#side)"/>
+<path d="M11.9 45.1H42.2" stroke="#fff" stroke-width=".8" stroke-opacity=".45"/>
+<path d="M17.0 42V17.5Q17.0 10.0 22.5 7.0" fill="none" stroke="#fff" stroke-width="2.4" stroke-linecap="round" stroke-opacity="0.5"/>
+<ellipse cx="32.0" cy="8.4" rx="3.6" ry="1.5" transform="rotate(28 32.0 8.4)" fill="#fff" fill-opacity="0.38"/>
+</svg>
