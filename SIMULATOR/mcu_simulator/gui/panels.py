@@ -7,7 +7,7 @@ import codecs
 from PySide6.QtCore import QSize, Qt, Signal
 from PySide6.QtGui import QTextCursor
 from PySide6.QtWidgets import (QCheckBox, QComboBox, QDialog, QDoubleSpinBox, QFormLayout,
-                               QFrame, QGridLayout, QGroupBox, QHBoxLayout,
+                               QFileDialog, QFrame, QGridLayout, QGroupBox, QHBoxLayout,
                                QLabel, QLineEdit, QListView, QPlainTextEdit,
                                QPushButton, QScrollArea, QSlider, QSpinBox,
                                QVBoxLayout, QWidget)
@@ -18,6 +18,8 @@ from gui.readouts import IDLE, READOUTS
 from gui.wireless import PhoneCard, RouterCard
 from main.core.constants import MONITOR_BAUD_RATES
 from main.qt.combo_popup import install_combo_popup
+from main.qt.icons import icon
+from sim.card_image import default_folder
 from sim.parts.base import TEXT_LIMIT, choice_text
 from sim.parts.basic import BreadboardPart
 from sim.parts.capacitors import CAPACITORS
@@ -745,6 +747,24 @@ def number_field(kind):
     return field
 
 
+class FolderField(QLineEdit):
+    """A folder or drive to type or to choose. Empty stands for the usual one."""
+
+    def __init__(self, folder: str):
+        super().__init__(folder)
+        self.setPlaceholderText(str(default_folder()))
+        browse = self.addAction(icon("project", theme.muted_color(), size=16), QLineEdit.ActionPosition.TrailingPosition)
+        browse.setToolTip("Choose a drive or folder")
+        browse.triggered.connect(self._browse)
+
+    def _browse(self) -> None:
+        start = self.text().strip() or str(default_folder().parent)
+        chosen = QFileDialog.getExistingDirectory(self.window(), "Keep the card's file in", start)
+        if chosen:
+            self.setText(chosen)
+            self.editingFinished.emit()
+
+
 def property_editor(pd, current) -> QWidget:
     """The field for one property of a part, with its value now."""
     if pd.ptype == "choice":
@@ -761,8 +781,8 @@ def property_editor(pd, current) -> QWidget:
                         int(pd.maximum if pd.maximum is not None else 9999))
         editor.setSpecialValueText(pd.lowest)
         editor.setValue(int(current))
-    elif pd.ptype == "str":
-        editor = QLineEdit(str(current))
+    elif pd.ptype in ("str", "folder"):
+        editor = FolderField(str(current)) if pd.ptype == "folder" else QLineEdit(str(current))
         editor.setMaxLength(TEXT_LIMIT)
     else:
         editor = number_field(QDoubleSpinBox)

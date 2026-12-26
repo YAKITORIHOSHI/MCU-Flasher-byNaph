@@ -6,8 +6,11 @@ Run it with names to do only those: test_more_parts.py inductor steppers
 from __future__ import annotations
 
 import math
+import shutil
 import sys
+from collections import namedtuple
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
 from test_new_parts import FREQ, G, MCU, V, bench, near, out, programmed, settle
 
@@ -295,6 +298,102 @@ def test_distance():
         engine.set_slider("s", "distance", distance)
         seconds(engine, .4)
         assert text.decode().splitlines()[-2] == wanted, (wanted, text.decode()[-80:])
+
+
+SD_WIRES = {"SCK": 13, "MOSI": 11, "MISO": 12, "CS": 10, "VCC": V, "GND": G}
+TFT_WIRES = {"SCK": 13, "T_CLK": 13, "SD_SCK": 13, "MOSI": 11, "T_DIN": 11, "SD_MOSI": 11, "MISO": 12, "T_DO": 12, "SD_MISO": 12,
+             "CS": 10, "DC": 9, "RESET": 8, "T_CS": 7, "SD_CS": 4, "LED": (MCU, "3V3"), "VCC": V, "GND": G}
+
+
+def spoken(engine, name, until, most):
+    """Run a sketch until it has said something, and give all that it said."""
+    text = bytearray()
+    engine.on("serial_tx", lambda byte, **_: text.append(byte))
+    loaded(engine, name)
+    for _ in range(round(most / .05)):
+        seconds(engine, .05)
+        if until in text:
+            return text
+    raise AssertionError(text.decode())
+
+
+def test_sd_card():
+    """The SD library formats nothing and keeps its files over starts, also bit by bit through the wires. The module says why a card is missing."""
+    from sim import card_image
+    from sim.card_image import SIZES, STORAGE, CardImage, CardProblem, default_folder, layout
+    assert default_folder() == STORAGE and STORAGE.parent.joinpath("module.svg").is_file()
+    assert "*" in STORAGE.joinpath(".gitignore").read_text().split(), "Nobody's card belongs in the repository"
+    with TemporaryDirectory() as place:
+        settings = {"folder": place, "card": "test"}
+        for start, by_bits in (1, False), (2, False), (3, True):
+            engine = bench({"c": ("sd-card", settings)}, [(end, ("c", pin)) for pin, end in SD_WIRES.items()])
+            if by_bits:
+                engine._rewire_i2c = lambda: None
+            text = spoken(engine, "sd_card", b"done", 8).decode()
+            assert f"starts {start} bytes 2048 wrong 0" in text and "DATA.BIN 2048" in text, text
+            state = engine.parts["c"].state()
+            assert state["card"] and state["reads"] and state["writes"] and not state["full"]
+            other = bench({"c": ("sd-card", settings)}, powered("c"))
+            other.start()
+            assert "Another card module" in other.parts["c"].state()["problem"]
+            engine.set_live(False)
+            assert not engine.parts["c"].state()["card"], "Stop closes the file"
+        image = Path(place, "test 4 GB.img")
+        assert image.stat().st_size < 8_000_000, "It grows only as it is used"
+        gone = bench({"c": ("sd-card", {"folder": str(Path(place, "gone")), "card": "test"})}, powered("c"))
+        gone.start()
+        assert "is not there" in gone.parts["c"].state()["problem"]
+
+        # The numbers of each size that a computer checks before it opens a card.
+        for size in SIZES:
+            plan = layout(size)
+            assert plan["clusters"] >= 65525 and plan["fat"] * 128 >= plan["clusters"] + 2
+            assert plan["data"] + plan["clusters"] * plan["cluster"] <= plan["total"] <= size * 1_000_000_000 // 512
+            card = CardImage(Path(place), "sizes", size)
+            first = card.read(card_image.FIRST)
+            assert first[82:90] == b"FAT32   " and first[510:512] == b"\x55\xaa" and int.from_bytes(card.read(0)[458:462], "little") == plan["inside"]
+            card.close()
+
+        # A drive that runs full keeps what it has.
+        real, usage = shutil.disk_usage, namedtuple("usage", "total used free")
+        card = CardImage(Path(place), "full", 4)
+        try:
+            shutil.disk_usage = lambda path: usage(1, 1, 1000)
+            before = card.length
+            assert not card.write(5_000_000, b"x" * 512) and card.full and card.length == before
+            assert card.write(5_000_000, bytes(512)), "Zeros need no room"
+            try:
+                CardImage(Path(place), "new", 4)
+            except CardProblem as problem:
+                assert "is full" in str(problem)
+            else:
+                raise AssertionError("A full drive takes no new card")
+        finally:
+            shutil.disk_usage = real
+            card.close()
+
+
+def test_touch_tft():
+    """Adafruit's libraries find the screen, the touch layer and the card on one bus, and a finger is where it presses."""
+    with TemporaryDirectory() as place:
+        engine = bench({"t": ("tft-touch", {"folder": place, "card": "test"})}, [(end, ("t", pin)) for pin, end in TFT_WIRES.items()])
+        text = spoken(engine, "touch_tft", b"ready", 8)
+        part = engine.parts["t"]
+        assert b"id 9341" in text and b"card 5" in text, text
+        assert part.display_on and part.backlight > .5 and part.state()["card"]
+        for spot in (100, 200), (12, 15), (228, 305):
+            text.clear()
+            part.set_touch(spot)
+            assert volts(engine, "t", "T_IRQ") < .5
+            seconds(engine, .3)
+            part.set_touch(None)
+            seconds(engine, .3)
+            found = [tuple(map(int, line.split()[1:3])) for line in text.decode().splitlines() if line.startswith("touch")]
+            # The sketch gives what the chip measures: along the long side first, and from the other edge across.
+            assert found and all(abs(x - spot[1]) < 3 and abs(240 - y - spot[0]) < 3 for x, y in found), (spot, text)
+        engine.set_live(False)
+        part.set_touch((5, 5))
+        assert part.touched is None, "Only a circuit that runs feels a finger"
 
 
 def main() -> int:

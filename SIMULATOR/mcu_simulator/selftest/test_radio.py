@@ -255,18 +255,23 @@ def test_flow(air):
 
 
 def test_buses(air):
-    """I2C waits for its answer, and SPI brings the levels of the pins along."""
+    """I2C waits for its answer. SPI brings the levels of the pins along, and waits only when a chip has something to say."""
     calls = []
     air.i2c = lambda *transfer: calls.append(transfer) or (b"\1\2" if transfer[3] == 0x3C else None)
-    air.spi = lambda *transfer: calls.append(transfer)
+    air.spi = lambda *transfer: calls.append(transfer) or b"\x01\xfe"
+    air.spi_readers = lambda uid: (1 << 5 | 1 << 33, uid != "bus")
     board = Board(air, "bus")
+    assert board.read(SPI) == (1, struct.pack("<QB", 1 << 5 | 1 << 33, False)), "the pins that select a chip with an answer"
     board.send(I2C, 0, struct.pack("<bbHH", 21, 22, 0x3C, 2) + b"\x10")
     assert board.read(I2C) == (0, b"\1\2")
     board.send(I2C, 0, struct.pack("<bbHH", 21, 22, 0x50, 0))
     assert board.read(I2C) == (1, b"")
     board.send(SPI, 3, struct.pack("<bbHQ", 18, 23, 1, 0) + b"\x2a" + struct.pack("<bbHQ", 18, 23, 2, 1 << 33) + b"\1\2")
     wait(lambda: len(calls) == 3)
-    assert calls == [("bus", 21, 22, 0x3C, b"\x10", 2), ("bus", 21, 22, 0x50, b"", 0), ("bus", True, [(18, 23, 0, b"\x2a"), (18, 23, 1 << 33, b"\1\2")])]
+    assert calls == [("bus", 21, 22, 0x3C, b"\x10", 2), ("bus", 21, 22, 0x50, b"", 0),
+                     ("bus", True, [(18, 23, 0, b"\x2a"), (18, 23, 1 << 33, b"\1\2")], None)]
+    board.send(SPI, 0x80, struct.pack("<bbHQ", 18, 23, 1, 0) + b"\xff" + b"\x13")
+    assert board.read(SPI) == (0, b"\x01\xfe") and calls[-1] == ("bus", False, [(18, 23, 0, b"\xff")], 19)
     board.radio.close()
 
 

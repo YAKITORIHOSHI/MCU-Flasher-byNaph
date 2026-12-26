@@ -712,14 +712,23 @@ esp_err_t __wrap_i2cRead(uint8_t bus, uint16_t address, uint8_t *into, size_t si
 }
 
 /* ---- SPI. The bytes collect here in runs, each with the levels that the output pins had meanwhile. A display gets
-   tens of thousands of them for one picture, often one by one, so nothing here may cost much for each. ---- */
+   tens of thousands of them for one picture, often one by one, so nothing here may cost much for each.
 
-static struct { spi_t *spi; int8_t sck, mosi, mode; } spi_buses[4]; /* the mode is -1 until it is read again */
+   A chip that answers, such as an SD card, is worth waiting for. The simulator tells at the start which pins select one.
+   While such a pin is LOW, a sketch that reads gets the real answer, and with it what follows as long as it only sends
+   ones. So a whole block of a card costs one question. ---- */
+
+static struct { spi_t *spi; int8_t sck, mosi, miso, mode; } spi_buses[4]; /* the mode is -1 until it is read again */
 static struct { int8_t sck, mosi; uint16_t length; uint32_t levels[2]; } spi_run; /* the head of the last run */
 static uint8_t spi_frame[BUFFER_SIZE - 200]; /* a head and its bytes, for each run */
 static size_t spi_used; /* what the runs before the last one take */
 static uint8_t spi_mode;
 static uint32_t spi_busy;
+static uint32_t spi_readers[2]; /* the pins that select a chip with an answer */
+static volatile bool spi_told, spi_waits; /* whether they are known, and whether an answer is still to come */
+static bool spi_always; /* a chip with an answer has no such pin here */
+static uint8_t *spi_into, spi_ahead[BUFFER_SIZE - 200];
+static volatile size_t spi_count, spi_ahead_at, spi_ahead_end; /* the answers that are here already */
 
 /* Taking a mutex costs the emulator more than sending a byte does. */
 static bool spi_take(bool wait)
@@ -755,14 +764,15 @@ static void send_spi(void)
     spi_give();
 }
 
-static void spi_pin(spi_t *spi, int8_t sck, int8_t mosi)
+static void spi_pin(spi_t *spi, int8_t sck, int8_t mosi, int8_t miso)
 {
     for (int i = 0; i < 4; i++)
         if (spi_buses[i].spi == spi || !spi_buses[i].spi) {
-            if (!spi_buses[i].spi) spi_buses[i].sck = spi_buses[i].mosi = spi_buses[i].mode = -1;
+            if (!spi_buses[i].spi) spi_buses[i].sck = spi_buses[i].mosi = spi_buses[i].miso = spi_buses[i].mode = -1;
             spi_buses[i].spi = spi;
             if (sck >= 0) spi_buses[i].sck = sck;
             if (mosi >= 0) spi_buses[i].mosi = mosi;
+            if (miso >= 0) spi_buses[i].miso = miso;
             return;
         }
 }
@@ -771,15 +781,28 @@ bool __real_spiAttachSCK(spi_t *spi, int8_t pin);
 bool __wrap_spiAttachSCK(spi_t *spi, int8_t pin)
 {
     if (!spi || !__real_spiAttachSCK(spi, pin)) return false;
-    spi_pin(spi, pin, -1);
-    return link_start() == ESP_OK;
+    spi_pin(spi, pin, -1, -1);
+    if (link_start() != ESP_OK) return false;
+    for (TickType_t start_tick = xTaskGetTickCount(); !spi_told && xTaskGetTickCount() - start_tick < pdMS_TO_TICKS(1000);) {
+        receive();
+        taskYIELD();
+    }
+    return true;
+}
+
+bool __real_spiAttachMISO(spi_t *spi, int8_t pin);
+bool __wrap_spiAttachMISO(spi_t *spi, int8_t pin)
+{
+    if (!spi || !__real_spiAttachMISO(spi, pin)) return false;
+    spi_pin(spi, -1, -1, pin);
+    return true;
 }
 
 bool __real_spiAttachMOSI(spi_t *spi, int8_t pin);
 bool __wrap_spiAttachMOSI(spi_t *spi, int8_t pin)
 {
     if (!spi || !__real_spiAttachMOSI(spi, pin)) return false;
-    spi_pin(spi, -1, pin);
+    spi_pin(spi, -1, pin, -1);
     return true;
 }
 
@@ -803,17 +826,34 @@ void __wrap_spiTransaction(spi_t *spi, uint32_t divider, uint8_t mode, uint8_t o
     spi_mode_changes(spi);
 }
 
+static int spi_bus(spi_t *spi)
+{
+    int bus = 0;
+    while (bus < 4 && spi_buses[bus].spi != spi) bus++;
+    return spi && out ? bus : 4;
+}
+
+/* The levels of the output pins. A pin that is no output has a pull-up at whatever it leads to. That matters for the
+   chips that answer, and is only looked at for them, because each look costs the emulator time. */
+static void spi_levels(uint32_t *levels)
+{
+    levels[0] = REG_READ(GPIO_OUT_REG);
+    levels[1] = 0;
+    if (spi_readers[0]) levels[0] |= spi_readers[0] & ~REG_READ(GPIO_ENABLE_REG);
+#ifdef GPIO_OUT1_REG
+    levels[1] = REG_READ(GPIO_OUT1_REG);
+    if (spi_readers[1]) levels[1] |= spi_readers[1] & ~REG_READ(GPIO_ENABLE1_REG);
+#endif
+}
+
 /* Send bytes, or 0xff for each when there are none. ``swap`` turns the bytes of each pixel, high byte first. */
 static void spi_out(spi_t *spi, const void *from, size_t length, bool swap)
 {
     const uint8_t *data = from;
-    int bus = 0;
-    while (bus < 4 && spi_buses[bus].spi != spi) bus++;
-    if (!spi || bus == 4 || !out) return;
-    uint32_t levels[2] = {REG_READ(GPIO_OUT_REG)};
-#ifdef GPIO_OUT1_REG
-    levels[1] = REG_READ(GPIO_OUT1_REG);
-#endif
+    int bus = spi_bus(spi);
+    if (bus == 4) return;
+    uint32_t levels[2];
+    spi_levels(levels);
     spi_take(true);
     if (spi_buses[bus].mode < 0) spi_buses[bus].mode = spiGetDataMode(spi);
     if (spi_buses[bus].mode != spi_mode) flush_spi();
@@ -821,10 +861,17 @@ static void spi_out(spi_t *spi, const void *from, size_t length, bool swap)
     if (spi_run.levels[0] != levels[0] || spi_run.levels[1] != levels[1] || spi_run.sck != spi_buses[bus].sck ||
         spi_run.mosi != spi_buses[bus].mosi) {
         end_run();
+        spi_ahead_at = spi_ahead_end = 0;
         spi_run.sck = spi_buses[bus].sck;
         spi_run.mosi = spi_buses[bus].mosi;
         spi_run.levels[0] = levels[0];
         spi_run.levels[1] = levels[1];
+    }
+    if (spi_ahead_end) { /* these answers only hold for ones */
+        for (size_t i = 0; data && i < length; i++)
+            if (data[i] != 0xff) spi_ahead_end = 0;
+        spi_ahead_at += length;
+        if (spi_ahead_at >= spi_ahead_end) spi_ahead_at = spi_ahead_end = 0;
     }
     for (size_t done = 0; done < length;) {
         if (spi_used + sizeof spi_run + spi_run.length >= sizeof spi_frame) flush_spi();
@@ -838,6 +885,76 @@ static void spi_out(spi_t *spi, const void *from, size_t length, bool swap)
     spi_give();
 }
 
+/* Send up to 1024 bytes and wait for the answers to them. */
+static void spi_ask(int bus, const uint8_t *data, uint8_t *into, size_t length, const uint32_t *levels)
+{
+    spi_take(true);
+    if (spi_buses[bus].mode < 0) spi_buses[bus].mode = spiGetDataMode(spi_buses[bus].spi);
+    end_run();
+    if (spi_buses[bus].mode != spi_mode || spi_used + sizeof spi_run + length + 1 > sizeof spi_frame) flush_spi();
+    spi_mode = spi_buses[bus].mode;
+    spi_run.sck = spi_buses[bus].sck;
+    spi_run.mosi = spi_buses[bus].mosi;
+    spi_run.levels[0] = levels[0];
+    spi_run.levels[1] = levels[1];
+    spi_run.length = length;
+    uint8_t *place = spi_frame + spi_used + sizeof spi_run;
+    if (data) memcpy(place, data, length);
+    else memset(place, 0xff, length);
+    end_run();
+    spi_frame[spi_used++] = spi_buses[bus].miso;
+    spi_ahead_at = spi_ahead_end = 0;
+    spi_into = into;
+    spi_count = length;
+    memset(into, 0xff, length); /* what a bus without an answer gives */
+    spi_waits = true;
+    send_frame(SPI, 0x80 | spi_mode, spi_frame, spi_used);
+    spi_used = 0;
+    /* The computer can be busy for longer than a real card. */
+    for (TickType_t start_tick = xTaskGetTickCount(); spi_waits && xTaskGetTickCount() - start_tick < pdMS_TO_TICKS(1000);) {
+        receive();
+        taskYIELD();
+    }
+    spi_waits = false;
+    spi_give();
+}
+
+/* Send bytes, or ones when there are none, and read as many. */
+static void spi_both(spi_t *spi, const uint8_t *data, uint8_t *into, size_t length)
+{
+    int bus = spi_bus(spi);
+    if (!into || bus == 4 || spi_buses[bus].miso < 0) {
+        spi_out(spi, data, length, false);
+        if (into) memset(into, 0xff, length);
+        return;
+    }
+    while (length) {
+        uint32_t levels[2];
+        spi_levels(levels);
+        size_t count = length < 1024 ? length : 1024;
+        if (!spi_always && !(spi_readers[0] & ~levels[0]) && !(spi_readers[1] & ~levels[1])) {
+            spi_out(spi, data, count, false);
+            memset(into, 0xff, count);
+        } else {
+            size_t ready = levels[0] == spi_run.levels[0] && levels[1] == spi_run.levels[1] && spi_buses[bus].sck == spi_run.sck
+                ? spi_ahead_end - spi_ahead_at : 0;
+            for (size_t i = 0; data && ready && i < count; i++)
+                if (data[i] != 0xff) ready = 0;
+            if (ready) {
+                if (count > ready) count = ready;
+                uint8_t *from = spi_ahead + spi_ahead_at;
+                for (size_t i = 0; i < count; i++) into[i] = from[i];
+                spi_out(spi, NULL, count, false); /* the chip gets these ones a little later */
+            } else {
+                spi_ask(bus, data, into, count, levels);
+            }
+        }
+        if (data) data += count;
+        into += count;
+        length -= count;
+    }
+}
+
 static void spi_number(spi_t *spi, uint32_t value, int bytes)
 {
     uint8_t data[4];
@@ -845,13 +962,21 @@ static void spi_number(spi_t *spi, uint32_t value, int bytes)
     spi_out(spi, data, bytes, false);
 }
 
-/* No simulated part answers on MISO, so each read gives ones. */
+static uint32_t spi_swap(spi_t *spi, uint32_t value, int bytes)
+{
+    uint8_t data[4], into[4];
+    for (int i = 0; i < bytes; i++) data[i] = value >> 8 * (bytes - 1 - i);
+    spi_both(spi, data, into, bytes);
+    value = 0;
+    for (int i = 0; i < bytes; i++) value = value << 8 | into[i];
+    return value;
+}
+
 void __wrap_spiWriteNL(spi_t *spi, const void *data, uint32_t length) { spi_out(spi, data, length, false); }
 void __wrap_spiWritePixelsNL(spi_t *spi, const void *data, uint32_t length) { spi_out(spi, data, length & ~1u, true); }
 void __wrap_spiTransferBytesNL(spi_t *spi, const void *data, uint8_t *into, uint32_t length)
 {
-    spi_out(spi, data, length, false);
-    if (into) memset(into, 0xff, length);
+    spi_both(spi, data, into, length);
 }
 void __wrap_spiTransferBytes(spi_t *spi, const uint8_t *data, uint8_t *into, uint32_t length)
 {
@@ -859,8 +984,8 @@ void __wrap_spiTransferBytes(spi_t *spi, const uint8_t *data, uint8_t *into, uin
 }
 void __wrap_spiTransferBitsNL(spi_t *spi, uint32_t data, uint32_t *into, uint8_t bits)
 {
-    spi_number(spi, data, (bits + 7) / 8);
-    if (into) *into = bits < 32 ? (1u << bits) - 1 : 0xffffffff;
+    if (into) *into = spi_swap(spi, data, (bits + 7) / 8);
+    else spi_number(spi, data, (bits + 7) / 8);
 }
 void __wrap_spiTransferBits(spi_t *spi, uint32_t data, uint32_t *into, uint8_t bits)
 {
@@ -868,7 +993,7 @@ void __wrap_spiTransferBits(spi_t *spi, uint32_t data, uint32_t *into, uint8_t b
 }
 #define SPI_NUMBER(send, take, type) \
     void __wrap_##send(spi_t *spi, type data) { spi_number(spi, data, sizeof data); } \
-    type __wrap_##take(spi_t *spi, type data) { spi_number(spi, data, sizeof data); return (type)-1; }
+    type __wrap_##take(spi_t *spi, type data) { return spi_swap(spi, data, sizeof data); }
 SPI_NUMBER(spiWriteByteNL, spiTransferByteNL, uint8_t)
 SPI_NUMBER(spiWriteByte, spiTransferByte, uint8_t)
 SPI_NUMBER(spiWriteShortNL, spiTransferShortNL, uint16_t)
@@ -884,6 +1009,21 @@ static bool received(uint8_t type, uint8_t argument, uint8_t *data, size_t lengt
             if (length < i2c_count) i2c_count = length;
             if (i2c_count) memcpy(i2c_into, data, i2c_count);
             i2c_waits = false;
+        }
+        return true;
+    }
+    if (type == SPI) {
+        if (argument == 1 && length >= 9) {
+            memcpy(spi_readers, data, 8);
+            spi_always = data[8];
+            spi_told = true;
+        } else if (spi_waits) {
+            size_t count = length < spi_count ? length : spi_count;
+            memcpy(spi_into, data, count);
+            size_t more = length - count < sizeof spi_ahead ? length - count : sizeof spi_ahead;
+            memcpy(spi_ahead, data + count, more);
+            spi_ahead_end = more;
+            spi_waits = false;
         }
         return true;
     }

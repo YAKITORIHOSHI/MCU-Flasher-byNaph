@@ -167,7 +167,7 @@ def _valid_property(prop, value) -> bool:
         return value in prop.choices
     if prop.ptype == "bool":
         return type(value) is bool
-    if prop.ptype == "str":
+    if prop.ptype in ("str", "folder"):
         return type(value) is str and len(value) <= TEXT_LIMIT
     numeric_types = (int,) if prop.ptype == "int" else (int, float)
     return type(value) in numeric_types and prop.minimum <= value <= prop.maximum

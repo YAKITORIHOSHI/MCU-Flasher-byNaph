@@ -11,6 +11,7 @@ import os
 from collections import deque
 from dataclasses import replace
 from heapq import heappop
+from operator import and_
 from pathlib import Path
 
 from .avr.attiny import AVR_BOARDS
@@ -28,11 +29,13 @@ from .isp import BAUD, MISO, MOSI, SCK, ChipLoader, Upload
 from .power import (ATTINYS, BOARD_AMPS, KEEPS_RUNNING, SERVO_KINDS, BoardPower, input_limits, resolve_power,
                     supply_loads)
 from .soft_i2c import SoftI2C
+from .spi import SpiBus
 from .stress import stress_readings
 from .uart import LineReader, LineSender
 from .usb_rail import (ESP_RESTART_SECONDS, RESTART_SECONDS, STEP, USB_VOLTS, led_drive, logic_volts,
                        usb_rails)
 
+ESP_AHEAD = 1300  # bytes that an ESP32 gets in one answer from its SPI
 DRIFT_STEP = 16_000  # cycles between two looks at loose wires, 1 ms
 TIMER_OUTPUT_PINS = {chip: {(pin.port, pin.bit): (num,) for num, pin in chip.PINS.items()} for chip in AVR_BOARDS.values()}
 
@@ -729,9 +732,10 @@ class SimulatorEngine:
                 bus = self._i2c_bus(uno.uid, uno.chip.I2C_PINS["SDA"], uno.chip.I2C_PINS["SCL"])
                 uno.machine.bus_lookup = lambda bus=bus: bus if bus.devices else None
             self._wire_soft_i2c(uno)
-            uno.machine.spi.sink = None
-            if (found := self._spi_display(uno)) is not None:
-                self._spi_lines.append((uno.machine.spi, *found))
+            spi = uno.machine.spi
+            spi.sink = spi.exchange = None
+            if (bus := self._spi_bus(uno)) is not None:
+                self._spi_lines.append((spi, bus))
             uno.pixels = {num: part for num in uno.chip.PINS if (part := self._pixel_at((MCU, board_pin(uno.uid, num)))) is not None}
         for part in self.parts.values():
             if isinstance(part, NeoPixelPart):
@@ -820,24 +824,65 @@ class SimulatorEngine:
         bus.stop()
         return bytes(answer)
 
-    def esp_spi(self, uid, clock_rests_high, runs) -> None:
-        """What an ESP32 sent on its SPI: runs of bytes, each with its two pins and the levels of all output pins."""
+    def esp_spi(self, uid, clock_rests_high, runs, miso=None) -> bytes:
+        """What an ESP32 sent on its SPI: runs of bytes, each with its two pins and the levels of all output pins.
+
+        With ``miso`` it waits for the answers to the last run on that pin. It gets them, and as many of the following ones
+        as are certain, so that it need not ask for each byte."""
+        length = len(runs[-1][3]) if miso is not None else 0
+        answer = b"\xff" * length
         if not self.powered(uid):
-            return
-        displays, last = {}, {}
-        for sck, mosi, levels, data in runs:
-            if (sck, mosi) not in displays:
-                displays[sck, mosi] = self._esp_displays(uid, sck, mosi)
-            for part, lines in displays[sck, mosi]:
+            return answer
+        found, last = {}, {}
+        for number, (sck, mosi, levels, data) in enumerate(runs, 1):
+            if (sck, mosi) not in found:
+                found[sck, mosi] = self._esp_devices(uid, sck, mosi)
+            chosen = []
+            for device, lines in found[sck, mosi]:
                 for name, key in lines:
-                    part.line(name, levels >> native_pin(key) & 1)
+                    device.told = device.told or name == "CS"
+                    device.line(name, levels >> native_pin(key) & 1)
                     last[key] = levels
-                part.spi_bytes(data, clock_rests_high)
+                if device.selected and device.awake:
+                    chosen.append(device)
+            asked = length and number == len(runs)
+            for device in chosen:
+                if asked and device.answers and self._joined_to(device, "MISO", uid, miso):
+                    given = device.exchange_all(data)
+                    answer = bytes(map(and_, answer, given)) if len(chosen) > 1 else given
+                    if len(chosen) == 1:
+                        answer += device.ahead(ESP_AHEAD - length)
+                else:
+                    device.write(data, clock_rests_high)
             if data:
                 self._note_sent(uid, sck, mosi, data[-1])
         for key, levels in last.items():  # the emulator reports its pins later than this
             self.hub.mcu_update(key, mode="out", level=levels >> native_pin(key) & 1, pull=False,
                                 duty=None, freq=None, pwm_value=None)
+        return answer
+
+    def _joined_to(self, device, line, uid, pin) -> bool:
+        """Whether a line of a chip leads straight to this pin of a board."""
+        net = self.hub.term_net.get((device.part.id, device.pins[line]))
+        return net is not None and net == self.hub.term_net.get((MCU, board_pin(uid, pin)))
+
+    def esp_spi_readers(self, uid) -> tuple[int, bool]:
+        """The pins that select a chip with an answer while they are LOW, as bits, and whether one is there without such a pin.
+        A board need not wait for anything while none of them is selected."""
+        pins, always = 0, False
+        for device in self._spi_devices():
+            if device.answers and self._board_pins(uid, (device.part.id, device.pins["MISO"])):
+                if chosen := self._board_pins(uid, (device.part.id, device.pins["CS"])):
+                    pins |= 1 << chosen[0]
+                else:
+                    always = True
+        return pins, always
+
+    def _board_pins(self, uid, end) -> list[int]:
+        """The GPIO pins of a board on the net of this terminal."""
+        net = self.hub.nets.get(self.hub.term_net.get(end))
+        return [native_pin(key) for kind, key in net.members if kind == MCU and self.board_of(key) == uid
+                and isinstance(native_pin(key), int)] if net is not None else []
 
     def _note_sent(self, uid, clock, data, byte, *, lowest_first=False) -> None:
         """Keep the newest byte on two wires for the charges on the map. A clock goes up and down with every bit."""
@@ -845,52 +890,76 @@ class SimulatorEngine:
         self.hub.sent[MCU, board_pin(uid, clock)] = "10"
         self.hub.sent[MCU, board_pin(uid, data)] = bits[::-1] if lowest_first else bits
 
-    def _esp_displays(self, uid, sck, mosi) -> list:
-        """The displays on two pins of a board, each with the pins of that board on the lines beside the bus."""
+    def _esp_devices(self, uid, sck, mosi) -> list:
+        """The chips on two pins of a board, each with the pins of that board on its lines beside the bus."""
         term_net, found = self.hub.term_net, []
         clock, data = (term_net.get((MCU, board_pin(uid, pin))) for pin in (sck, mosi))
-        for part in self.parts.values() if None not in (clock, data) else ():
-            if hasattr(part, "spi_byte") and term_net.get((part.id, "SCK")) == clock and term_net.get((part.id, "SDA")) == data:
-                part.on_esp_bus = True
-                found.append((part, [(name, key) for name in part.SPI_LINES if (part.id, name) in term_net
-                                     for kind, key in self.hub.nets[term_net[part.id, name]].members
-                                     if kind == MCU and self.board_of(key) == uid and isinstance(native_pin(key), int)]))
+        for device in self._spi_devices() if None not in (clock, data) else ():
+            uid_of, pins = device.part.id, device.pins
+            if term_net.get((uid_of, pins["SCK"])) == clock and term_net.get((uid_of, pins["MOSI"])) == data:
+                device.part.on_esp_bus = True
+                found.append((device, [(name, board_pin(uid, pin)) for name in pins if name not in ("SCK", "MOSI", "MISO")
+                                       for pin in self._board_pins(uid, (uid_of, pins[name]))]))
         return found
 
-    def _spi_display(self, uno):
-        """What takes whole bytes from an Uno's SPI port, with the level shifters on the way to it: a display that nothing
-        else shares the two wires with.
+    def _spi_devices(self) -> list:
+        """Every chip with an SPI bus. A part can hold several."""
+        return [device for part in self.parts.values() for device in getattr(part, "spi_devices", ())]
+
+    def _spi_bus(self, uno) -> SpiBus | None:
+        """What takes whole bytes from an Uno's SPI port, with the level shifters on the way: the chips that share the wires
+        with nothing else.
 
         shortcut: any other circuit there gets every bit through its nets, which takes about fifty times as long."""
-        for part in self.parts.values():
-            if hasattr(part, "spi_byte"):
-                lines = [self._line_to((MCU, board_pin(uno.uid, uno.chip.SPI_PINS[name])), (part.id, pin))
-                         for name, pin in (("SCK", "SCK"), ("MOSI", "SDA"))]
-                if None not in lines:
-                    return part, lines[0] + lines[1]
-        return None
+        pins = {name: (MCU, board_pin(uno.uid, uno.chip.SPI_PINS[name])) for name in ("SCK", "MOSI", "MISO") if name in uno.chip.SPI_PINS}
+        clocks, shifters = self._ends_of(pins["SCK"])
+        inputs, more = self._ends_of(pins["MOSI"])
+        shifters += more
+        devices = [device for device in self._spi_devices() if (device.part.id, device.pins["SCK"]) in clocks]
+        if (not devices or clocks != {(device.part.id, device.pins["SCK"]) for device in devices}
+                or inputs != {(device.part.id, device.pins["MOSI"]) for device in devices}):
+            return None
+        answers = {}
+        for device in devices:
+            if device.answers and self.hub.term_net.get((device.part.id, device.pins["MISO"])) is not None:
+                ends, more = self._ends_of((device.part.id, device.pins["MISO"]))
+                answers[device] = ends
+                shifters += more
+        if answers:
+            own = {(device.part.id, device.pins["MISO"]) for device in devices if device.answers}
+            if any(ends - own - {pins.get("MISO")} for ends in answers.values()):
+                return None
+        silent = [device for device in devices if pins.get("MISO") not in answers.get(device, ())]
+        bus = SpiBus(devices, shifters, silent)
+        return bus if bus.alone is not None or uno.machine.spi.SHARES else None
 
     def _pass_spi(self) -> None:
-        """Hand each display the bytes that came since the last time. While a level shifter is off, bits go through the nets."""
-        for spi, display, chips in self._spi_lines:
-            display.flush()
-            spi.sink = display.waiting if all(chip.lets_through(output) for chip, output in chips) else None
+        """Work through the bytes that came since the last time. While a level shifter is off, bits go through the nets."""
+        for spi, bus in self._spi_lines:
+            bus.flush()
+            alone = bus.alone
+            spi.sink = alone.waiting if alone is not None and bus.closed else None
+            spi.exchange = bus.exchange if alone is None and bus.closed else None
 
-    def _line_to(self, start, end) -> list | None:
-        """The level shifters on the wire between two pins, as (chip, output), or None when it has anything else on it."""
-        chips, net = [], self.hub.nets.get(self.hub.term_net.get(start))
-        while net is not None:
-            others = [other for other in net.ends if other != start]
-            if others == [end]:
-                return chips
-            chip = self.parts.get(others[0][0]) if len(others) == 1 else None
-            output = chip.repeats(others[0][1]) if isinstance(chip, LogicIC) else None
-            if output is None:
-                return None
-            chips.append((chip, output))
-            start = chip.id, output
-            net = self.hub.nets.get(self.hub.term_net.get(start))
-        return None
+    def _ends_of(self, start) -> tuple[set, list]:
+        """What the wire at a pin leads to, also behind level shifters, and those as (chip, output)."""
+        ends, chips, left, seen = set(), [], [start], set()
+        while left:
+            here = left.pop()
+            if here in seen or (net := self.hub.nets.get(self.hub.term_net.get(here))) is None:
+                continue
+            seen.add(here)
+            for other in net.ends:
+                if other == here:
+                    continue
+                chip = self.parts.get(other[0])
+                output = chip.repeats(other[1]) if isinstance(chip, LogicIC) else None
+                if output is None:
+                    ends.add(other)
+                else:
+                    chips.append((chip, output))
+                    left.append((chip.id, output))
+        return ends, chips
 
     # ── MCU ↔ hub plumbing ───────────────────────────────────────────────────
     def _make_port_listener(self, uno, cfg, port):
@@ -907,7 +976,7 @@ class SimulatorEngine:
                         uno.pixels[num].edges.append((uno.machine.cpu.cycles, bool(value & mask)))
                         uno.moved.add(num)
                     continue
-                if num in uno.quiet and any(busy) or spi.moving and spi.sink is not None and num in spi_pins:
+                if num in uno.quiet and any(busy) or spi.moving and (spi.sink is not None or spi.exchange is not None) and num in spi_pins:
                     continue
                 if diffs & mask or bool(ddr & mask) != (self.hub.mcu[key]["mode"] == "out"):
                     self._refresh_mcu_pin_states(uno, (num,))

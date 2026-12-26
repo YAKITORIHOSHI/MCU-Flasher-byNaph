@@ -1043,7 +1043,7 @@ def check_every_part_is_kept() -> None:
     for row, kind in enumerate(CATALOG):
         part = create_part(kind, f"part{row}")
         for name, prop in part.prop_defs().items():
-            part.set_prop(name, {"choice": (prop.choices or [None])[-1], "bool": not prop.default, "str": "Text é"}.get(
+            part.set_prop(name, {"choice": (prop.choices or [None])[-1], "bool": not prop.default, "str": "Text é", "folder": "Text é"}.get(
                 prop.ptype, prop.maximum))
         scene.add_part(part, QPointF(0, 400 * row))
     state = schematic.circuit_snapshot(scene)
@@ -3417,7 +3417,9 @@ def check_added_parts(app) -> None:
     """The parts of the second list have a drawing for each pin, a card, and what a person moves on them works on the map."""
     from gui.component_library import CATEGORIES
     from gui.light_items import pixel_color
+    from gui.panels import property_editor
     from gui.readouts import READOUTS
+    from sim.card_image import default_folder
     window = ghost_window()
     try:
         scene, view = window.scene, window.view
@@ -3459,6 +3461,27 @@ def check_added_parts(app) -> None:
             item.part.set_prop(prop, value)
             assert item.control_shown and item.grip() != before and item.handle_at(item.grip()) == "grip"
             assert abs(item.settings_at("grip", item.grip())[prop] - value) < 1
+
+        # The touch display feels a press on its glass, for as long as the pointer is down, and only while it has power.
+        tft = scene.part_items[window._add_part("tft-touch", QPointF(1500, 900))]
+        for pin, plus in ("VCC", "3V3"), ("GND", "GND1"):
+            assert scene.wire((tft.part.id, pin), (MCU, plus))
+        spot = tft.GLASS.topLeft() + QPointF(tft.GLASS.width() / 4, tft.GLASS.height() / 2)
+        assert tft.handle_at(spot) is None, "Before Play a press only takes the display"
+        with TemporaryDirectory() as place:
+            window._set_properties(tft.part.id, {"folder": place, "card": "map"})
+            window._update_circuit_editing(editable=False)
+            window.engine.set_usb_power({MCU})
+            window.engine.set_live(True)
+            assert tft.part.powered and Path(place, "map 4 GB.img").is_file()
+            QTest.mousePress(viewport, left, pos=point(tft, spot))
+            assert tft.part.touched and abs(tft.part.touched[0] - 60) < 3 and abs(tft.part.touched[1] - 160) < 3, tft.part.touched
+            QTest.mouseRelease(viewport, left, pos=point(tft, spot))
+            assert tft.part.touched is None
+            window.engine.set_live(False)
+            window._update_circuit_editing(editable=True)
+        field = property_editor(tft.part.prop_defs()["folder"], "")
+        assert field.placeholderText() == str(default_folder()) and field.actions(), "It names the usual folder and has a button to choose another"
 
         # Every one of them can be placed, has a card with words, and is drawn again while it moves.
         added = [kind for kind in dict.fromkeys(kind for kinds in CATEGORIES.values() for kind in kinds) if kind in READOUTS or kind.startswith(("gas-", "neopixel"))]

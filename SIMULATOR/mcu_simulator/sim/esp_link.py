@@ -223,6 +223,7 @@ class Radio:
                 if kind == HELLO:
                     self.forget()
                     self.buffers, self._start = frame[22], start
+                    self.send(SPI, 1, struct.pack("<QB", *self.air.spi_readers(self.uid)))
                     self.air.publish()
                 self.flying = (self.sent - taken) & 0xFF
                 self._message(kind, argument, frame[22:22 + length])
@@ -260,12 +261,16 @@ class Radio:
             answer = self.air.i2c(self.uid, sda, scl, address, data[6:], wanted)
             self.send(I2C, answer is None, answer or b"")
         elif kind == SPI:
-            runs, at = [], 0
+            miso, runs, at = None, [], 0
+            if argument & 0x80:  # it waits for the answers to the last run
+                miso, data = data[-1], data[:-1]
             while at < len(data):
                 sck, mosi, length, levels = struct.unpack_from("<bbHQ", data, at)
                 runs.append((sck, mosi, levels, data[at + 12:at + 12 + length]))
                 at += 12 + length
-            self.air.spi(self.uid, argument > 1, runs)
+            answer = self.air.spi(self.uid, argument & 3 > 1, runs, miso)
+            if miso is not None:
+                self.send(SPI, 0, answer or b"")
         elif kind == SCAN:
             name = data[3:3 + data[2]].decode("utf-8", "replace")
             self.air.loop.later(.12 if data[0] else 1.2, self._scanned, data[0], data[1], name, self._joining)
@@ -339,8 +344,9 @@ class Air:
 
     LOOK_SECONDS = 2  # between two looks for the web servers of the sketches
 
-    def __init__(self, i2c=lambda *transfer: None, spi=lambda *transfer: None):
+    def __init__(self, i2c=lambda *transfer: None, spi=lambda *transfer: None, spi_readers=lambda uid: (0, False)):
         self.i2c, self.spi = i2c, spi  # the buses of the boards, which the engine carries to the parts
+        self.spi_readers = spi_readers  # tells which pins of a board select a chip with an answer
         self.loop = Loop()
         self.radios, self.networks = {}, []
         self.ether = Ether(self.loop, self.publish)

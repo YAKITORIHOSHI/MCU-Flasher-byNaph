@@ -67,12 +67,42 @@ def _cable(part):
     return f"{amount(part.state()['volts'], 'V')} at {amount(part.amps, 'A')}"
 
 
+def _slot(part, state) -> str:
+    """One line on the card in a slot, or on why there is none."""
+    if state["problem"]:
+        return state["problem"]
+    if not state["card"]:
+        return f"{part.props['card']} · {part.props['capacity']} GB, FAT32"
+    used = f"{state['reads']:,} sectors read, {state['writes']:,} written" if state["reads"] or state["writes"] else "Waits for the sketch"
+    full = "\nThe drive is almost full, so the card takes nothing more." if state["full"] else ""
+    return f"{used}\n{state['bytes'] / 1e6:.1f} MB on this computer: {state['file']}{full}"
+
+
+def _card_module(part):
+    state = part.state()
+    return _slot(part, state) if part.powered or not part.live else "Connect 3.3 V or 5 V and GND"
+
+
+def _touch_tft(part):
+    state = part.state()
+    if not part.live:
+        return f"{IDLE}\nCard: {_slot(part, state)}"
+    if not part.powered:
+        return "Connect 3.3 V and GND"
+    lines = [f"ILI9341 · 240×320 · SPI\n{part.refresh_rate} Hz refresh rate · {part.fps} FPS"]
+    if part.backlight < .02:
+        lines.append("The backlight is off. Connect LED to 3.3 V.")
+    lines.append("Touched at {} · {}".format(*state["touched"]) if state["touched"] else "Press the glass to touch it")
+    return "\n".join([*lines, f"Card: {_slot(part, state)}"])
+
+
 def _dip(part):
     on = [str(number) for number, lever in enumerate(part.state()["on"], 1) if lever]
     return f"On: {', '.join(on) or 'none'}. A click on a lever moves it."
 
 
 READOUTS = {
+    "sd-card": _card_module, "tft-touch": _touch_tft,
     "light-bulb": _bulb, "inductor": _inductor, "vibration-motor": _vibration, "stepper": _stepper,
     "uln2003": _driver, "stepper-set": _driver, "usb-cable": _cable,
     **{part.KIND: _relay for part in BARE_RELAYS}, **{part.KIND: _pixels for part in NEOPIXELS}, **{part.KIND: _dip for part in DIP_SWITCHES},

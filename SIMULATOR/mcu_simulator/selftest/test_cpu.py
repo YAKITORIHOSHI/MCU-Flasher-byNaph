@@ -588,12 +588,47 @@ def test_firmware_loaders():
     check("elf loads segment", img2[0:4] == data, f"{img2[0:4].hex()}")
 
 
+def test_interrupt_waits():
+    """After interrupts are allowed, one more instruction runs before the first of them. avr-gcc moves the stack pointer on it:
+    without that, an interrupt now and then lands between its two halves and writes over the sketch's variables."""
+    print("one instruction between allowing interrupts and the first one")
+    for name, allow in ("SEI", "sei"), ("OUT to SREG", "out 0x3F, r18"):
+        src = "\n".join(["        jmp main"] * 14) + f"""
+        jmp compare        ; word 28: TIMER0_COMPA
+    main:
+        ldi r24, 0x02
+        sts 0x6E, r24      ; OCIE0A
+        ldi r24, 0x01
+        out 0x25, r24      ; TCCR0B: no prescale, so an interrupt every 256 cycles
+        ldi r18, 0x80
+        ldi r17, 0
+    loop:
+        cli
+        ldi r16, 1         ; the ISR must never see this
+        nop
+        {allow}
+        ldi r16, 0
+        nop
+        rjmp loop
+    compare:
+        or r17, r16
+        inc r19
+        adiw r26, 1
+        reti
+        """
+        machine = run_asm(src, 0)
+        machine.run_cycles(400_000)
+        cpu = machine.cpu
+        count = cpu.data[26] | cpu.data[27] << 8
+        check(f"none comes right after {name}", count > 1000 and cpu.data[17] == 0, f"count={count} r17={cpu.data[17]}")
+
+
 def main() -> int:
     tests = [
         test_arithmetic, test_flags, test_calls, test_indexed_sram, test_rjmp_loop_cycle_count,
         test_gpio_output, test_gpio_input_pullup, test_external_interrupt,
         test_timer0_overflow, test_timer0_pwm_duty, test_timer0_reads, test_timer1_normal_compare, test_timer2_tone_toggle,
-        test_sleep_and_watchdog, test_usart_tx, test_usart_rx_interrupt, test_adc, test_firmware_loaders,
+        test_interrupt_waits, test_sleep_and_watchdog, test_usart_tx, test_usart_rx_interrupt, test_adc, test_firmware_loaders,
     ]
     for t in tests:
         try:

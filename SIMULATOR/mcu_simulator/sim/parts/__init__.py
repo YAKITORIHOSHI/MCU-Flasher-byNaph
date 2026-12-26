@@ -11,6 +11,8 @@ from .base import Part, CATALOG
 from .basic import LedPart, RgbLedPart, ButtonPart, PotPart, ResistorPart, BuzzerPart, LdrPart
 from .sensors import ContinuousServoPart, ServoPart, Dht11Part, Dht22Part, Hcsr04Part
 from .displays import Ssd1306Part, Hd44780Part, I2cLcdPart, TftPart
+from .storage import SdModulePart
+from .touch_display import TouchTftPart
 from .diodes import DIODES
 from .capacitors import CAPACITORS
 from .inductors import INDUCTORS

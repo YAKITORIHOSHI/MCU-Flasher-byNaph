@@ -145,7 +145,7 @@ class MainWindow(QMainWindow):
         self.setMinimumSize(1120, 660)
 
         self.engine = SimulatorEngine(usb_power=False)
-        self.engine.air = Air(self._locked(self.engine.esp_i2c), self._locked(self.engine.esp_spi))
+        self.engine.air = Air(self._locked(self.engine.esp_i2c), self._locked(self.engine.esp_spi), self._locked(self.engine.esp_spi_readers))
         self.engine.set_live(False)  # nothing has power until Play
         self.bridge = EngineBridge(self.engine, self)
         self.engine_thread = EngineThread(self.engine,

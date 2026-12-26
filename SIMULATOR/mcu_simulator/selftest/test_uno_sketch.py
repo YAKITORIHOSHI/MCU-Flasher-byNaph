@@ -359,7 +359,7 @@ def check_component_pictures() -> None:
         elif isinstance(item, MultimeterItem):
             assert _component_svg("MULTIMETER/multimeter.svg").isValid()
         elif isinstance(item, TftItem):
-            assert _component_svg("TFT/gmt130-v1.0.svg").isValid()
+            assert _component_svg(item.ART).isValid(), kind
         elif isinstance(item, ModuleItem):  # a relay board is drawn from one picture for each channel
             assert _component_svg(item.ART[kind][0] if kind != "relay-board" else "RELAYS/channel.svg").isValid(), kind
         elif isinstance(item, LcdItem):

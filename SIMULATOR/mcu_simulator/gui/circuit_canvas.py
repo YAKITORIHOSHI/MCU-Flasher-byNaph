@@ -1229,7 +1229,8 @@ class CircuitScene(QGraphicsScene):
     def _let_go(self) -> None:
         held, self._held = self._held, None
         if held is not None and held.handle != "grip":
-            self.supply_changed.emit(held.item.part.id, "key", "")
+            for name, value in held.item.LETS_GO.items():
+                self.supply_changed.emit(held.item.part.id, name, value)
 
     def board_control_at(self, scene_pos: QPointF):
         """The board whose USB plug or reset button is under a point, and which of the two. A board can stand on a breadboard."""
@@ -1401,7 +1402,7 @@ class CircuitScene(QGraphicsScene):
     def mouseMoveEvent(self, event):
         self.show_pin(event.scenePos() if self._wire_start is not None or not event.buttons() else None)
         if self._held is not None:
-            if self._held.handle == "grip":
+            if self._held.handle in ("grip", "touch"):
                 self._move_handle(event.scenePos())
             event.accept()
             return

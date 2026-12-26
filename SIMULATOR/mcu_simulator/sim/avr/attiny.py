@@ -62,7 +62,7 @@ class USI:
     """The shift register behind Wire and SPI. The sketch makes every clock edge itself."""
 
     # shortcut: no clock from Timer 0 and no clock stretching as an I2C slave, add them for a sketch that needs them.
-    lowest_first = False
+    lowest_first = SHARES = False
 
     def __init__(self, cpu, port: TinyPort):
         self.cpu, self.port = cpu, port
