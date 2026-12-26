@@ -240,6 +240,12 @@ def test_display_pins():
         run(engine, .1)
         state = engine.parts["l"].state()
         assert (state["contrast"] == 1.0, state["light"] > .4) == (lit, lit) and state["contrast"] in (0, 1), state
+    knob = bench({"l": ("lcd-i2c", None)}, power("l")).parts["l"]
+    seen = []
+    for volts in (0, .9, 2.0, 5.0):
+        knob.set_prop("contrast_knob", volts)
+        seen.append((knob.state()["contrast"], knob.state()["shadow"]))
+    assert seen[:2] == [(1.0, 1.0), (1.0, 0.0)] and 0 < seen[2][0] < 1 and seen[3] == (0.0, 0.0), seen
     unread = bench({"l": ("lcd", {"cols": "20", "rows": "4"})}, [*wires, (V, ("l", "RW"))])
     unread.load_firmware(HERE / "sketches" / "lcd.hex")
     run(unread, .1)

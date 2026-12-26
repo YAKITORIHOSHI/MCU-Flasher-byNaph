@@ -156,6 +156,20 @@ This is a part of `simulator-user-rules`. Current, power and damage are in `simu
 - **Guard:** `selftest/test_new_parts.py::main`, and `selftest/test_wiring.py::check_new_instruments` for the relay board's channels.
 - **Ours:** the pictures of other simulators only say what is meant. Every drawing is our own. The hex display is one digit with a pin for each segment, and the sketch or a decoder gives it 0 to F.
 
+### Every relay shows its lights, and says what they are
+
+- **Asked:** 2026-12-26, with a picture of the plain relay board beside the module with PWR and ON: "Rework the design of the relays, improve it further especially with the one with channels that does not have Power Indicators(LED)"
+- **Where:** `gui/part_items.py::RelayItem`, `gui/part_items.py::RelayBoardItem`. Their pictures are in the folder RELAYS.
+- **Guard:** `selftest/test_new_parts.py::test_relays`, and `selftest/test_wiring.py::check_new_instruments` for the channels.
+- **Ours:** a red light for the supply and a green one for each coil, with its name printed beside it. The jumper sits on H or L, as Properties say.
+
+### The trimmers of a module can be turned
+
+- **Asked:** 2026-12-26, "Make the Potentiometer on I2C_LCD interactable to adjust the contrast and same for gas sensor and I was wondering why does motion sensor does not having it? I though it has 2 of that."
+- **Where:** `gui/part_items.py::Trimmed`, with the place of each trimmer in `gui/part_items.py::Trimmed.TRIMMERS`.
+- **Guard:** `selftest/test_wiring.py::check_trimmers`, `selftest/test_components.py::test_display_pins` and `selftest/test_new_parts.py::main`.
+- **Ours:** a real HC-SR501 has two, S for how far it sees and T for how long its output stays HIGH, so the motion sensor got both. Near its low end the contrast shows every empty cell as a block, and near its high end nothing, as on a real LCD.
+
 ### An oscilloscope and a function generator, as an attempt
 
 - **Asked:** 2026-12-26, "THIS IS JUST AN ATTEMPT BUT I WANT TO ADD AN OSCILLOSCOPE TOGETHER WITH FUNCTIONAL GENERATOR", with a picture: 1 Hz to 1 MHz, 0 to 10 V, -5 to +5 V, square, sine and triangle, an ON switch, a red and a black jack.

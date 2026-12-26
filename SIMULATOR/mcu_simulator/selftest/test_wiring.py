@@ -2470,6 +2470,40 @@ def check_sensor_controls(app) -> None:
         close_fixture(window)
 
 
+def check_trimmers(app) -> None:
+    """The small trimmers of a module turn with a drag and a scroll, also in a run, and show what they set."""
+    window = ghost_window()
+    try:
+        scene, view = window.scene, window.view
+        viewport, left = view.viewport(), Qt.MouseButton.LeftButton
+        items = [scene.part_items[window._add_part(kind, QPointF(x, y))]
+                 for kind, x, y in (("lcd-i2c", 700, 100), ("gas", 1200, 100), ("pir", 1500, 100))]
+        view.scale(1.5, 1.5)
+        for running in (False, True):
+            if running:
+                window._update_circuit_editing(editable=False)
+            for item in items:
+                view.centerOn(item)
+                for name, (middle, reach) in item.dials().items():
+                    field, before, where = item._field(name), item.part.props[name], item.pos()
+                    spot = item.mapToScene(middle)
+                    assert scene.scroll_supply_dial(spot, 1)
+                    assert item.part.props[name] == round(before + .1, 3), (name, before, item.part.props[name])
+                    for way, end in ((-10, field.minimum), (10, field.maximum)):  # a turn to both ends
+                        rim = [view.mapFromScene(item.mapToScene(middle + QPointF(cos(radians(way * step)), sin(radians(way * step))) * .8 * reach))
+                               for step in range(30)]
+                        QTest.mousePress(viewport, left, pos=rim[0])
+                        for spot_now in rim[1:]:
+                            QTest.mouseMove(viewport, spot_now, 1)
+                        QTest.mouseRelease(viewport, left, pos=rim[-1])
+                        assert item.pos() == where and abs(item.part.props[name] - end) < .02 * field.maximum, (name, end, item.part.props[name])
+                    assert format(item.part.props[name], "g") in item.setting_text(name)
+                    window._set_supply_control(item.part.id, name, before)
+        window._update_circuit_editing(editable=True)
+    finally:
+        close_fixture(window)
+
+
 def check_new_instruments(app) -> None:
     """The potentiometer, generator, oscilloscope, switch, remote and relay board work with the pointer on the map."""
     window = ghost_window()
@@ -3674,7 +3708,9 @@ CHECKS = (
     check_terminal_alignment,
     check_supply_controls,
     check_sensor_controls,
-    check_new_instruments, check_added_parts,
+    check_new_instruments,
+    check_added_parts,
+    check_trimmers,
     check_rightward_wiring,
     check_rotated_led_wiring,
     check_connections,

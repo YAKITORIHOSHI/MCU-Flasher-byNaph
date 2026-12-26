@@ -960,13 +960,14 @@ class OledItem(ModuleItem):
         painter.restore()
 
 
-@cache
-def _lcd_art(name: str, cols: int, rows: int) -> QSvgRenderer:
-    """The drawing of a display with 16 columns and 2 rows, stretched for one with more."""
-    root = ElementTree.parse(PART_ART / "LCD" / f"{name}.svg").getroot()
-    more = {"x": LCD_CELL[0] * (cols - 16), "y": LCD_CELL[1] * (rows - 2)}
+@lru_cache(maxsize=64)
+def stretched(path: str, more_x: float, more_y: float = 0.0) -> QSvgRenderer:
+    """A picture that is this much wider and higher than its file. The shapes there say in `data-grow` whether they become
+    larger, and in `data-move` whether they shift."""
+    root = ElementTree.parse(PART_ART / path).getroot()
+    more = {"x": more_x, "y": more_y}
     left, top, width, height = map(float, root.get("viewBox").split())
-    root.set("viewBox", f"{left} {top} {width + more['x']} {height + more['y']}")
+    root.set("viewBox", f"{left} {top} {width + more_x} {height + more_y}")
     for shape in root.iter():
         for axis in shape.get("data-grow", "").split():
             size = "width" if axis == "x" else "height"
@@ -974,6 +975,11 @@ def _lcd_art(name: str, cols: int, rows: int) -> QSvgRenderer:
         if moves := shape.get("data-move", "").split():
             shape.set("transform", "translate({} {})".format(*(more[axis] if axis in moves else 0 for axis in "xy")))
     return QSvgRenderer(ElementTree.tostring(root))
+
+
+def _lcd_art(name: str, cols: int, rows: int) -> QSvgRenderer:
+    """The drawing of a display with 16 columns and 2 rows, stretched for one with more."""
+    return stretched(f"LCD/{name}.svg", LCD_CELL[0] * (cols - 16), LCD_CELL[1] * (rows - 2))
 
 
 LCD_CELL = 25, 37.5  # the room of one character, and of one dot within it
@@ -1028,6 +1034,12 @@ class LcdItem(PartItem):
         painter.setBrush(QColor(0, 0, 0, 26))
         for row in range(rows):
             for column in range(cols):
+                painter.drawRect(cell.translated(column * LCD_CELL[0], row * LCD_CELL[1]))
+        if state["shadow"]:
+            ink = shade("#2d5488", "#f2f8ff")
+            ink.setAlphaF(.75 * state["shadow"])
+            painter.setBrush(ink)
+            for row, column in product(range(rows), range(cols)):
                 painter.drawRect(cell.translated(column * LCD_CELL[0], row * LCD_CELL[1]))
         if state["on"]:
             ink = shade("#2d5488", "#f2f8ff")

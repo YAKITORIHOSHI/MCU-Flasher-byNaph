@@ -263,6 +263,7 @@ class Hd44780Part(PoweredPart):
     HEIGHT = 210
     FAST_SIGNALS = True
     SUPPLY_MIN = 4.5
+    shadow = 0.0
     cols = PropDef("choice", "16", "Columns", choices=["16", "20"])
     rows = PropDef("choice", "2", "Rows", choices=["2", "4"])
 
@@ -326,11 +327,15 @@ class Hd44780Part(PoweredPart):
         return min(1.0, max(0.0, branch.mean(lambda volts, amps: amps)) / self.LIGHT_AMPS) ** .5  # as the eye sees it
 
     @property
+    def _contrast_volts(self) -> float | None:
+        """The voltage at VO, or None in a project that leaves this pin without a wire."""
+        return self.hub.volts((self.id, "VO")) if self._wired("VO") else None
+
+    @property
     def contrast(self) -> float:
         """How well the characters show, from 0 to 1. VO near ground gives the most, and near VCC nothing."""
-        if not self._wired("VO"):
-            return 1.0
-        return max(0.0, min(1.0, (self.supply_voltage - self.hub.volts((self.id, "VO")) - 2.5) / 1.5))
+        volts = self._contrast_volts
+        return 1.0 if volts is None else max(0.0, min(1.0, (self.supply_voltage - volts - 2.5) / 1.5))
 
     def on_net(self, pin_name, net, cycles):
         if pin_name not in ("E", "VCC", "GND"):
@@ -456,7 +461,7 @@ class Hd44780Part(PoweredPart):
         marked = shown and (self.cursor_on or self.blink_on) and self._cgram_addr is None
         now = self.hub._now() if self.hub is not None else 0
         return {"grid": self.render(), "on": shown, "powered": self.powered,
-                "light": round(self.backlight, 2), "contrast": round(self.contrast, 2),
+                "light": round(self.backlight, 2), "contrast": round(self.contrast, 2), "shadow": round(self.shadow, 2),
                 "cursor": self.cursor_place() if marked else None, "cursor_on": self.cursor_on,
                 "blink": shown and self.blink_on and not (now // 6_553_600) & 1,  # 409.6 ms each way
                 "cols": self.cols_n, "rows": self.rows_n, "cgram": bytes(self.cgram)}
@@ -476,6 +481,8 @@ class I2cLcdPart(Hd44780Part):
     HEIGHT = 262
     # The PCF8574 has the first eight addresses and the PCF8574A the others. The three jumpers choose among them.
     address = PropDef("choice", "0x27", "I2C address", choices=[f"0x{base + jumpers:02X}" for base in (0x20, 0x38) for jumpers in range(8)])
+    contrast_knob = PropDef("float", .9, "Contrast knob, VO (V)", minimum=0.0, maximum=5.0, step=.1)
+    LIVE = "contrast_knob",
 
     def on_clock_reset(self) -> None:
         super().on_clock_reset()
@@ -491,6 +498,15 @@ class I2cLcdPart(Hd44780Part):
 
     def conductors(self):
         return ()
+
+    @property
+    def _contrast_volts(self) -> float:
+        return self.supply_voltage * self.props["contrast_knob"] / 5  # its trimmer lies between VCC and GND
+
+    @property
+    def shadow(self) -> float:
+        """How dark the empty dots are too, from 0 to 1, as they get when somebody turns the trimmer to its end."""
+        return max(0.0, 1 - self.props["contrast_knob"] / .5) if self.powered else 0.0
 
     @property
     def _light_from_supply(self) -> bool:

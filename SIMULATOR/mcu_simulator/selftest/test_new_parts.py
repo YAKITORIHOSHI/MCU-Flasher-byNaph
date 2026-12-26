@@ -322,6 +322,13 @@ def test_sensors():
     pir, level = engine.parts["x"], lambda: engine.hub.mcu_input_level(2)
     settle(engine)
     assert level() == 0
+    for metres, warm in ((4, 0), (7, 1)):  # its sensitivity trimmer, with somebody at 5 and then 5.1 m
+        pir.set_prop("reach", metres)
+        pir.set_prop("distance", 500 + metres)
+        assert level() == warm, metres
+    settle(engine, 1.2)
+    pir.set_prop("reach", 6)
+    assert level() == 0, "Nobody moved"
     pir.set_prop("angle", 65)
     assert level() == 0, "A move outside of the field"
     pir.set_prop("angle", 10)

@@ -702,7 +702,7 @@ class PartsPanel(QWidget):
                 bus = f" · I²C {p.props['address']}" if p.KIND == "lcd-i2c" else ""
                 s.setText(IDLE if not p.live else "Connect 5 V and GND" if not p.powered else
                           f"HD44780 · {p.cols_n}×{p.rows_n}{bus}"
-                          + ("" if p.contrast > .3 else "\nNo contrast. Bring VO closer to GND."))
+                          + ("" if p.contrast > .3 else "\nNo contrast. Turn the blue trimmer back." if p.KIND == "lcd-i2c" else "\nNo contrast. Bring VO closer to GND."))
         else:
             def update(p=part, s=status):
                 s.setText("")

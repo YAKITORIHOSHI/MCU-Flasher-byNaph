@@ -1,0 +1,2 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="-12 -12 24 24" width="96" height="96"><title>Trimmer, pointing to the right</title><defs><radialGradient id="face" cx=".4" cy=".35" r=".75"><stop offset="0" stop-color="#fff"/><stop offset=".5" stop-color="#e9edf1"/><stop offset="1" stop-color="#8a949c"/></radialGradient></defs>
+<circle r="11.4" fill="url(#face)" stroke="#8a949c" stroke-width=".9"/><path d="M-7.2 0H6.4M0 -6.6V6.6" stroke="#4b545b" stroke-width="2.9" stroke-linecap="round"/><path d="M10.6 0L6.2 -2.7V2.7Z" fill="#1b4fa3"/></svg>
