@@ -15,14 +15,31 @@ class MotorPart(Part):
     """Its speed makes a voltage of its own against the supply. So it takes much current as it starts, and little later."""
     KIND, LABEL = "dc-motor", "DC motor"
     SIZE = (130, 110)
-    OHMS, IDLE_AMPS, RPM_PER_VOLT = 7.5, .07, 2100.0
+    RPM_PER_VOLT = 2100.0
     WARN_VOLTS, MOST_VOLTS = 7.5, 12.0
-    SPIN_UP, SPIN_DOWN = .08, .35  # seconds, estimates
+    SPIN_UP, SPIN_DOWN = .03, .35  # seconds. The starting current is gone after about 100 ms
     HALF_RPM = 3000.0
+    STALL_AT = 5.0  # volts
+    running_ma = PropDef("float", 100.0, "Running current (mA)", minimum=1.0, maximum=20_000.0, step=1.0)
+    stall_ma = PropDef("float", 1000.0, "Starting and stall current at 5 V (mA)", minimum=1.0, maximum=20_000.0, step=1.0)
 
     def __init__(self, pid, props=None):
         super().__init__(pid, props)
         self._own_volts, self._ohms, self.angle = 0.0, self.OHMS, 0.0
+
+    @property
+    def OHMS(self) -> float:  # noqa: N802  Its winding, which alone holds the current back while the axle stands still.
+        return 1000 * self.STALL_AT / self.props["stall_ma"]
+
+    @property
+    def IDLE_AMPS(self) -> float:  # noqa: N802
+        return self.props["running_ma"] / 1000
+
+    def on_prop(self, name, value):
+        if name in ("running_ma", "stall_ma"):
+            self._ohms = self.OHMS
+            if self.hub:
+                self.hub.resistance_changed(self.id)
 
     def terminals(self):
         return {"M+": {"kind": "digital", "label": "+ (turns forward)"}, "M-": {"kind": "digital", "label": "−"}}
@@ -76,10 +93,10 @@ class GearmotorPart(MotorPart):
     """The yellow TT motor: the same with a 1:48 gear."""
     KIND, LABEL = "gearmotor", "Hobby gearmotor 1:48"
     SIZE = (170, 245)
-    OHMS, IDLE_AMPS, RPM_PER_VOLT = 5.0, .15, 38.0
-    WARN_VOLTS, MOST_VOLTS = 7.5, 12.0
-    SPIN_UP = .15
+    RPM_PER_VOLT = 38.0
     HALF_RPM = 90.0
+    running_ma = PropDef("float", 160.0, MotorPart.running_ma.label, minimum=1.0, maximum=20_000.0, step=1.0)
+    stall_ma = PropDef("float", 1300.0, MotorPart.stall_ma.label, minimum=1.0, maximum=20_000.0, step=1.0)
 
 
 MOTORS = MotorPart, GearmotorPart
@@ -90,10 +107,11 @@ class RelayPart(PoweredPart):
     KIND, LABEL = "relay", "Relay module"
     SIZE = (200, 150)
     SUPPLY_MIN, SUPPLY_MAX = 4.0, 6.0
-    COIL_AMPS, IDLE_AMPS = .071, .002
     MOST_AMPS = 10.0  # through a contact
     SWITCH_SECONDS = .006
     trigger = PropDef("choice", "HIGH", "Switches on at", choices=["HIGH", "LOW"])
+    coil_ma = PropDef("float", 71.4, "Current of each coil that is on (mA)", minimum=0.0, maximum=1000.0, step=.1)
+    led_ma = PropDef("float", 5.0, "Lights of each channel that is on (mA)", minimum=0.0, maximum=100.0, step=.1)
 
     def __init__(self, pid, props=None):
         super().__init__(pid, props)
@@ -153,7 +171,8 @@ class RelayPart(PoweredPart):
             self._move(())
 
     def load_amps(self, volts):
-        return self.IDLE_AMPS + self.COIL_AMPS * len(self.on) * volts / 5 if volts >= self.SUPPLY_MIN else 0.0
+        """Each coil that is on takes its current at 5 V, and so do the lights of its channel. The others take nothing."""
+        return (self.props["coil_ma"] + self.props["led_ma"]) / 1000 * len(self.on) * volts / 5 if volts >= self.SUPPLY_MIN else 0.0
 
     def state(self):
         return {"powered": self.live and self.powered, "on": self.on}

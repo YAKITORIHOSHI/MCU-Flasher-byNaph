@@ -78,8 +78,9 @@ built, tell them first.
 - `relay-spdt`, `relay-dpdt`: only the relay. `COIL1` to 5 V, `COIL2` to the `C` of an `npn` with 1 kΩ at its base, and a diode across the coil. The second one has
   two contacts, `COM1`, `NO1`, `NC1` and `COM2`, `NO2`, `NC2`.
 - `dc-motor`, `gearmotor`: never on a pin. Use a transistor with a `diode-schottky` across the motor, its `K` to the plus side, or an `ic-l293d` to turn
-  both ways. The DC motor takes 1.5 to 6 V and 0.8 A when it starts, the gearmotor 3 to 6 V and 1.2 A. PWM sets the speed. Give them a supply of their own.
-- `relay`: `VCC` to 5 V, `IN` to a pin. HIGH switches it on, or LOW with `trigger=LOW`. The load goes through `COM` and `NO`. It takes 72 mA, which the
+  both ways. The DC motor takes 1.5 to 6 V, 100 mA and 1 A for the first 100 ms, the gearmotor 3 to 6 V, 160 mA and 1.3 A.
+  `running_ma` and `stall_ma` change that. PWM sets the speed. Give them a supply of their own.
+- `relay`: `VCC` to 5 V, `IN` to a pin. HIGH switches it on, or LOW with `trigger=LOW`. The load goes through `COM` and `NO`. It takes 76 mA while it is on (`coil_ma` and `led_ma`) and nothing while off, which the
   5V pin gives and an I/O pin does not.
 - `relay-board`: `channels` is 4 to 16, with `IN1`, `COM1`, `NO1`, `NC1` and so on. LOW switches one on, so set the pins HIGH before `pinMode(PIN, OUTPUT)`.
   More than four coils need a 5 V supply of their own.

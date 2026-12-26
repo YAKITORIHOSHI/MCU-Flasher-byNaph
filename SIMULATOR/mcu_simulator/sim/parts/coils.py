@@ -6,7 +6,7 @@ from math import atan2, cos, exp, pi, sin
 
 from ..pinhub import INPUT_HIGH_VOLTS
 from ..transient import CLOCK_HZ
-from .base import CATALOG, Part, PoweredPart
+from .base import CATALOG, Part, PoweredPart, PropDef
 from .motors import MotorPart
 
 
@@ -14,7 +14,9 @@ class VibrationMotorPart(MotorPart):
     """A coin motor: a weight beside its axle shakes it."""
     KIND, LABEL = "vibration-motor", "Vibration motor"
     SIZE = (65, 125)
-    OHMS, IDLE_AMPS, RPM_PER_VOLT = 22.0, .045, 6000.0
+    RPM_PER_VOLT, STALL_AT = 6000.0, 3.0
+    running_ma = PropDef("float", 45.0, MotorPart.running_ma.label, minimum=1.0, maximum=20_000.0, step=1.0)
+    stall_ma = PropDef("float", 136.0, "Starting and stall current at 3 V (mA)", minimum=1.0, maximum=20_000.0, step=1.0)
     WARN_VOLTS, MOST_VOLTS = 3.8, 6.0
     SPIN_UP, SPIN_DOWN = .06, .09
     HALF_RPM = 4000.0

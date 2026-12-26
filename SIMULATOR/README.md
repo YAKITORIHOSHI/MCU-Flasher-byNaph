@@ -186,6 +186,20 @@ On an ESP32 board use any two pins for `Wire` and `SPI`, as on a real one.
 
 - When the parts ask for more than USB can give, the voltage falls: LEDs dim, servos slow down and boards restart. Give the servos a **DC supply** and join its GND with the board's GND.
 - A board with a good supply on one of these pins stays on when you plug USB in or out. Use only one of the pins at a time. A supply on **3V3** gives no 5 V, so 5 V parts there need USB too.
+- A **DC supply** shows the current of the moment and the highest one since Play. When the circuit asks for more than its limits, it says so and its voltage falls, as when several motors start at once.
+- What each part takes depends on what it does. These are typical values. Change them in **Properties**, and a board's under **Own current** in Inspector:
+
+  | Part | Takes at 5 V |
+  | --- | --- |
+  | Relay, for each channel | 71.4 mA for the coil and 5 mA for its lights while it is on, nothing while off |
+  | Hobby gearmotor 1:48 | 1.3 A as it starts or is held, 160 mA after about 100 ms |
+  | DC motor | 1 A as it starts or is held, 100 mA after about 100 ms |
+  | LCD with I²C | 80 mA for 20×4 with its backlight, 32 mA for 16×2 |
+  | LED | (volts across the LED and its resistor − its forward voltage) / the resistor |
+  | Arduino Uno | 50 mA |
+  | ESP32 DevKit V1 and V4, ESP32-S3 | 55 mA, and an ESP32-C3 35 mA |
+  | ATtiny85, 45, 25 | 5 mA |
+
 - A part over its limits shows a warning, heats up and then breaks. It stays broken until **Reset** or **Stop**.
 - A supply wired straight to ground takes the board down until that wire is gone.
 - An input pin that nothing drives reads HIGH and LOW at random, as on a real board. A pull-up or pull-down resistor, or `INPUT_PULLUP`, holds it.

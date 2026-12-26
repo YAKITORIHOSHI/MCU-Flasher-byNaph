@@ -441,6 +441,7 @@ class MainWindow(QMainWindow):
         self._board_panel = BoardPanel()
         self._inspector_page = PartsPanel(top=self._board_panel)
         self._inspector_page.board_title = lambda uid: self.scene.boards[uid].title if uid in self.scene.boards else uid
+        self._board_panel.own_changed.connect(lambda ma: self._set_own_current(self._active_board, ma))
         self._board_panel.page.clicked.connect(lambda: open_board_page(self.engine.air, self._active_board))
         for page, name in ((self._chip_page, "Program"), (self._sketch_pages, "Sketch"), (self._build_pages, "Build"), (self._serial_pages, "Serial"),
                            (self.pins_panel, "Pins")):
@@ -771,6 +772,17 @@ class MainWindow(QMainWindow):
             self._sync_board_power()
             self._refresh_live()
 
+    def _set_own_current(self, uid, milliamps) -> None:
+        """What a board takes for itself, which may change while it runs."""
+        board = self.scene.boards.get(uid)
+        if board is not None and board.own_ma != milliamps:
+            board.own_ma = milliamps
+            self._history_timer.start(0)
+            self._sync_board_power()
+            with self.engine_thread.lock:
+                self.engine.refresh_power()
+            self._refresh_live()
+
     @property
     def _circuit_on(self) -> bool:
         """Power reaches the circuit from Play until Stop, also while it is paused."""
@@ -788,6 +800,7 @@ class MainWindow(QMainWindow):
                if board.usb_enabled and uid in self._programs and self._programs[uid].active}
         with self.engine_thread.lock:
             self.engine.set_live(self._circuit_on)
+            self.engine.board_amps = {uid: board.own_ma / 1000 for uid, board in self.scene.boards.items()}
             self.engine.set_usb_power(usb)
             power = self.engine.board_power
             planned = None if self.engine.live else self.engine.planned_power(
@@ -2251,7 +2264,8 @@ class MainWindow(QMainWindow):
     def _refresh_board_panel(self) -> None:
         uid = self._active_board
         if uid in self._programs and uid in self.scene.boards:
-            self._board_panel.refresh(self.scene.boards[uid].title, self._board_reading(uid))
+            board = self.scene.boards[uid]
+            self._board_panel.refresh(board.title, self._board_reading(uid) | {"own_ma": board.own_ma})
 
     def _board_reading(self, uid) -> dict:
         program, board = self._programs[uid], self.scene.boards[uid]

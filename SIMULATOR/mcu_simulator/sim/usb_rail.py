@@ -13,12 +13,12 @@ from dataclasses import dataclass
 
 from .circuit import LED_DROP
 from .pinhub import MCU, board_pin
-from .power import ATTINYS, BOARD_AMPS, SERVO_KINDS, USB_AMPS, USB_VOLTS, usb_amps
+from .power import ATTINYS, SERVO_KINDS, USB_AMPS, USB_VOLTS, usb_amps
 
 UNDERVOLT = 4.75  # the lowest voltage a USB port should deliver
 DIP_VOLTS = 4.4  # a dip that stays above this and ends within DIP_SECONDS is normal on an Uno
 DIP_SECONDS = .1
-FULL_VOLTS = 4.96  # reads as 5 V, so a resting circuit keeps its LEDs at full brightness
+FULL_VOLTS = 4.9575  # reads as 5 V, so a resting circuit keeps its LEDs at full brightness
 # The Uno's USB path: estimated resistance of its fuse, transistor and cable, and the current a port's switch allows.
 UNO_OHMS = .5
 UNO_PEAK_AMPS = 1.0
@@ -138,7 +138,7 @@ class UsbRail:
             self._load_amps = sum(self._hub.amps_out(nets[nid]) for nid in self._feeds) * USB_VOLTS / volts
 
     def demand(self, volts):
-        boards = sum(BOARD_AMPS[key] for uid, key in self.boards.items() if uid not in self.engine.browned_out)
+        boards = sum(self.engine.board_draw(uid) for uid in self.boards if uid not in self.engine.browned_out)
         return ((boards + self._load_amps) * volts / USB_VOLTS
                 + sum(servo.load_amps(volts) for servo in self.servos)
                 + sum(part.load_amps(volts) for part in self.modules if not part.broken))

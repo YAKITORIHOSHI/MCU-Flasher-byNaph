@@ -13,7 +13,7 @@ from PySide6.QtWidgets import (QCheckBox, QComboBox, QDialog, QDoubleSpinBox, QF
                                QVBoxLayout, QWidget)
 
 from gui import theme
-from gui.canvas_items import servo_readout, supply_reading
+from gui.canvas_items import peak_reading, servo_readout, supply_reading
 from gui.readouts import IDLE, READOUTS
 from gui.wireless import PhoneCard, RouterCard
 from main.core.constants import MONITOR_BAUD_RATES
@@ -577,6 +577,10 @@ class PartsPanel(QWidget):
                 output = " · ".join([*readings, state["mode"]]) if state["enabled"] else "Output off"
                 if not p.live:
                     output = f"Set to {supply_reading(target, 'V')}" + ("" if state["enabled"] else " · output switched off")
+                elif state["enabled"]:
+                    if p.warning:
+                        output += f"\n{p.alert()[0]}"
+                    output += f"\nPeak {peak_reading(state['peak'])} since Play"
                 s.setText(f"{output}\nLimits {supply_reading(current_limit, 'A')} · {supply_reading(power_limit, 'W')}")
             update()
         elif kind == "ac-supply":
@@ -841,7 +845,8 @@ class PropertyDialog(QDialog):
 
     def _bring_along(self, name) -> None:
         """Fill in what the chosen value usually comes with."""
-        for other, value in self.part.follow(name, property_value(*self._editors[name])).items():
+        values = {other: property_value(*editor) for other, editor in self._editors.items()}
+        for other, value in self.part.follow(name, values).items():
             self._editors[other][1].setValue(value)
 
     def _apply(self) -> None:

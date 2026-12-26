@@ -412,7 +412,7 @@ class Trimmed(DialItem):
     LOGARITHMIC = "hold",
 
     def _trimmers(self) -> dict:
-        return self.TRIMMERS[self.part.KIND]
+        return self.TRIMMERS["gas" if self.part.KIND.startswith("gas") else self.part.KIND]  # the whole series has one module
 
     def _below(self) -> float:
         """How far the trimmers lie below their place in the drawing."""

@@ -1,10 +1,11 @@
 """The Inspector pages: what the selected board and the parts wired to it are doing."""
 
 from PySide6.QtCore import Qt, Signal
-from PySide6.QtWidgets import QFormLayout, QGroupBox, QLabel, QPushButton, QVBoxLayout, QWidget
+from PySide6.QtWidgets import QDoubleSpinBox, QFormLayout, QGroupBox, QLabel, QPushButton, QVBoxLayout, QWidget
 
 from gui import theme
-from gui.panels import SteadyLabel
+from gui.panels import SteadyLabel, number_field
+from gui.schematic import MOST_BOARD_MA
 from sim.parts.basic import BreadboardPart
 from sim.pinhub import MCU, native_pin
 
@@ -68,6 +69,7 @@ def boards_by_part(hub, parts, wired) -> dict:
 class BoardPanel(QWidget):
     """What the selected board is doing right now."""
 
+    own_changed = Signal(float)  # what somebody sets for the board's own current, in mA
     ROWS = ("Status", "Power", "Receives", "Delivers", "Sketch", "Speed", "Wired to", "WiFi", "Bluetooth")
 
     def __init__(self, parent=None):
@@ -87,6 +89,17 @@ class BoardPanel(QWidget):
             label = QLabel(name, self._box)
             label.setProperty("simRole", "muted")
             form.addRow(label, value)
+        self.own = number_field(QDoubleSpinBox)
+        self.own.setParent(self._box)
+        self.own.setRange(0, MOST_BOARD_MA)
+        self.own.setDecimals(1)
+        self.own.setSuffix(" mA")
+        self.own.setToolTip("What the board takes for itself, without what its pins hand on. The first value is a typical one.")
+        self.own.setKeyboardTracking(False)
+        self.own.valueChanged.connect(self.own_changed)
+        label = QLabel("Own current", self._box)
+        label.setProperty("simRole", "muted")
+        form.insertRow(self.ROWS.index("Receives"), label, self.own)
         self._form = form
         self.page = QPushButton("Open the board's web page", self._box)
         self.page.setProperty("look", "quiet")
@@ -106,6 +119,10 @@ class BoardPanel(QWidget):
                 self._form.setRowVisible(label, bool(text))
             if fresh:
                 label.settle()
+        if not self.own.hasFocus() and self.own.value() != values["own_ma"]:
+            self.own.blockSignals(True)
+            self.own.setValue(values["own_ma"])
+            self.own.blockSignals(False)
         if self._form.isRowVisible(self.page) != bool(values.get("page")):
             self._form.setRowVisible(self.page, bool(values.get("page")))
 

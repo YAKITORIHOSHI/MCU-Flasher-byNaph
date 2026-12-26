@@ -52,7 +52,7 @@ class Part:
         self.props.update(self._defaults())
         for name in self.LEADS:  # an older project tells the color of an LED and not its voltage
             if props and name in props:
-                self.props.update(self.follow(name, props[name]))
+                self.props.update(self.follow(name, self.props | props))
         if props:
             for key, value in props.items():
                 if key in self.props or key.startswith("_"):
@@ -82,14 +82,14 @@ class Part:
                 out[name] = pd
         return out
 
-    def follow(self, name: str, value) -> dict:
-        """The other properties that this value usually comes with, as the forward voltage does with an LED's color."""
+    def follow(self, name: str, values: dict) -> dict:
+        """The other properties that the new value of ``name`` usually comes with, as an LED's color does with a voltage."""
         return {}
 
     def set_prop(self, name: str, value) -> None:
         if name in self.props:
             if name in self.LEADS and value != self.props[name]:
-                self.props.update(self.follow(name, value))
+                self.props.update(self.follow(name, self.props | {name: value}))
             self.props[name] = value
             self.on_prop(name, value)
 

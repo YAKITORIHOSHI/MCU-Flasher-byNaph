@@ -1,7 +1,7 @@
 """Steady-state current drawn by the supported passive loads on a DC supply."""
 
 from collections import defaultdict
-from math import sqrt
+from math import inf, sqrt
 
 from .circuit import solve
 
@@ -51,26 +51,27 @@ class DCLoad:
         return self._sample[1]
 
     def limit(self, setpoint, max_amps, max_watts, extra_conductance=0.0):
+        """The voltage, the current and what limits them, and the current that the circuit would take without a limit."""
         if not setpoint:
-            return 0.0, 0.0, "CV"
+            return 0.0, 0.0, "CV", 0.0
         if self.short:
-            return 0.0, max_amps if max_watts else 0.0, "CC" if max_watts else "CP"
+            return 0.0, max_amps if max_watts else 0.0, "CC" if max_watts else "CP", inf
         if self._linear is not None:
             conductance = self._linear + extra_conductance
             if conductance <= 0:
-                return setpoint, 0.0, "CV"
+                return setpoint, 0.0, "CV", 0.0
             cc = max_amps / conductance
             cp = sqrt(max_watts / conductance)
             v, mode = min(((setpoint, "CV"), (cc, "CC"), (cp, "CP")), key=lambda setting: setting[0])
-            return v, v * conductance, mode
+            return v, v * conductance, mode, setpoint * conductance
 
         def current(volts):
             return self._amps_at(volts) + volts * extra_conductance
 
         amps = current(setpoint)
         if amps <= max_amps and amps * setpoint <= max_watts:
-            return setpoint, amps, "CV"
-        low, high, actual = 0.0, setpoint, 0.0
+            return setpoint, amps, "CV", amps
+        low, high, actual, wanted = 0.0, setpoint, 0.0, amps
         mode = "CC" if amps > max_amps else "CP"
         for _ in range(24):
             volts = (low + high) / 2
@@ -80,4 +81,4 @@ class DCLoad:
             else:
                 high = volts
                 mode = "CC" if amps > max_amps else "CP"
-        return low, actual, mode
+        return low, actual, mode, wanted

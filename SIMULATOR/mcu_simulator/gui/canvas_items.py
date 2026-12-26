@@ -31,7 +31,7 @@ from sim.avr.machine import BOARD_PINS, I2C_PINS, SPI_PINS, UNO_3V3, UNO_GROUND,
 from sim.bluetooth import uuid_name
 from sim.esp32 import ESP_BOARDS
 from sim.pinhub import MCU
-from sim.power import ATTINYS
+from sim.power import ATTINYS, BOARD_AMPS
 from sim.parts import create_part
 from sim.parts.basic import BreadboardPart
 from sim.parts.diodes import DIODES
@@ -1168,6 +1168,11 @@ def paint_setting(painter, display: QRectF, setting: str, label: str, chosen=Fal
     painter.drawText(display.adjusted(0, 19, 0, 0), Qt.AlignmentFlag.AlignCenter, label)
 
 
+def peak_reading(amps) -> str:
+    """A peak says it more exactly than a reading that keeps changing."""
+    return f"{amps:.2f} A" if amps >= 1 else supply_reading(amps, "A")
+
+
 def supply_reading(value, unit):
     if value is None:
         return f"— {unit}"
@@ -1356,14 +1361,19 @@ class DCSupplyItem(DialItem):
             if not self.part.live:
                 paint_setting(painter, display, supply_reading(setting, unit), label, self.adjusting == control)
                 continue
+            peak = unit == "A" and "peak" in state  # a third line, so the others move up
+            reading_font.setPixelSize(13 if peak else 15)
+            setting_font.setPixelSize(9 if peak else 11)
             painter.setFont(reading_font)
             painter.setPen(QColor("#123721"))
-            painter.drawText(display.adjusted(0, 1, 0, -12), Qt.AlignmentFlag.AlignCenter,
+            painter.drawText(display.adjusted(0, 1, 0, -17 if peak else -12), Qt.AlignmentFlag.AlignCenter,
                              supply_reading(state[output], unit))
             painter.setFont(setting_font)
             painter.setPen(QColor("#193a60" if self.adjusting == control else "#3c4c51"))
-            painter.drawText(display.adjusted(0, 19, 0, 0), Qt.AlignmentFlag.AlignCenter,
+            painter.drawText(display.adjusted(0, 6 if peak else 19, 0, 0), Qt.AlignmentFlag.AlignCenter,
                              f"{label} {supply_reading(setting, unit)}")
+            if peak:
+                painter.drawText(display.adjusted(0, 23, 0, 0), Qt.AlignmentFlag.AlignCenter, f"Peak {peak_reading(state['peak'])}")
 
 
 class MultimeterItem(PartItem):
@@ -1610,6 +1620,7 @@ class BoardItem(StressMarks, QGraphicsObject):
         self._usb_hover = False
         self.usb_connected = False
         self.power_note = ""
+        self.own_ma = self.usual_ma = round(1000 * BOARD_AMPS[board_key], 3)  # what it takes for itself. The Inspector can change it
         self.setZValue(4)
         if self.esp:
             self._load_esp_pads()

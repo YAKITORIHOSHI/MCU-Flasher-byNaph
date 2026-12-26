@@ -75,9 +75,9 @@ The hub keeps what it solved, because a sketch repeats the same states all the t
 
 - `sim/pinhub.py::PinHub.amps_out` gives the current that a rail or a pin delivers into the paths on its net.
 - `sim/dc_load.py::DCLoad` solves everything that hangs on one bench supply. `sim/power.py::supply_loads` adds the boards as typical loads and each servo's present current.
-- The supply obeys its voltage, current and power limits, and reports which one is in charge. See `sim/dc_load.py::DCLoad.limit` and `sim/parts/integrated.py::DCSupply`.
+- The supply obeys its voltage, current and power limits, and reports which one is in charge. It keeps the peak since Play, and `sim/engine.py::SimulatorEngine.overloads` warns while the circuit asks for more. See `sim/dc_load.py::DCLoad.limit` and `sim/parts/integrated.py::DCSupply`.
 - `sim/parts/integrated.py::ACSupply` runs through a sine in steps, and its setting is the RMS voltage. It shares no ground with a board until its N lead is wired to that board's GND, so without that wire no current flows between them.
-- Board currents are in `sim/power.py::BOARD_AMPS`. Servo currents are constants in `sim/parts/sensors.py::_ServoMotor`, and `sim/parts/sensors.py::_ServoMotor.load_amps` gives the current of the moment: resting, moving, or much more as it starts or turns around. When you change a value, use a datasheet and list it in `README.md`.
+- Board currents are in `sim/power.py::BOARD_AMPS`, and `sim/engine.py::SimulatorEngine.board_draw` puts what somebody set in the Inspector before them. Motors, relay modules and the I2C LCD have their currents as properties. Servo currents are constants in `sim/parts/sensors.py::_ServoMotor`, and `sim/parts/sensors.py::_ServoMotor.load_amps` gives the current of the moment: resting, moving, or much more as it starts or turns around. When you change a value, use a datasheet and list it in `README.md`.
 
 ## USB limit and undervolt
 

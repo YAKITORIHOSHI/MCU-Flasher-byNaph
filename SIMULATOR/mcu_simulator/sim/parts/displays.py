@@ -481,8 +481,16 @@ class I2cLcdPart(Hd44780Part):
     HEIGHT = 262
     # The PCF8574 has the first eight addresses and the PCF8574A the others. The three jumpers choose among them.
     address = PropDef("choice", "0x27", "I2C address", choices=[f"0x{base + jumpers:02X}" for base in (0x20, 0x38) for jumpers in range(8)])
+    lit_ma = PropDef("float", 32.0, "Current with its backlight (mA)", minimum=0.0, maximum=1000.0, step=1.0)
     contrast_knob = PropDef("float", .9, "Contrast knob, VO (V)", minimum=0.0, maximum=5.0, step=.1)
-    LIVE = "contrast_knob",
+    LEADS, LIVE = ("cols", "rows"), ("contrast_knob",)
+
+    def follow(self, name, values):
+        """1 mA for each character, so 80 mA for 20x4. The backlight takes nearly all of it."""
+        return {"lit_ma": float(int(values["cols"]) * int(values["rows"]))}
+
+    def load_amps(self, volts):
+        return self.props["lit_ma"] / 1000 if volts >= self.SUPPLY_MIN and self._light_from_supply else PoweredPart.load_amps(self, volts)
 
     def on_clock_reset(self) -> None:
         super().on_clock_reset()

@@ -827,7 +827,7 @@ def test_multimeter():
     readings = settle(board, 2)
     takes, gives = readings.board(MCU)
     assert board.parts["a"].display() == ("21.5", "mA DC") and gives.amps == readings.part("o").amps + .0115
-    assert abs(takes.amps - gives.amps - .045) < 1e-3, (takes, gives)
+    assert abs(takes.amps - gives.amps - .050) < 1e-3, (takes, gives)
 
     pwm = bench({"r": ("resistor", {"ohms": 1000}), "a": ("multimeter", {"mode": "A"}), "v": ("multimeter", None)},
                 [(9, ("r", "1")), (("r", "2"), ("a", "A")), (("a", "COM"), G), (("v", "V"), 9), (("v", "COM"), G)])
