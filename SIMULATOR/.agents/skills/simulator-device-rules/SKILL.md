@@ -49,6 +49,13 @@ This is a part of `simulator-user-rules`. The same goes here: only the owner can
 - **Guard:** `selftest/test_more_parts.py::test_touch_tft`, `selftest/test_wiring.py::check_added_parts` and `selftest/test_esp32.py::check_card_and_touch`.
 - **Ours:** the red 2.8 inch board with an ILI9341 and an XPT2046. A press on the glass is a finger while the circuit runs. The touch layer gives the values of a real one, 240 to 3860, so a sketch needs `map()` as on a bench. The backlight is dark until LED gets 3.3 V.
 
+### NeoPixels work on every ESP32 board, with the one on the board itself
+
+- **Asked:** 2026-12-26, "Improve the NeoPixel for ESP32-S2/S3 series - NeoPixel should work now on board with full RGB NeoPixel support."
+- **Where:** `esp32-gpio.patch`, `gui/esp_session.py::EspSession.pixels` and `sim/engine.py::SimulatorEngine.esp_pixels`.
+- **Guard:** `selftest/test_esp32.py::check_pixels`.
+- **Ours:** single lights, rings and strips on any output pin, one behind the other, and the RGB LED on GPIO48 of the ESP32-S3 and GPIO8 of the ESP32-C3. They light with Adafruit_NeoPixel, FastLED and the core's own `rgbLedWrite`. There is no ESP32-S2 board, because Espressif's emulator does not have that chip.
+
 ### An ESP32 has WiFi and Bluetooth
 
 - **Asked:** 2026-12-25, "I want to work on the ESP32 using the simulator to control a firebase database. Please think this through and decide what is the best route - this only means that we need a wifi component on our simulator and it should be configurable, along with that please add BLE too".

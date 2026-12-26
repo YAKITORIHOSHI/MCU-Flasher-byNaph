@@ -73,7 +73,8 @@ class EspSession(QObject):
         self._gpio_deadline = 0.0
         self._drive_pending = False
         self._last_drive = None
-        self.rgb = {}  # the colour last sent to an RGB LED, for each pin that the sketch ever lit, as 0xGGRRBB
+        self.pixels = {}  # what the sketch sent to the NeoPixels on each pin since the last look
+        self.rgb = {}  # the first colour of that, for each pin that the sketch ever sent one on, as 0xGGRRBB
 
         self._servers = []
         for number in range(max(len(chip.bases) for chip in UARTS.values())):
@@ -206,22 +207,26 @@ class EspSession(QObject):
         try:
             gpio, *channels = reply.get("return", "").split(";")
             version, clock, output, high, up, down = map(int, gpio.split(","))
-            if (version not in (1, 2) or clock < 0 or len(channels) > 49 or (version == 1 and channels)
+            if (version not in (1, 2) or clock < 0 or len(channels) > 98 or (version == 1 and channels)
                     or not all(0 <= mask < (1 << 49) for mask in (output, high, up, down))):
                 raise ValueError
-            pwm, rgb = {}, {}
+            pwm, pixels = {}, {}
             for channel in channels:
-                pin, period, on = map(int, channel.split(","))
-                if period == 0 and 0 <= pin < 49 and 0 < on < 1 << 24:
-                    rgb[pin] = on
+                pin, period, on = channel.split(",")
+                pin, period = int(pin), int(period)
+                if period == 0 and 0 <= pin < 49:  # colors, as hex
+                    pixels[pin] = bytes.fromhex(on)
                     continue
+                on = int(on)
                 if not (0 <= pin < 49 and 0 < on < period < (1 << 63)) or pin in pwm:
                     raise ValueError
                 pwm[pin] = (on / period, 1_000_000_000 / period)
         except (AttributeError, ValueError):
             self._lose_gpio("This QEMU build cannot connect the ESP32's pins. " + host.SETUP_HINT)
             return
-        self._gpio_version, self.rgb = version, dict.fromkeys(self.rgb, 0) | rgb
+        self._gpio_version = version
+        self.pixels |= pixels
+        self.rgb |= {pin: int.from_bytes(data[:3], "big") for pin, data in pixels.items() if len(data) >= 3}
         if probing or (self.state == "running" and not self._command):
             self.gpio_sample.emit((clock, output, high, up, down, pwm))
         if probing:
@@ -371,7 +376,7 @@ class EspSession(QObject):
                     if self._stopping:
                         self._execute("system_reset")
                 elif command == "system_reset":
-                    self.rgb = {}
+                    self.pixels, self.rgb = {}, {}
                     if self._radio is not None:
                         self._radio.reset()
                     if self._stopping:
@@ -428,7 +433,7 @@ class EspSession(QObject):
         self._gpio_version = 0
         self._drive_pending = False
         self._last_drive = None
-        self.rgb = {}
+        self.pixels, self.rgb = {}, {}
         with QSignalBlocker(self._process):
             if self._process.state() != QProcess.ProcessState.NotRunning:
                 if self._negotiated:

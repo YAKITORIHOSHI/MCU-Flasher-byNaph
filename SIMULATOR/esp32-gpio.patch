@@ -32,7 +32,7 @@ index d5158cd..9da24a4 100644
 +CONFIG_RISCV_ESP32H2=n
 \ No newline at end of file
 diff --git a/hw/gpio/esp32_gpio.c b/hw/gpio/esp32_gpio.c
-index 5e25782..17ba20a 100644
+index 5e25782..685e73a 100644
 --- a/hw/gpio/esp32_gpio.c
 +++ b/hw/gpio/esp32_gpio.c
 @@ -9,7 +9,8 @@
@@ -45,7 +45,7 @@ index 5e25782..17ba20a 100644
  #include "qemu/error-report.h"
  #include "qapi/error.h"
  #include "hw/hw.h"
-@@ -18,88 +19,569 @@
+@@ -18,88 +19,673 @@
  #include "hw/irq.h"
  #include "hw/qdev-properties.h"
  #include "hw/gpio/esp32_gpio.h"
@@ -135,14 +135,6 @@ index 5e25782..17ba20a 100644
 +    const hwaddr banks[] = {
 +        A_GPIO_OUT_LOW, A_GPIO_OUT_HIGH, A_GPIO_ENABLE_LOW, A_GPIO_ENABLE_HIGH,
 +    };
-+
-+    for (unsigned int i = 0; i < ARRAY_SIZE(banks); i++) {
-+        if (addr >= banks[i] && addr <= banks[i] + 8) {
-+            uint64_t *reg = i < 2 ? &s->gpio_out : &s->gpio_enable;
-+            unsigned int shift = (i % 2) * 32;
-+            uint64_t mask = (uint64_t)UINT32_MAX << shift;
-+            uint64_t valid = (UINT64_C(1) << s->num_gpios) - 1;
-+            uint64_t bits = (((uint64_t)(uint32_t)value) << shift) & valid;
  
 -    if (s->out_off && addr == s->out_off) {
 -        s->gpio_out = (uint32_t)value;
@@ -156,6 +148,14 @@ index 5e25782..17ba20a 100644
 -        s->gpio_enable |= (uint32_t)value;
 -    } else if (s->enable_w1tc_off && addr == s->enable_w1tc_off) {
 -        s->gpio_enable &= ~(uint32_t)value;
++    for (unsigned int i = 0; i < ARRAY_SIZE(banks); i++) {
++        if (addr >= banks[i] && addr <= banks[i] + 8) {
++            uint64_t *reg = i < 2 ? &s->gpio_out : &s->gpio_enable;
++            unsigned int shift = (i % 2) * 32;
++            uint64_t mask = (uint64_t)UINT32_MAX << shift;
++            uint64_t valid = (UINT64_C(1) << s->num_gpios) - 1;
++            uint64_t bits = (((uint64_t)(uint32_t)value) << shift) & valid;
++
 +            if (addr == banks[i]) {
 +                *reg = (*reg & ~mask) | bits;
 +            } else if (addr == banks[i] + 4) {
@@ -301,8 +301,8 @@ index 5e25782..17ba20a 100644
      .write = esp32_iomux_write,
      .endianness = DEVICE_LITTLE_ENDIAN,
 +    .valid = { .min_access_size = 4, .max_access_size = 4 },
- };
- 
++};
++
 +static uint64_t esp32_adc_read(void *opaque, hwaddr addr, unsigned int size)
 +{
 +    Esp32GpioState *s = ESP32_GPIO(opaque);
@@ -399,21 +399,27 @@ index 5e25782..17ba20a 100644
 +    .write = esp32_adc_write,
 +    .endianness = DEVICE_LITTLE_ENDIAN,
 +    .valid = { .min_access_size = 4, .max_access_size = 4 },
-+};
-+
-+/* The RMT transmitters of the ESP32-S3 and ESP32-C3, which drive the RGB LED on their boards. */
+ };
+ 
++/* The RMT transmitters, which drive the RGB LED on a board and the WS2812 lights on its pins. */
 +typedef struct EspRmtLayout {
-+    unsigned int channels, conf, interrupt, limit, memory, first_signal;
++    unsigned int channels, conf, interrupt, limit, memory, first_signal, block, blocks;
 +} EspRmtLayout;
 +
-+enum { RMT_RAW, RMT_STATUS, RMT_ENABLE, RMT_CLEAR, RMT_BLOCK = 48 };
++enum { RMT_RAW, RMT_STATUS, RMT_ENABLE, RMT_CLEAR };
 +
 +static const EspRmtLayout *esp_rmt_layout(const Esp32GpioState *s)
 +{
-+    static const EspRmtLayout c3 = {2, 0x10 / 4, 0x38 / 4, 0x58 / 4, 0x400 / 4, 51};
-+    static const EspRmtLayout s3 = {4, 0x20 / 4, 0x70 / 4, 0xa0 / 4, 0x800 / 4, 81};
++    static const EspRmtLayout c3 = {2, 0x10 / 4, 0x38 / 4, 0x58 / 4, 0x400 / 4, 51, 48, 4};
++    static const EspRmtLayout s3 = {4, 0x20 / 4, 0x70 / 4, 0xa0 / 4, 0x800 / 4, 81, 48, 8};
++    static const EspRmtLayout esp32 = {8, 0x20 / 4, 0xa0 / 4, 0xd0 / 4, 0x800 / 4, 87, 64, 8};
 +
-+    return s->num_gpios == ESP32C3_GPIO_COUNT ? &c3 : &s3;
++    return s->num_gpios == ESP32C3_GPIO_COUNT ? &c3 : s->num_gpios == ESP_GPIO_MAX_PINS ? &s3 : &esp32;
++}
++
++static bool esp_rmt_is_esp32(const EspRmtLayout *layout)
++{
++    return layout->block == 64;
 +}
 +
 +static void esp_rmt_interrupt(Esp32GpioState *s, uint32_t set, uint32_t clear)
@@ -425,43 +431,131 @@ index 5e25782..17ba20a 100644
 +    qemu_set_irq(s->rmt_irq, interrupt[RMT_STATUS] != 0);
 +}
 +
-+/* Send symbols up to the end mark or the number after which the sketch refills the memory. */
++/* Hand the finished colours to every pin that this transmitter drives. */
++static void esp_rmt_latch(EspRmtChannel *channel)
++{
++    Esp32GpioState *s = channel->gpio;
++    unsigned int signal = esp_rmt_layout(s)->first_signal + (channel - s->rmt_tx);
++    unsigned int size = channel->count / 8;
++
++    if (!size) {
++        return;
++    }
++    for (unsigned int pin = 0; pin < s->num_gpios; pin++) {
++        if ((s->matrix_out[pin] & 0xff) == signal) {
++            GString *text = g_string_sized_new(2 * size);
++
++            for (unsigned int index = 0; index < size; index++) {
++                g_string_append_printf(text, "%02x", channel->data[index]);
++            }
++            g_free(s->colours[pin]);
++            s->colours[pin] = g_string_free(text, FALSE);
++        }
++    }
++}
++
++static void esp_rmt_event(EspRmtChannel *channel, bool ended)
++{
++    Esp32GpioState *s = channel->gpio;
++    unsigned int index = channel - s->rmt_tx;
++
++    if (esp_rmt_is_esp32(esp_rmt_layout(s))) {
++        esp_rmt_interrupt(s, ended ? BIT(3 * index) : BIT(24 + index), 0);
++    } else {
++        esp_rmt_interrupt(s, ended ? BIT(index) : BIT(8 + index), 0);
++    }
++}
++
++/* The symbols after which the chip asks the sketch to refill the memory. */
++static unsigned int esp_rmt_limit(const EspRmtChannel *channel)
++{
++    const EspRmtLayout *layout = esp_rmt_layout(channel->gpio);
++    unsigned int limit = extract32(channel->gpio->rmt_regs[layout->limit + (channel - channel->gpio->rmt_tx)], 0, 9);
++
++    return limit ? limit : layout->block;
++}
++
++static unsigned int esp_rmt_size(const EspRmtChannel *channel)
++{
++    const EspRmtLayout *layout = esp_rmt_layout(channel->gpio);
++    unsigned int index = channel - channel->gpio->rmt_tx;
++    const uint32_t *conf = &channel->gpio->rmt_regs[layout->conf];
++    unsigned int blocks = esp_rmt_is_esp32(layout) ? extract32(conf[2 * index], 24, 4) : extract32(conf[index], 16, 4);
++
++    return layout->block * MIN(MAX(1, blocks), layout->blocks - index);
++}
++
++/*
++ * Send symbols up to the end mark or the number after which the sketch refills the memory. A computer can be slower
++ * than the chip, so a symbol that the sketch has not refilled yet is waited for and never sent twice.
++ */
 +static void esp_rmt_send(EspRmtChannel *channel)
 +{
-+    const Esp32GpioState *s = channel->gpio;
++    enum { WAIT_NS = 10000, WAITS = 20000 };
++    Esp32GpioState *s = channel->gpio;
 +    const EspRmtLayout *layout = esp_rmt_layout(s);
-+    unsigned int index = channel - s->rmt_tx;
-+    unsigned int size = RMT_BLOCK * MAX(1, extract32(s->rmt_regs[layout->conf + index], 16, 4));
-+    unsigned int limit = extract32(s->rmt_regs[layout->limit + index], 0, 9);
++    unsigned int memory = layout->memory + layout->block * (channel - s->rmt_tx), size = esp_rmt_size(channel);
 +    uint64_t ticks = 0;
 +
-+    size = MIN(size, RMT_BLOCK * (2 * layout->channels - index));
-+    for (unsigned int sent = 0; sent < (limit ? limit : size) && !channel->ended; sent++) {
-+        uint32_t symbol = s->rmt_regs[layout->memory + RMT_BLOCK * index + channel->next++ % size];
++    while (channel->left && !channel->ended) {
++        unsigned int reg = memory + channel->next % size;
++        uint32_t symbol = s->rmt_regs[reg];
 +        unsigned int first = extract32(symbol, 0, 15), second = extract32(symbol, 16, 15);
 +
++        if (!s->rmt_fresh[reg]) {
++            channel->ended = ++channel->waited > WAITS;
++            break;
++        }
++        s->rmt_fresh[reg] = false;
++        channel->waited = 0;
++        channel->next++;
++        channel->left--;
 +        ticks += first + second;
 +        channel->ended = !first || !second;
-+        if (first && channel->count < 24) { /* A WS2812 reads a one when the line is high for the longer part. */
-+            channel->bits = channel->bits << 1 | (first > second);
-+            if (++channel->count == 24) {
-+                channel->colour = channel->bits;
++        if (second) {
++            channel->period = first + second;
++        }
++        /* A WS2812 reads a one when the line is high for the longer part. A symbol without a rise is a pause. */
++        if (first && (symbol & BIT(15)) && !(symbol & BIT(31)) && channel->count < 8 * ESP_RMT_MAX_BYTES) {
++            channel->bits = channel->bits << 1 | (2 * first > channel->period);
++            if (++channel->count % 8 == 0) {
++                channel->data[channel->count / 8 - 1] = channel->bits;
 +            }
 +        }
 +    }
++    if (channel->ended) {
++        esp_rmt_latch(channel);
++    }
 +    /* shortcut: every tick counts as 0.1 us, read the clock dividers if a sketch measures the signal */
-+    timer_mod(channel->timer, qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) + ticks * 100);
++    timer_mod(channel->timer, qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) + (ticks ? ticks * 100 : WAIT_NS));
 +}
 +
 +static void esp_rmt_sent(void *opaque)
 +{
 +    EspRmtChannel *channel = opaque;
-+    unsigned int index = channel - channel->gpio->rmt_tx;
 +
-+    esp_rmt_interrupt(channel->gpio, channel->ended ? BIT(index) : BIT(8 + index), 0);
-+    if (!channel->ended) {
-+        esp_rmt_send(channel);
++    if (channel->ended) {
++        esp_rmt_event(channel, true);
++        return;
 +    }
++    if (!channel->left) {
++        channel->left = esp_rmt_limit(channel);
++        esp_rmt_event(channel, false);
++    }
++    esp_rmt_send(channel);
++}
++
++static void esp_rmt_start(EspRmtChannel *channel)
++{
++    const EspRmtLayout *layout = esp_rmt_layout(channel->gpio);
++
++    channel->bits = channel->count = channel->waited = 0;
++    channel->left = esp_rmt_limit(channel);
++    channel->ended = false;
++    /* What the memory holds now goes out once, also when an earlier picture left it there. */
++    memset(&channel->gpio->rmt_fresh[layout->memory + layout->block * (channel - channel->gpio->rmt_tx)], true,
++           esp_rmt_size(channel) * sizeof(bool));
++    esp_rmt_send(channel);
 +}
 +
 +static uint64_t esp_rmt_read(void *opaque, hwaddr addr, unsigned int size)
@@ -483,6 +577,18 @@ index 5e25782..17ba20a 100644
 +    } else if (reg == layout->interrupt + RMT_ENABLE) {
 +        s->rmt_regs[reg] = value;
 +        esp_rmt_interrupt(s, 0, 0);
++    } else if (esp_rmt_is_esp32(layout) && reg >= layout->conf && reg < layout->conf + 2 * layout->channels) {
++        /* The first of two registers holds the size of the memory, and the second one starts the channel. */
++        EspRmtChannel *channel = &s->rmt_tx[(reg - layout->conf) / 2];
++        bool second = (reg - layout->conf) & 1;
++
++        s->rmt_regs[reg] = second ? value & ~(BIT(0) | BIT(2) | BIT(3) | BIT(4)) : value;
++        if (second && (value & BIT(3))) {
++            channel->next = 0;
++        }
++        if (second && (value & BIT(0)) && !(value & BIT(6))) {
++            esp_rmt_start(channel);
++        }
 +    } else if (reg >= layout->conf && reg < layout->conf + layout->channels) {
 +        EspRmtChannel *channel = &s->rmt_tx[reg - layout->conf];
 +
@@ -495,12 +601,11 @@ index 5e25782..17ba20a 100644
 +        }
 +        /* shortcut: an endless loop is not sent, add it when a part listens to one */
 +        if ((value & START) && !(value & LOOP)) {
-+            channel->bits = channel->count = 0;
-+            channel->ended = false;
-+            esp_rmt_send(channel);
++            esp_rmt_start(channel);
 +        }
 +    } else if (reg < layout->interrupt || reg > layout->interrupt + RMT_CLEAR) {
 +        s->rmt_regs[reg] = value;
++        s->rmt_fresh[reg] = true;
 +    }
 +}
 +
@@ -586,11 +691,10 @@ index 5e25782..17ba20a 100644
 +    if (s->ledc_regs) {
 +        esp32_gpio_ledc(s, channels, &output, &high);
 +    }
-+    for (unsigned int pin = 0; s->num_gpios != 40 && pin < s->num_gpios; pin++) {
-+        unsigned int index = (s->matrix_out[pin] & 0xff) - esp_rmt_layout(s)->first_signal;
-+
-+        if (index < esp_rmt_layout(s)->channels && s->rmt_tx[index].colour) {
-+            g_string_append_printf(channels, ";%u,0,%u", pin, s->rmt_tx[index].colour); /* no period: a colour */
++    for (unsigned int pin = 0; pin < s->num_gpios; pin++) {
++        if (s->colours[pin]) {
++            g_string_append_printf(channels, ";%u,0,%s", pin, s->colours[pin]); /* no period: colours, told once */
++            g_clear_pointer(&s->colours[pin], g_free);
 +        }
 +    }
 +    return g_strdup_printf("%d,%" PRId64 ",%" PRIu64 ",%" PRIu64 ",%" PRIu64
@@ -650,7 +754,7 @@ index 5e25782..17ba20a 100644
 +    memset(s->rmt_regs, 0, sizeof(s->rmt_regs));
 +    for (unsigned int index = 0; index < ESP_RMT_TX_CHANNELS; index++) {
 +        timer_del(s->rmt_tx[index].timer);
-+        s->rmt_tx[index].colour = 0;
++        s->rmt_tx[index].count = 0;
 +    }
 +    for (unsigned int pin = 0; pin < s->num_gpios; pin++) {
 +        s->matrix_out[pin] = s->num_gpios == ESP32C3_GPIO_COUNT ? 128 : 256;
@@ -658,7 +762,7 @@ index 5e25782..17ba20a 100644
  }
  
  static void esp32_gpio_realize(DeviceState *dev, Error **errp)
-@@ -114,6 +596,9 @@ static void esp32_gpio_init(Object *obj)
+@@ -114,6 +700,9 @@ static void esp32_gpio_init(Object *obj)
      /* Set the default value for the strap_mode property */
      object_property_set_int(obj, "strap_mode", ESP32_STRAP_MODE_FLASH_BOOT, &error_fatal);
      s->strap_offset = A_GPIO_STRAP;
@@ -668,7 +772,7 @@ index 5e25782..17ba20a 100644
  
      memory_region_init_io(&s->iomem, obj, &gpio_ops, s,
                            TYPE_ESP32_GPIO, 0x1000);
-@@ -122,8 +607,23 @@ static void esp32_gpio_init(Object *obj)
+@@ -122,8 +711,23 @@ static void esp32_gpio_init(Object *obj)
      memory_region_init_io(&s->iomux, obj, &iomux_ops, s,
                            TYPE_ESP32_GPIO ".iomux", 0x200);
      sysbus_init_mmio(sbd, &s->iomux);
@@ -692,7 +796,7 @@ index 5e25782..17ba20a 100644
  }
  
  static Property esp32_gpio_properties[] = {
-@@ -141,6 +641,8 @@ static void esp32_gpio_class_init(ObjectClass *klass, void *data)
+@@ -141,6 +745,8 @@ static void esp32_gpio_class_init(ObjectClass *klass, void *data)
      rc->phases.hold = esp32_gpio_reset_hold;
      dc->realize = esp32_gpio_realize;
      device_class_set_props(dc, esp32_gpio_properties);
@@ -974,7 +1078,7 @@ index f3a824c..0d2c2b4 100644
  
      /* (Extmem) Cache realization */
 diff --git a/hw/xtensa/esp32.c b/hw/xtensa/esp32.c
-index c3cf32e..83de739 100644
+index c3cf32e..b110c79 100644
 --- a/hw/xtensa/esp32.c
 +++ b/hw/xtensa/esp32.c
 @@ -252,17 +252,23 @@ static void esp32_clk_update(void* opaque, int n, int level)
@@ -1012,7 +1116,16 @@ index c3cf32e..83de739 100644
  
      qdev_realize(DEVICE(&s->rtc_cntl), &s->rtc_bus, &error_fatal);
      esp32_soc_add_periph_device(sys_mem, &s->rtc_cntl, DR_REG_RTCCNTL_BASE);
-@@ -526,9 +533,12 @@ static void esp32_soc_realize(DeviceState *dev, Error **errp)
+@@ -423,6 +430,8 @@ static void esp32_soc_realize(DeviceState *dev, Error **errp)
+ 
+     qdev_realize(DEVICE(&s->gpio), &s->periph_bus, &error_fatal);
+     esp32_soc_add_periph_device(sys_mem, &s->gpio, DR_REG_GPIO_BASE);
++    memory_region_add_subregion_overlap(sys_mem, DR_REG_RMT_BASE, &s->gpio.rmt, 0);
++    sysbus_connect_irq(SYS_BUS_DEVICE(&s->gpio), 1, qdev_get_gpio_in(intmatrix_dev, ETS_RMT_INTR_SOURCE));
+ 
+     for (int i = 0; i < ESP32_UART_COUNT; ++i) {
+         const hwaddr uart_base[] = {DR_REG_UART_BASE, DR_REG_UART1_BASE, DR_REG_UART2_BASE};
+@@ -526,9 +535,12 @@ static void esp32_soc_realize(DeviceState *dev, Error **errp)
      memory_region_add_subregion_overlap(sys_mem, esp32_memmap[ESP32_MEMREGION_FRAMEBUF].base, &s->rgb.vram, 0);
  
      esp32_soc_add_unimp_device(sys_mem, "esp32.analog", DR_REG_ANA_BASE, 0x1000);
@@ -1085,10 +1198,10 @@ index 5a60acf..a4e7456 100644
      
      esp32s3_machine_init_sd(ss);
 diff --git a/include/hw/gpio/esp32_gpio.h b/include/hw/gpio/esp32_gpio.h
-index 39d8733..8ce8135 100644
+index 39d8733..ac9ecdc 100644
 --- a/include/hw/gpio/esp32_gpio.h
 +++ b/include/hw/gpio/esp32_gpio.h
-@@ -14,35 +14,49 @@ REG32(GPIO_STRAP, 0x0038)
+@@ -14,35 +14,53 @@ REG32(GPIO_STRAP, 0x0038)
  #define ESP32_STRAP_MODE_FLASH_BOOT 0x12
  #define ESP32_STRAP_MODE_UART_BOOT  0x0f
  
@@ -1096,7 +1209,8 @@ index 39d8733..8ce8135 100644
 +#define ESP_GPIO_MAX_PINS 49
 +#define ESP32C3_GPIO_COUNT 22
 +#define ESP_GPIO_SIGNALS 256
-+#define ESP_RMT_TX_CHANNELS 4
++#define ESP_RMT_TX_CHANNELS 8
++#define ESP_RMT_MAX_BYTES 4096 /* 1365 lights on one wire */
  
  /* IO_MUX register bit definitions */
  #define ESP_IOMUX_FUN_PD_BIT    7
@@ -1104,12 +1218,13 @@ index 39d8733..8ce8135 100644
  
 +struct Esp32GpioState;
 +
-+/* One RMT transmitter: it sends the symbols in its memory and remembers the first 24 bits as an RGB LED's colour. */
++/* One RMT transmitter: it sends the symbols in its memory and keeps their bits as the colours for WS2812 lights. */
 +typedef struct EspRmtChannel {
 +    struct Esp32GpioState *gpio;
 +    QEMUTimer *timer;
-+    uint32_t next, bits, count, colour;
++    uint32_t next, left, waited, bits, count, period;
 +    bool ended;
++    uint8_t data[ESP_RMT_MAX_BYTES];
 +} EspRmtChannel;
 +
  typedef struct Esp32GpioState {
@@ -1121,6 +1236,7 @@ index 39d8733..8ce8135 100644
 +    MemoryRegion iomux, rtc_io, sar_adc, rmt;
 +    qemu_irq irq, rmt_irq;
 +    EspRmtChannel rmt_tx[ESP_RMT_TX_CHANNELS];
++    char *colours[ESP_GPIO_MAX_PINS]; /* what each pin sent since the app last asked, as hex */
      uint32_t strap_mode;
      uint32_t strap_offset;
  
@@ -1152,6 +1268,7 @@ index 39d8733..8ce8135 100644
 +    uint32_t iomux_regs[0x200 / sizeof(uint32_t)];
 +    uint32_t rtc_regs[0x400 / sizeof(uint32_t)];
 +    uint32_t rmt_regs[0x1000 / sizeof(uint32_t)];
++    bool rmt_fresh[0x1000 / sizeof(uint32_t)]; /* symbols that were written and not sent yet */
      uint32_t num_gpios;
  } Esp32GpioState;
  

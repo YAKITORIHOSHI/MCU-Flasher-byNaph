@@ -46,7 +46,7 @@ On Windows the Python is `python.exe` in the local runtime named by `sim/host.py
 | `selftest/test_builds.py` | Play, uploads, stored builds, Secret Keys, with a stand-in compiler | PySide6 |
 | `selftest/test_uno_sketch.py` | Board and part pictures, editor, Properties | PySide6. `--compile`, `--pwm`, `--fade`, `--servo` and `--servo-360` also need Arduino CLI |
 | `selftest/test_editor.py` | Sketch editor: typing, brackets, indents, suggestions, undo, saving, several boards, font and width | PySide6. Monaco is skipped where Qt WebEngine is missing, and `--monaco` makes that a failure |
-| `selftest/test_esp32.py` | Flash images | `--qemu` needs the emulator, `--sketches`, `--radio` and `--card` also the ESP32 compiler. `--card` is the touch TFT with its SD card. `--radio=esp32` and `--card=esp32` run one chip |
+| `selftest/test_esp32.py` | Flash images | `--qemu` needs the emulator, `--sketches`, `--radio`, `--card` and `--pixels` also the ESP32 compiler. `--card` is the touch TFT with its SD card, and `--pixels` are NeoPixels. `--radio=esp32`, `--card=esp32` and `--pixels=esp32` run one chip |
 | `selftest/screenshot.py` | Makes pictures of the window to look at | PySide6 |
 
 ## What to run
@@ -57,7 +57,7 @@ On Windows the Python is `python.exe` in the local runtime named by `sim/host.py
 | `sim/pinhub.py`, `sim/power.py`, `sim/usb_rail.py`, `sim/stress.py`, `sim/dc_load.py`, `sim/parts/` | `selftest/test_parts.py`, `selftest/test_new_parts.py`, `selftest/test_more_parts.py`, `selftest/test_chips.py`, then `selftest/test_gui.py` and `selftest/test_wiring.py` |
 | `sim/avr/` | `selftest/test_cpu.py`, `selftest/test_attiny.py`, `selftest/test_alu_flags.py`, `selftest/test_parts.py`, once with the plain core and once with the fast one |
 | `sim/engine.py`, `gui/main_window.py` | All of them |
-| `sim/esp32.py`, `gui/esp_session.py` | `selftest/test_esp32.py` with `--qemu` |
+| `sim/esp32.py`, `gui/esp_session.py`, `esp32-gpio.patch` | `selftest/test_esp32.py` with `--qemu` and `--pixels` |
 | `esp32_link/link.c`, `sim/esp_link.py`, `sim/network.py`, `sim/bluetooth.py` | `selftest/test_radio.py`, and `selftest/test_esp32.py` with `--radio` and `--card` |
 | Compiling or stored builds | `selftest/test_builds.py`, and `selftest/test_uno_sketch.py` with `--compile` |
 | `gui/code_editor.py`, `gui/code_editor.html`, `gui/arduino_syntax.py` | `selftest/test_editor.py --monaco`, `selftest/test_uno_sketch.py` |

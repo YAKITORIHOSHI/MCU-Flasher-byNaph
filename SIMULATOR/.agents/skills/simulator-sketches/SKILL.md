@@ -66,7 +66,8 @@ description: How MCU Simulator builds and runs Arduino code. Covers Play, Pause,
 - `gui/esp_session.py::EspSession` runs one Espressif QEMU process for each board, with its own copy of the flash. `sim/esp32.py::prepare_flash` makes that copy from a sketch build, an MCU Flasher build or a merged image.
 - Pins need our version of QEMU, built with `esp32-gpio.patch` by `build-qemu.sh` and shipped in `prebuilt/`. `bootstrap.py::prepare_qemu` unpacks it and `sim/esp32.py::qemu_executable` finds it. A stock QEMU gives serial only.
 - Pin states arrive in samples, through `gui/esp_session.py::EspSession.poll_gpio` and `sim/engine.py::SimulatorEngine.apply_esp_gpio`. So the circuit sees an ESP32 pin at intervals and not every edge, while the Uno's pins are exact.
-- The link carries digital pins, LEDC PWM, single ADC readings and the colour of the board's RGB LED.
+- The link carries digital pins, LEDC PWM, single ADC readings and the colors that the chip's RMT sends to NeoPixels.
+- Colors come whole: `esp32-gpio.patch` reads the bits of a transmission as a WS2812 would, for each pin, and tells them once with the next sample. `gui/esp_session.py::EspSession.pixels` holds them until `sim/engine.py::SimulatorEngine.esp_pixels` gives them to the part on that pin, and `gui/esp_session.py::EspSession.rgb` keeps the first one for the LED on the board. The transmitter waits for memory that the sketch has not refilled yet, because a computer can be slower than the chip. Without that, a long strip shows the same colors twice.
 
 Not possible with this emulator today. Say so plainly instead of faking it:
 
