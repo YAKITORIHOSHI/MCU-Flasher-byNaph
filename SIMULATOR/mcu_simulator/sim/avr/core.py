@@ -169,6 +169,8 @@ def _h_bset(cp, s, _b):
     cp.data[95] |= 1 << s
     cp.pc = (cp.pc + 1) & cp.pc_mask
     cp.cycles += 1
+    if s == 7:
+        cp.irq_from = cp.cycles
 
 
 def _h_bld(cp, d, b):
@@ -796,6 +798,7 @@ def _h_reti(cp, _a, _b):
     cp.pc = ((data[sp - 1] << 8) + data[sp]) & cp.pc_mask
     data[95] |= 0x80
     cp.cycles += 4
+    cp.irq_from = cp.cycles
 
 
 def _h_rjmp(cp, k, _b):
@@ -1020,6 +1023,7 @@ class AVRCPU:
         # counter only counts up from zero, once in timer_div cycles, so the registers at these two addresses need
         # no hook. AVRTimer._share sets this.
         self.timer_start = self.timer_end = 0
+        self.irq_from = -1  # an interrupt waits until the chip has come further than this
         self.timer_div = self.timer_count = self.timer_flags = 0
         self.code: list[tuple] = []
         self.ops = b""  # the same program for the compiled loop: handler number, a and b for each word
@@ -1056,6 +1060,8 @@ class AVRCPU:
             hook = self.write_hooks.get(addr)
             if hook is not None and hook(value & 0xFF, self.data[addr], addr, mask):
                 return
+            if addr == 95 and value & 128:
+                self.irq_from = self.cycles + 1  # the end of the OUT that writes it
         data = self.data
         data[addr] = (data[addr] & ~mask & 0xFF) | (value & mask)
 
@@ -1142,6 +1148,7 @@ class AVRCPU:
         self.data[94] = sp >> 8
         self.pc = 0
         self.cycles = self.timer_end = 0
+        self.irq_from = -1
         self.pending.clear()
         self._next_irq_addr = -1
         self._events = []
@@ -1191,8 +1198,10 @@ class AVRCPU:
                     cb()
                 # pending interrupt?
                 if self._next_irq_addr != -1 and self.data[95] & 0x80:
-                    self._take_interrupt(self._next_irq_addr)
-                    continue
+                    if self.cycles > self.irq_from:
+                        self._take_interrupt(self._next_irq_addr)
+                        continue
+                    check = 1  # one more instruction runs after the one that allows interrupts, as on the chip
                 if self.sleeping:
                     # Idle: no instruction progress; advance virtual cycles so
                     # scheduled wakeups (USART rx, timer ticks) still arrive.

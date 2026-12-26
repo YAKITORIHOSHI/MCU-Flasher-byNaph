@@ -471,6 +471,7 @@ class SlideSwitchItem(ModuleItem):
 class RemoteItem(LooseItem):
     """Its keys work while the circuit runs. Until then a press moves the remote like any other part."""
     LABELS = {"PREV": "|◀◀", "NEXT": "▶▶|", "PLAY": "▶||"}
+    LETS_GO = {"key": ""}
     COLORS = {"CH−": "#b3403c", "CH": "#b3403c", "CH+": "#b3403c", "EQ": "#8a5fc0"}
 
     @staticmethod

@@ -12,7 +12,7 @@ from sim.parts.wireless import WIRELESS
 
 # The Inspector's card has a control for these already.
 HAVE_CONTROLS = {"pressed", "percent", "lux", "temperature", "humidity", "distance", "mode",
-                 "bend", "force", "ppm", "show_control"}
+                 "bend", "force", "ppm", "tilt", "celsius", "moisture", "show_control"}
 WIDTH, EDGE = 300, 8
 
 

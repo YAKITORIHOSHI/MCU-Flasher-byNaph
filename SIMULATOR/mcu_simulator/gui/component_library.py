@@ -52,8 +52,9 @@ CATEGORIES = {
     "Sensors": ("photoresistor", "ldr", "phototransistor", "photodiode", "dht11", "dht22", "tmp36", "soil", "hcsr04", "ping", "ir-distance", "vl53l1x", "pir",
                 "tilt", "flex", "force", "ir-receiver", "ir-remote"),
     "Gas sensors": ("gas", *(part.KIND for part in GAS_SERIES), "gas-mq214"),
-    "Displays": ("oled", "lcd", "lcd-i2c", "tft-gmt130", *(part.KIND for part in SEGMENT_DISPLAYS)),
+    "Displays": ("oled", "lcd", "lcd-i2c", "tft-gmt130", "tft-touch", *(part.KIND for part in SEGMENT_DISPLAYS)),
     "Motors and relays": ("servo", "servo-360", *(part.KIND for part in (*MOTORS, VibrationMotorPart, *STEPPERS, *RELAYS, *BARE_RELAYS))),
+    "Storage": ("sd-card",),
     "Wireless": tuple(part.KIND for part in WIRELESS),
     "Power": ("dc-supply", "ac-supply", *(part.KIND for part in (*BATTERIES, UsbCablePart, *REGULATORS, Lm317Part))),
     "Instruments": (MultimeterPart.KIND, *(part.KIND for part in INSTRUMENTS)),
@@ -63,7 +64,7 @@ CATEGORIES = {
 
 # The filter lists the categories under these headings.
 FILTERS = {
-    "Components": ("Basic", "Capacitors", "Diodes", "Transistors", *_chips(), "Lights", "Sensors", "Gas sensors", "Displays", "Motors and relays", "Wireless"),
+    "Components": ("Basic", "Capacitors", "Diodes", "Transistors", *_chips(), "Lights", "Sensors", "Gas sensors", "Displays", "Motors and relays", "Storage", "Wireless"),
     "Boards and power": ("Boards", "Breadboards", "Power", "Instruments"),
 }
 ALL = "All components"

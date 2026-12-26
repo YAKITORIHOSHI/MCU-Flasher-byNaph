@@ -290,6 +290,7 @@ class PartItem(StressMarks, QGraphicsObject):
     TURN = 45  # degrees that one press of R turns it
     DRAWS_LEGS = False  # draw_body() leads its legs to where the pins are
     ANIMATED = False  # it is drawn as often as the window can
+    LETS_GO = {}  # what changes as the button is let go on one of its handles
     LOOKS = ("cols", "rows", "horn", "watts")  # the properties that change its outline
 
     def __init__(self, part, parent=None):
@@ -1065,6 +1066,9 @@ class LcdItem(PartItem):
 
 class TftItem(PartItem):
     GLASS = QRectF(10, 34, 140, 140)
+    ART = "TFT/gmt130-v1.0.svg"
+    IPS = True  # such a glass shows the opposite of its memory until the sketch inverts it
+    MIRRORED = False  # its first column is on the right
 
     def __init__(self, part, parent=None):
         super().__init__(part, parent)
@@ -1081,7 +1085,7 @@ class TftItem(PartItem):
 
     def draw_body(self, painter, rect):
         state = self.part.state()
-        _draw_svg(painter, _component_svg("TFT/gmt130-v1.0.svg"), rect)
+        _draw_svg(painter, _component_svg(self.ART), rect)
         if not state["light"]:
             return
         if not state["on"]:
@@ -1089,15 +1093,21 @@ class TftItem(PartItem):
             return
         if self._shown != (state["version"], state["inverted"]):
             self._shown = state["version"], state["inverted"]
-            size = self.part.GLASS
-            self._image = QImage(self.part.picture(), size, size, 2 * size, QImage.Format.Format_RGB16).copy()
-            if not state["inverted"]:  # an IPS glass shows the opposite of its memory until the sketch inverts it
+            wide, high = self.part.COLUMNS, self.part.GLASS
+            self._image = QImage(self.part.picture(), wide, high, 2 * wide, QImage.Format.Format_RGB16).copy()
+            if state["inverted"] != self.IPS:
                 self._image.invertPixels()
+            if self.MIRRORED:
+                self._image = self._image.transformed(QTransform.fromScale(-1, 1))
         painter.save()
         painter.setOpacity(painter.opacity() * (.25 + .75 * state["light"]))
         painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
-        painter.drawImage(self._upright_display(painter, self.GLASS), self._image)
+        painter.drawImage(self._screen(painter), self._image)
         painter.restore()
+
+    def _screen(self, painter) -> QRectF:
+        """Where the picture goes. It stays upright however the board is turned."""
+        return self._upright_display(painter, self.GLASS)
 
 
 PART_ITEM_CLASSES = {
@@ -2280,4 +2290,4 @@ class WireItem(QGraphicsItem):
             painter.drawEllipse(QPointF(x, y), 4, 4)
 
 
-from gui import coil_items, light_items, part_items, probe_items  # noqa: E402,F401  they add their parts to PART_ITEM_CLASSES
+from gui import coil_items, light_items, part_items, probe_items, storage_items  # noqa: E402,F401  they add their parts to PART_ITEM_CLASSES

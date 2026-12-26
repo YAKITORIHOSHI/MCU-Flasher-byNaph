@@ -4,7 +4,7 @@ cimport cython
 cdef class AVRCPU:
     cdef dict __dict__
     cdef public int pc, pc_mask, _next_irq_addr
-    cdef public long long cycles, timer_start, timer_end
+    cdef public long long cycles, timer_start, timer_end, irq_from
     cdef public int timer_div, timer_count, timer_flags
     cdef public bint sleeping
     cdef public bytearray data

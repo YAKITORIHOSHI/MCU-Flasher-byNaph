@@ -24,16 +24,30 @@ This is a part of `simulator-user-rules`. The same goes here: only the owner can
 ### The GMT130-V1.0 display works, and its libraries come with setup
 
 - **Asked:** 2026-12-25, "add the 'GMT130-V1.0' with 'Driver IC: ST7789', and it only means that on this will now included on bootstrap download just like how ArduinoOTA includes on bootstrap for both main and lite flashers."
-- **Where:** `sim/parts/displays.py::TftPart`, `sim/engine.py::SimulatorEngine._spi_display`, and `../src/modules/default_board_folders.py::ensure_default_libraries` for the download.
+- **Where:** `sim/parts/displays.py::TftPart`, `sim/spi.py::SpiBus`, and `../src/modules/default_board_folders.py::ensure_default_libraries` for the download.
 - **Guard:** `selftest/test_components.py::test_sketch` and `../direct/verify_default_board_folders.py`.
 - **Ours:** ST7789 AVR and Adafruit's ST7789 library with the two it needs, one release each. Resources can update them.
 
 ### The TFT shows pictures in real time, with its refresh rate and FPS
 
 - **Asked:** 2026-12-25, "The GMT display refresh-rate were so slow, it should be real-time fast when used on ESP32-S3. Fix and it should work as intended, even on MCU this TFT also has a FPS and Refresh Rate."
-- **Where:** `esp32_link/link.c` sends many transfers in one frame, `sim/parts/displays.py::TftPart.spi_bytes` takes whole runs of pixels, and `sim/parts/displays.py::TftPart.fps` counts new pictures.
+- **Where:** `esp32_link/link.c` sends many transfers in one frame, `sim/parts/displays.py::TftPart.write` takes whole runs of pixels, and `sim/parts/displays.py::TftPart.fps` counts new pictures.
 - **Guard:** `selftest/test_components.py::test_display_speed` and `selftest/test_radio.py::main`.
 - **Ours:** the card shows the refresh rate that the sketch sets in the chip, 60 Hz at first, and how many different pictures reached the glass in the last second. The speed of a sketch is that of its library: one byte at a time is slow on a real board too.
+
+### SD cards keep their files, on the Uno and on every ESP32 board
+
+- **Asked:** 2026-12-26, "Add an SD card module (SPI) for the Uno and the ESP32 boards. The user chooses 4 to 128 GB and the drive or folder. The card is one file that grows as it's used, formatted as FAT32, with a check of the free space. It keeps its files after Stop.", and the same day, "along with its SVG add another folder named 'storage' and that where will be the SD storage will be by default BUT user can interact with it and change the storage path usage directory."
+- **Where:** `sim/parts/storage.py::SdModulePart`, `sim/card_image.py::CardImage`, `sim/card_image.py::STORAGE` and `gui/panels.py::FolderField`.
+- **Guard:** `selftest/test_more_parts.py::test_sd_card`, and `selftest/test_esp32.py::check_card_and_touch` for the ESP32 boards.
+- **Ours:** each size of a card has its own file, so going back to a size brings its files back. A drive with less than 300 MB left takes nothing more, and the card says so. Two modules, or two windows, cannot use one card at the same time. An app in a folder that the account cannot write to keeps its cards in Documents.
+
+### A touch TFT with a slot for a card
+
+- **Asked:** 2026-12-26, "So I want to add this too, for touch screen TFT experience. Make the touch screen work and the SD card as well. Don't do the BACK, just the front."
+- **Where:** `sim/parts/touch_display.py::TouchTftPart` and `gui/storage_items.py::TouchTftItem`.
+- **Guard:** `selftest/test_more_parts.py::test_touch_tft`, `selftest/test_wiring.py::check_added_parts` and `selftest/test_esp32.py::check_card_and_touch`.
+- **Ours:** the red 2.8 inch board with an ILI9341 and an XPT2046. A press on the glass is a finger while the circuit runs. The touch layer gives the values of a real one, 240 to 3860, so a sketch needs `map()` as on a bench. The backlight is dark until LED gets 3.3 V.
 
 ### An ESP32 has WiFi and Bluetooth
 

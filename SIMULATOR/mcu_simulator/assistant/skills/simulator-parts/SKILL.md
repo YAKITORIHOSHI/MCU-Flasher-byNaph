@@ -119,6 +119,8 @@ built, tell them first.
 - `seven-segment`: `color` and `forward_volts` as for `led`. 220 Ω for each of `A` to `G` and `DP`, never one for all. `COM` to GND, or to the supply with `common=anode`, where LOW lights a segment.
   `COM` and `COM2` are joined. It shows hexadecimal digits with the right table in the sketch.
 - `seven-segment-clock`: four digits and a colon behind an HT16K33, at 0x70. Only `SDA`, `SCL`, 5 V and GND. Works with Adafruit's LED Backpack library.
+- `sd-card`: SPI with a `CS` on any digital pin, `VCC` on 5 V or 3.3 V. The module has its own level shifters. The SD library works on every board. The person chooses its size and folder, and its files stay after Stop.
+- `tft-touch`: three devices on one SPI bus. Join `SCK`, `T_CLK` and `SD_SCK`, then `MOSI`, `T_DIN` and `SD_MOSI`, then `MISO`, `T_DO` and `SD_MISO`, and give `CS`, `T_CS`, `SD_CS`, `DC` and `RESET` a pin each. `VCC` takes 5 V or 3.3 V, and `LED` needs 3.3 V or the screen stays dark. Its signals are 3.3 V, so a real one needs a 74HC4050 on an Uno. Say so. Use Adafruit_ILI9341, XPT2046_Touchscreen and SD. TFT_eSPI does not reach it here.
 - `tft-gmt130`: 3.3 V on `VCC`. An Uno's pins give 5 V, so a real one needs a 74HC4050 at 3.3 V in its signals. Say so.
 - `servo`, `servo-360`: `VCC` from a `dc-supply` of 5 V with 1 A or more for each servo, its GND joined with the board's, and a 470 µF
   electrolytic capacitor across that supply. Only one servo alone may run from the 5V pin. `SIG` goes straight to a PWM pin.

@@ -51,6 +51,7 @@ description: How MCU Simulator builds and runs Arduino code. Covers Play, Pause,
 
 ## The Uno and the ATtiny
 
+- After an instruction that allows interrupts, one more runs before the first interrupt, as `sim/avr/core.py::AVRCPU.run` does with `irq_from`. avr-gcc moves the stack pointer on that promise. Without it an interrupt lands between the two halves now and then, and writes over the sketch's variables. `selftest/test_cpu.py::test_interrupt_waits` keeps it.
 - `sim/avr/core.py` is the processor and `sim/avr/peripherals.py` the timers, serial, ADC, I2C, SPI and watchdog. `sim/avr/machine.py::ATmega328P` joins them. `sim/avr/machine.py::AVRMachine` is what every AVR chip shares.
 - `sim/avr/attiny.py` is the ATtiny25, 45 and 85: the same processor with their own registers, Timer 1, USI, comparator and ADC. It has no serial port and no I2C unit, so a sketch moves those lines itself. `sim/soft_i2c.py::SoftI2C` reads the bits of any I2C bus made that way and answers for the parts on it. While nothing else is on those two pins, the nets are left out of a transfer, which keeps a display in real time. Its `Serial` receives with the comparator, by voltage.
 - Asleep, the processor stands on its SLEEP instruction until an interrupt, and its timers stop in every mode but idle. The watchdog runs on.
@@ -74,6 +75,7 @@ Not possible with this emulator today. Say so plainly instead of faking it:
 - Classic Bluetooth, ESP-NOW, and pairing with a code.
 - Fast signals on single pins, such as a DHT11 or DHT22, an HC-SR04, a shift register or an LCD without I2C.
 - The radio, I2C and SPI in a finished image that this app did not compile.
+- A library that writes the SPI registers itself, such as TFT_eSPI. The link sees the core's own SPI only, so Adafruit's libraries work.
 
 ## WiFi, Bluetooth, I2C and SPI of the ESP32 boards
 
@@ -83,7 +85,7 @@ The emulator has no radio, and its I2C and SPI end inside. It does have a networ
 2. `gui/esp_session.py::EspSession` gives QEMU a socket for the device. `sim/esp_link.py::Radio` is the other end, one for each board, and `sim/esp_link.py::Air` joins them with the routers and phones on the map. The messages have the same numbers in link.c and in `sim/esp_link.py`, and `selftest/test_radio.py::test_numbers` compares them.
 3. `sim/network.py::Host` is the network of a router. It answers ARP, DHCP and DNS and carries each connection over an ordinary socket of this computer, so it needs no rights on any system. `sim/network.py::Host._outside` decides what a board may reach. This computer itself and its link-local network stay closed. Keep that, because a sketch can come from anyone.
 4. `sim/bluetooth.py::Controller` is the radio under the sketch's Bluetooth host and speaks HCI. `sim/bluetooth.py::Phone` is the other end for the person.
-5. A transfer on I2C or SPI arrives with its pins, for SPI also with the levels of all outputs, so a display hears its DC and CS as they were. SPI does not wait: link.c collects transfers as runs, one for each change of the outputs, and its own task sends many of them in one frame. A mutex and a frame for every byte took 4 µs each and made a full TFT picture last a second. `sim/engine.py::SimulatorEngine.esp_i2c` and `sim/engine.py::SimulatorEngine.esp_spi` look up the parts on those pins. I2C waits for the answer, so an address scan finds what is wired.
+5. A transfer on I2C or SPI arrives with its pins, for SPI also with the levels of all outputs, so a display hears its DC and CS as they were. SPI that only sends does not wait: link.c collects transfers as runs, one for each change of the outputs, and its own task sends many of them in one frame. A mutex and a frame for every byte took 4 µs each and made a full TFT picture last a second. `sim/engine.py::SimulatorEngine.esp_i2c` and `sim/engine.py::SimulatorEngine.esp_spi` look up the parts on those pins. I2C waits for the answer, so an address scan finds what is wired. SPI waits only on a bus where something can answer: `sim/engine.py::SimulatorEngine.esp_spi_readers` tells link.c the MISO pins of the devices as the board starts. While a sketch reads a block with the same byte, as from an SD card, the answer brings up to `sim/engine.py::ESP_AHEAD` bytes more, and link.c takes the next ones from there.
 
 A sketch with WiFi and Bluetooth is often larger than the usual partitions allow. The build then runs once more with Huge APP and says so in the Build Console, because a real board needs the same choice.
 

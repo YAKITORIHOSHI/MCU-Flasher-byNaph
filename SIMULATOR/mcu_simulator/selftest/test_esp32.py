@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import re
 import struct
 import sys
 import tempfile
@@ -567,6 +568,116 @@ void loop() {
         window.close()
 
 
+def check_card_and_touch(key) -> None:
+    """A 2.8" board with its screen, touch layer and SD card on one bus: the sketch reads and writes files, tells what the
+    screen says of itself, and draws where a finger is. The card has the files again after Stop."""
+    os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+    os.environ.setdefault("MCU_SIM_EDITOR", "plain")
+    from PySide6.QtCore import QPointF
+    from PySide6.QtWidgets import QApplication
+
+    from gui import theme
+    from gui.main_window import MainWindow
+    from gui.projects import new_project
+    from sim.pinhub import MCU
+
+    app = QApplication.instance() or QApplication([])
+    theme.apply_application_theme(app, "light")
+    window = MainWindow(project=new_project(board_key=key))
+    window.show()
+    sck, miso, mosi, cs, dc, reset, touch, card = (18, 19, 23, 15, 2, 4, 21, 5) if key == "esp32" else (4, 5, 6, 7, 10, 3, 1, 0) if key == "esp32c3" else (12, 13, 11, 10, 9, 8, 7, 6)
+    folder = tempfile.TemporaryDirectory()
+    tft = window._add_part("tft-touch", QPointF(300, 0))
+    window._set_properties(tft, {"folder": folder.name, "card": "test"})
+    for pin, name in ((sck, "SCK"), (sck, "T_CLK"), (sck, "SD_SCK"), (miso, "MISO"), (miso, "T_DO"), (miso, "SD_MISO"),
+                      (mosi, "MOSI"), (mosi, "T_DIN"), (mosi, "SD_MOSI"), (cs, "CS"), (dc, "DC"), (reset, "RESET"), (touch, "T_CS"),
+                      (card, "SD_CS"), ("3V3", "VCC"), ("3V3", "LED"), ("GND", "GND")):
+        assert window.scene.wire((MCU, str(pin)), (tft, name)), (pin, name)
+    program = window._programs[MCU]
+    program.sketch.editor.setPlainText(f"const int SCK_ = {sck}, MISO_ = {miso}, MOSI_ = {mosi}, CS_ = {cs}, DC_ = {dc}, RES_ = {reset}, "
+                                       f"TOUCH_ = {touch}, CARD_ = {card};\n" + r'''
+#include <SPI.h>
+#include <SD.h>
+#include <Adafruit_ILI9341.h>
+#include <XPT2046_Touchscreen.h>
+Adafruit_ILI9341 tft(&SPI, DC_, CS_, RES_);
+XPT2046_Touchscreen ts(TOUCH_);
+uint8_t block[6000];
+void setup() {
+  Serial.begin(115200);
+  SPI.begin(SCK_, MISO_, MOSI_, -1);
+  tft.begin();
+  tft.setRotation(0);
+  Serial.printf("id %02X%02X\n", tft.readcommand8(0xD3, 2), tft.readcommand8(0xD3, 3));
+  tft.fillScreen(ILI9341_BLUE);
+  ts.begin();
+  ts.setRotation(0);
+  if (!SD.begin(CARD_)) { Serial.println("no card"); return; }
+  Serial.printf("size %llu\n", SD.cardSize());
+  File file = SD.open("/starts.txt", FILE_APPEND);
+  file.println("started");
+  file.close();
+  for (size_t i = 0; i < sizeof block; i++) block[i] = i * 7;
+  SD.mkdir("/data");
+  file = SD.open("/data/block.bin", FILE_WRITE);
+  file.write(block, sizeof block);
+  file.close();
+  memset(block, 0, sizeof block);
+  uint32_t before = millis();
+  file = SD.open("/data/block.bin");
+  int count = file.read(block, sizeof block), wrong = 0;
+  for (int i = 0; i < count; i++) wrong += block[i] != (uint8_t)(i * 7);
+  file.close();
+  Serial.printf("read %d wrong %d in %lu ms\n", count, wrong, millis() - before);
+  int lines = 0;
+  file = SD.open("/starts.txt");
+  while (file.available()) lines += file.read() == '\n';
+  file.close();
+  Serial.printf("starts %d\nready\n", lines);
+}
+void loop() {
+  if (ts.touched()) {
+    TS_Point p = ts.getPoint();
+    int x = map(p.x, 240, 3860, 0, 240), y = map(p.y, 240, 3860, 0, 320);
+    tft.fillCircle(x, y, 4, ILI9341_WHITE);
+    Serial.printf("touch %d %d\n", x, y);
+  }
+  delay(100);
+}
+''')
+    part, shown = window.engine.parts[tft], lambda: program.serial.view.toPlainText()
+
+    def until(condition, seconds=20):
+        deadline = time.monotonic() + seconds
+        while not condition():
+            assert time.monotonic() < deadline, (shown(), part.state(), program.sketch.console.toPlainText()[-3000:])
+            app.processEvents()
+            time.sleep(.005)
+
+    try:
+        for start in 1, 2:
+            program.serial.clear()
+            window._play_btn.click()
+            until(lambda: "ready" in shown() or "no card" in shown(), 300)
+            log = shown()
+            assert "id 9341" in log and "size 3999" in log and "read 6000 wrong 0" in log and f"starts {start}\n" in log, log
+            window.engine.set_slider(tft, "touch", (60, 250))
+            until(lambda: "touch" in shown())
+            window.engine.set_slider(tft, "touch", None)
+            x, y = map(int, re.search(r"touch (\d+) (\d+)", shown()).groups())
+            assert abs(x - 60) < 3 and abs(y - 250) < 3, (x, y)
+            until(lambda: part.ram[250 * 240 + 239 - 60] == 0xFFFF)
+            assert part.ram[0] == 0x001F
+            window._stop_btn.click()
+            until(lambda: program.esp.state == "stopped" and part.slot.image is None)
+        print(f"{ESP_BOARDS[key].label}: screen, touch and SD card share a bus, and the files are there after Stop. "
+              + re.search(r"read .*", log)[0])
+    finally:
+        window._saved_schematic = window._circuit_snapshot()
+        window.close()
+        folder.cleanup()
+
+
 if __name__ == "__main__":
     with tempfile.TemporaryDirectory() as folder:
         check_flash_images(Path(folder))
@@ -582,3 +693,5 @@ if __name__ == "__main__":
             check_every_pin(key)
     for key in (name for name in ("esp32", "esp32s3") if "--radio" in sys.argv or f"--radio={name}" in sys.argv):
         check_radio(key)
+    for key in (name for name in ESP_BOARDS if "--card" in sys.argv or f"--card={name}" in sys.argv):
+        check_card_and_touch(key)

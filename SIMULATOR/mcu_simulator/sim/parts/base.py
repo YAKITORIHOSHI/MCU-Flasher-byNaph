@@ -14,7 +14,7 @@ class PropDef:
 
     def __init__(self, ptype: str, default, label: str, minimum=None, maximum=None,
                  choices: list | None = None, step=None, lowest: str = ""):
-        self.ptype = ptype  # int | float | bool | choice | str
+        self.ptype = ptype  # int | float | bool | choice | str | folder
         self.default = default
         self.label = label
         self.minimum = minimum

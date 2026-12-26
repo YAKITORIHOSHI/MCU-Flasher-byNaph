@@ -6,6 +6,7 @@ import sys
 from array import array
 from collections import deque
 
+from ..spi import SpiDevice
 from .base import CATALOG, PoweredPart, PropDef
 
 
@@ -565,7 +566,7 @@ COLORS_12 = array("H", [(r << 1 | r >> 3) << 11 | (g << 2 | g >> 2) << 5 | b << 
                         for r in range(16) for g in range(16) for b in range(16)])
 
 
-class TftPart(PoweredPart):
+class TftPart(SpiDevice, PoweredPart):
     """GMT130-V1.0: a 1.3" IPS glass of 240x240 dots with an ST7789, whose memory is 240x320. It has no CS pin."""
 
     KIND = "tft-gmt130"
@@ -575,11 +576,16 @@ class TftPart(PoweredPart):
     LOAD_AMPS, LIGHT_AMPS = .005, .020
     FAST_SIGNALS = True
     ESP_BUS = "SPI"
-    SPI_LINES = "RES", "DC"  # what the bytes on the bus depend on
+    BUS_PINS = {"SCK": "SCK", "MOSI": "SDA", "RES": "RES", "DC": "DC"}
     COLUMNS, LINES, GLASS = 240, 320, 240
+    ARGUMENTS = TFT_ARGUMENTS
+    LIGHT_PIN, LIGHT_RESTS = "BLK", 1.0  # the backlight, and how bright it is without a wire: this module holds the pin HIGH
+    RED_FIRST = 0x00  # what the BGR bit of MADCTL is while the glass shows the colors that the sketch sends
 
     def __init__(self, pid: str, props=None):
-        super().__init__(pid, props)
+        PoweredPart.__init__(self, pid, props)
+        SpiDevice.__init__(self, self, self.BUS_PINS)
+        self.spi_devices = self,
         self.ram = array("H", bytes(2 * self.COLUMNS * self.LINES))
         self.version = 0  # counts every change of the picture
         self._drawn = self._sampled = 0  # windows that the sketch filled
@@ -588,23 +594,18 @@ class TftPart(PoweredPart):
         self.on_clock_reset()
 
     def on_clock_reset(self) -> None:
-        self._levels = {name: self._line_now(name) for name in ("SCK", "SDA", "DC", "RES")}
-        self._shift = 1
         self.waiting.clear()
         self.low_clock = False  # the sketch keeps SCK low between two bytes
         self.ram = array("H", bytes(2 * self.COLUMNS * self.LINES))
         self._restart()
-
-    def _line_now(self, pin) -> int:
-        """The level on a wire. A line that was LOW before the start tells about no change, so it has to be read."""
-        net = self.hub.nets.get(self.hub.term_net.get((self.id, pin))) if self.hub is not None else None
-        return 1 if net is None or net.level is None else net.level
+        self.restart()  # the bus, whose levels it reads again
 
     def _restart(self) -> None:
         self.asleep, self.display_on, self.inverted = True, False, False
         self._command = 0
         self._args = bytearray()
         self._drawing = False
+        self._reply = b""  # what it still has to say to a command that asks
         self._pixel_bytes = 3
         self._access = 0  # how addresses run over the glass: MY 0x80, MX 0x40, MV 0x20, and BGR 0x08
         self._x, self._y = (0, 239), (0, 319)
@@ -620,12 +621,12 @@ class TftPart(PoweredPart):
 
     @property
     def backlight(self) -> float:
-        """How bright it is, from 0 to 1. The module holds BLK high, so without a wire it is on."""
+        """How bright it is, from 0 to 1."""
         if not self.powered:
             return 0.0
-        net = self.hub.nets.get(self.hub.term_net.get((self.id, "BLK"))) if self.hub is not None else None
+        net = self.hub.nets.get(self.hub.term_net.get((self.id, self.LIGHT_PIN))) if self.hub is not None else None
         if net is None or net.level is None and net.pwm is None:
-            return 1.0
+            return self.LIGHT_RESTS
         return net.pwm[0] if net.pwm is not None else float(net.level)
 
     def load_amps(self, volts):
@@ -636,31 +637,42 @@ class TftPart(PoweredPart):
         if self.waiting:
             data = bytes(self.waiting)
             self.waiting.clear()
-            self.spi_bytes(data, self._levels["SCK"])
+            self.spi_bytes(data, self.levels["SCK"])
 
     def on_net(self, pin_name, net, cycles):
         if pin_name in ("VCC", "GND"):
             if not self.powered and (self.display_on or self._command):
                 self._restart()
             return
-        self.line(pin_name, 1 if net.level is None else net.level)
+        SpiDevice.on_net(self, pin_name, net)
 
-    def line(self, pin_name, level) -> None:
-        """A level on one of the wires."""
+    def changed(self, name, level) -> None:
+        if name == "RES" and not level:
+            self._restart()
+
+    @property
+    def awake(self) -> bool:
+        return self.powered and bool(self.levels.get("RES", 1))
+
+    # An Uno sends most bytes while nobody reads. They wait and are taken in together, because pixels are many.
+    def exchange(self, value):
+        if self.levels["DC"] and not self._reply:
+            self.waiting.append(value)
+            return 0xFF
         self.flush()
-        before, self._levels[pin_name] = self._levels.get(pin_name), level
-        if pin_name == "RES":
-            if before and not level:
-                self._restart()
-                self._shift = 1
-        elif pin_name == "DC":
-            if before != level:  # never within a byte, so the edge that woke the bus up does not count as a bit
-                self._shift = 1
-        elif pin_name == "SCK" and level and not before and self._levels["RES"]:
-            self._shift = self._shift << 1 | self._levels["SDA"]
-            if self._shift & 0x100:
-                value, self._shift = self._shift & 0xFF, 1
-                self.spi_byte(value)
+        return super().exchange(value)
+
+    def write(self, data, clock_rests_high):
+        self.spi_bytes(data, clock_rests_high)
+
+    def peek(self):
+        return self._reply[0] if self._reply else 0xFF
+
+    def take(self, value):
+        if self._reply and self.levels["DC"]:
+            self._reply = self._reply[1:]
+        else:
+            self.spi_byte(value, self.levels["SCK"])
 
     def spi_byte(self, value: int, clock_rests_high=True) -> None:
         """One byte from the bus. DC tells whether it is a command."""
@@ -669,8 +681,8 @@ class TftPart(PoweredPart):
     def spi_bytes(self, data: bytes, clock_rests_high=True) -> None:
         """Bytes that came at the same levels. The dots of a picture go into the memory a line at a time."""
         self.low_clock = not clock_rests_high
-        levels = self._levels
-        if not levels["RES"] or not self.powered:
+        levels = self.levels
+        if not self.awake:
             return
         if not levels["DC"]:
             for value in data:
@@ -683,10 +695,10 @@ class TftPart(PoweredPart):
                 self._put(self._colors(data[:whole]))
         else:
             for value in data:
-                if self._command not in TFT_ARGUMENTS or len(self._args) >= TFT_ARGUMENTS[self._command]:
+                if self._command not in self.ARGUMENTS or len(self._args) >= self.ARGUMENTS[self._command]:
                     break
                 self._args.append(value)
-                if len(self._args) == TFT_ARGUMENTS[self._command]:
+                if len(self._args) == self.ARGUMENTS[self._command]:
                     self._apply()
 
     def _colors(self, data: bytes) -> array:
@@ -706,6 +718,7 @@ class TftPart(PoweredPart):
         self._command = command
         self._args = bytearray()
         self._drawing = command in (0x2C, 0x3C)
+        self._reply = self.reply(command)
         self.version += 1
         if command == 0x2C:
             self._begin()
@@ -719,6 +732,10 @@ class TftPart(PoweredPart):
             self.display_on = command == 0x29
         elif command in (0x12, 0x13):  # shortcut: partial mode shows the whole picture, add its area when a sketch needs it
             self._scroll, self._scroll_from = (0, 320, 0), 0
+
+    def reply(self, command: int) -> bytes:
+        """What it says after a command, for one that has a wire back to the board."""
+        return b""
 
     def _apply(self) -> None:
         args = self._args
@@ -760,7 +777,7 @@ class TftPart(PoweredPart):
         self._at, self._left, self._lines_left = self._line, self._width, self._height
 
     def _put(self, colors: array) -> None:
-        if self._access & 0x08:
+        if self._access & 0x08 != self.RED_FIRST:
             colors = array("H", [color >> 11 | color & 0x07E0 | (color & 31) << 11 for color in colors])
         at, count = 0, len(colors)
         while at < count:

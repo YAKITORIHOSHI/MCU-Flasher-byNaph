@@ -1036,6 +1036,8 @@ _PORT_RELEASE, _PORT_HIGH, _PORT_LOW = 0, 2, 3  # AVRIOPort.timer_override modes
 class AVRSPI:
     """Master-mode SPI on the MOSI, MISO and SCK pins, with a configurable clock."""
 
+    SHARES = True  # whole bytes also reach several chips on one bus, and chips that answer
+
     def __init__(self, cpu, freq_hz: int, port: AVRIOPort):
         self.cpu = cpu
         self.freq = freq_hz
@@ -1045,6 +1047,7 @@ class AVRSPI:
         self._ends = self._answer = 0  # when the byte on its way is through, and what came back
         self.moving = False  # its own pin changes always reach the circuit
         self.sink = None  # set by the engine: collects whole bytes for a display that is alone on MOSI and SCK
+        self.exchange = None  # set by the engine: sends a byte to the chips that share the bus, and gives their answer
         self.sent = None  # the newest byte, until the engine takes it
         hooks = cpu.write_hooks
         hooks[SPDR] = self._write_spdr
@@ -1086,6 +1089,9 @@ class AVRSPI:
         if self.sink is not None:
             self.sink.append(value)
             self._answer = 0xFF if self.port.pin_input >> SPI_MISO & 1 else 0
+        elif self.exchange is not None and not self.lowest_first:
+            answer = self.exchange(value)
+            self._answer = answer if answer is not None else 0xFF if self.port.pin_input >> SPI_MISO & 1 else 0
         else:
             self._answer = self._shift(value)
         cpu.add_clock_event(self._done, cycles)
