@@ -7,7 +7,7 @@ description: The window of MCU Simulator. Covers the layout, MCU, Components and
 
 ## Layout
 
-- Left: the views **Circuit**, **Schematic** and **Components**, and **Print** at the end of their row. The first two are open maps with −, + and Fit. See `simulator-wiring`.
+- Left: the views **Circuit**, **Schematic** and **Components**, and **Print** at the end of their row. The first two are open maps with −, + and Fit, and the circuit also has Capture. See `simulator-wiring`.
 - Right: **MCU**, **Inspector**, **Components** and **AI**, and nothing else at the top level. This is an owner's rule. The handle between the two sides slides the right one away.
   - MCU has one tab for each board, and each board has the pages Sketch, Build, Serial and Pins. Build is its Build Console.
   - Inspector follows the chosen board. It shows the board first, then a card for each part wired to it, then the wireless parts.

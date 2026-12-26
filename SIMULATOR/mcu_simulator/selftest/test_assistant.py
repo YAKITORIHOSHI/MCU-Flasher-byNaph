@@ -227,6 +227,21 @@ def check_session(app, folder) -> None:
                  (window.scene.part_items[uid] for uid in (lamp, pull))]
         assert abs(spots[0] - spots[1]) <= 8, spots
 
+        # It reads what is untidy on the map, and rearranges the loose parts. The wires stay on their pins.
+        sim("move", lamp, "-600", "900", pull, "1500", "-400", button, "-700", "-500")
+        far = window.scene.part_items[pull].pos()
+        assert abs(far.x() - 1500) < 8 and "three words" in sim("move", lamp, "1", "2", "3", ok=False)
+        told, kept, place = sim("layout"), window.scene.wire_signatures.copy(), window.scene.part_items[bread].pos()
+        assert " crossings, " in told and f"{lamp}.K" in told, told
+        found = sim("arrange")
+        crossings = [int(line.split(": ")[1].split()[0]) for line in found.splitlines()[:2]]
+        assert found.startswith("before: ") and crossings[1] <= crossings[0], found
+        assert window.scene.wire_signatures == kept and window.scene.part_items[bread].pos() == place
+        assert abs(window.scene.part_items[pull].x()) < 1400 and "is a board" in sim("arrange", board, ok=False)
+        sim("undo")
+        assert window.scene.part_items[pull].pos() == far, "All of it is one step"
+        sim("redo")
+
         # The code is edited in its file, as in MCU Flasher.
         source.write_text("void setup() { oops }\nvoid loop() {}\n", encoding="utf-8")
         assert "oops" in sim("upload", board, ok=False) and "oops" in window.sketch_panel.editor.toPlainText()

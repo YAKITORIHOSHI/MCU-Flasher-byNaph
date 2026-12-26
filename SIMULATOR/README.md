@@ -67,6 +67,7 @@ Parts, ESP32 boards and the ATtiny also stand in a breadboard: drop one on the h
 | To do this | Use |
 | --- | --- |
 | Move around the map | Hold the middle mouse button, or the right button on an empty spot, and drag |
+| See the whole circuit, or copy a picture of it for an AI | **Fit** and **Capture** in the corner of the map |
 | Select several things | Drag with the left button on an empty spot, or `Ctrl`+click |
 | Zoom | Scroll, or `+`, `-` and `0` |
 | Rotate a part by 45°, or mirror it | `R`, `Shift+R`, `M` |

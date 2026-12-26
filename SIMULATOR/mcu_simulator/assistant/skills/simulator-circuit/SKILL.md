@@ -1,6 +1,6 @@
 ---
 name: simulator-circuit
-description: Place and wire parts in MCU Simulator with the `sim` command. Covers positions, breadboards and their holes, pin names, wire colors, wire corners, aligned parts, power, pull-ups and pull-downs, and resistors for LEDs. Use before adding, moving or wiring anything.
+description: Place and wire parts in MCU Simulator with the `sim` command. Covers planning where parts go, untangling crowded or crossing wires with `layout` and `arrange`, positions, breadboards and their holes, pin names, wire colors, wire corners, aligned parts, power, pull-ups and pull-downs, and resistors for LEDs. Use before adding, moving or wiring anything.
 ---
 
 # Building a circuit
@@ -17,14 +17,33 @@ a kind for the first time, because pin names differ.
 - `{sim} circuit` says which area each part covers. Leave 40 or more between parts, so wires have room. `add` without a
   position finds a free spot.
 
-## A layout that stays readable
+## Plan the places before you place anything
 
-- Put the board in the middle, and each part on the side where the board has its pins. `{sim} pins` says where those are.
-- Turn a part so that its pins face the board. Give parts in a row the order of their pins on the board, so their wires do not cross.
-- Leave 80 or more where several wires run between two parts, and keep that lane free of other parts.
-- With three or more parts on one supply, use the rails of a breadboard: one wire from the board to each rail, and short ones from there.
-- `{sim} align row ID ID…` or `align column ID ID…` puts parts level with the first one.
-- Look at `{sim} screenshot circuit` afterwards. If wires crowd or share a line, move the parts further apart.
+Crowded wires come from parts that stand on the wrong side. So decide first, and write the plan down for yourself:
+
+1. **List the wires**: which pin of the board goes to which part. `{sim} pins` tells where the board's pins are. An Uno has its digital pins at
+   the top, and power and analog pins at the bottom. An ESP32 board has them at the left and right.
+2. **Give each part a side**: the one where most of its signal pins are. Signals count more than power, because power can come from anywhere.
+3. **Put the parts of one side in the order of their pins**, from left to right as on the board. Two parts in the wrong order make all their wires cross.
+4. **Turn each part so that its pins face the board.** `{sim} parts KIND` tells where they are. Displays, supplies and meters stay upright.
+5. **Keep a chain together**: a resistor stands between its pin and its LED, a transistor between its pin and its load, and a load beside its relay.
+6. **Leave lanes**: 45 or more between two parts, and 15 for each wire that runs between them. With 6 wires that is 90.
+7. **Plan the power**: with four or more parts on one supply, place a breadboard, lead one wire from the supply to each rail, and wire each part
+   to the next hole of a rail. Without one, take each GND from the nearest GND pin. An Uno has one at the top beside pin 13 and two at the bottom.
+8. **Choose free pins that suit the places.** A button or an LED works on any digital pin, so give it the one that is next to it, in the sketch too.
+   I2C, SPI, PWM and interrupts need their own pins.
+
+## Rearrange until it is neat
+
+- `{sim} layout` counts the crossings and names them, with the wires that run over a part. Read it after wiring, and whenever the person says that the
+  wires are crowded, messy or crossing.
+- `{sim} arrange` finds better places for all loose parts by itself, and `{sim} arrange ID ID` only for some. It tells the crossings before and after.
+  It keeps the wires on their pins. Boards, breadboards and what is plugged into them stay.
+- Then improve what `layout` still names, one thing at a time: swap two neighbors, move a part to the other side, turn or `mirror` it, or move a wire to
+  a nearer pin of the same net. `{sim} move ID X Y ID X Y` moves several parts at once.
+- `{sim} align row ID ID…` or `align column ID ID…` puts parts level with the first one. Do this last, and read `layout` again.
+- Look at `{sim} screenshot circuit`. It is done when each wire can be followed with the eye: no wire over a part, and few crossings, mostly of power.
+- When the person placed the parts themselves, ask before you rearrange all of them. `{sim} undo` takes it back.
 
 ## Wires
 
@@ -60,7 +79,7 @@ ground and what a board writes move out to the parts, and what it reads moves in
   `{sim} set BOARD own_ma=80` changes what a board takes for itself.
 - A chip needs its VCC and GND pins connected before it does anything.
 - A capacitor holds its charge through time, so a rectifier, a filter, a voltage doubler and a charge pump work. Mind its polarity
-  and its voltage rating. There are no coils, so a boost converter cannot be built.
+  and its voltage rating.
 - An input needs a defined level: a button always comes with a 10 kΩ pull-down or pull-up resistor. The skill `simulator-parts` says for
   each part what it needs in practice.
 
