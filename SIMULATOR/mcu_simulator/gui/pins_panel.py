@@ -113,6 +113,8 @@ def analog_signal(hub, net, volts, full_scale):
 def pin_reading(info, hub, uid, pin, *, analog=False, full_scale=5.0) -> Reading:
     """Describe one pin of a running board in plain words."""
     mode, duty = info["mode"], info.get("duty")
+    if info.get("pressed"):
+        return Reading("Button pressed", "LOW", high=False)
     servo = wired_servo(hub, uid, pin) if mode == "out" else None
     if servo is not None and not servo.broken and servo.pulse_us is not None:
         state = servo.state()
@@ -234,7 +236,7 @@ class _PinList(QWidget):
             left = badge.right() + 11
             value = QRectF(width - self.VALUE - 12, y, self.VALUE, self.ROW)
             words = QRectF(left, y + 5, value.left() - left - 10, 19)
-            name = ", ".join(panel.connections.get(pin, ())) or "Not wired"
+            name = ", ".join(panel.connections.get(pin, ())) or panel.on_board(pin) or "Not wired"
             if not reading.doing:
                 words.setHeight(self.ROW - 10)
             text(words, name, self._font(13, QFont.Weight.DemiBold), ink)
@@ -315,6 +317,10 @@ class PinsPanel(QWidget):
 
     def short_label(self, pin) -> str:
         return str(pin) if self._board else self._avr.PINS[pin].label.lstrip("~")
+
+    def on_board(self, pin) -> str:
+        """What a pin of the micro:bit is joined to on the board itself."""
+        return "" if self._board else getattr(self._avr, "ON_BOARD", {}).get(pin, "")
 
     def pin_label(self, pin) -> str:
         return f"GPIO {pin}" if self._board else self._avr.PINS[pin].label.lstrip("~")

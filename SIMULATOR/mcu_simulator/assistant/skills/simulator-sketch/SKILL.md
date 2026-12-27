@@ -24,6 +24,9 @@ A new board gets a folder when you add it. The Simulator runs Arduino C++ only, 
   12 to `1`, 13 to `2`, 5V to `5V` and GND to `GND`. `{sim} isp CHIP` puts ArduinoISP on the Uno and says what is missing, and
   `{sim} upload CHIP` compiles the chip's sketch and writes it. The chip keeps it, also in the saved project, so `{sim} play` never
   uploads to it. After that the Uno can get its own sketch back with `{sim} sketch UNO use NAME`, and the four wires can go.
+- A micro:bit is built with Arduino's nRF5 core. Read the buttons with `digitalRead(5)` for A and `digitalRead(11)` for B, which are LOW while pressed, and press them
+  with `{sim} press BOARD.A`. Light the display row by row: one of the pins 26, 27, 28 HIGH and the column pins 3, 4, 10, 23, 24, 25, 9, 7, 6 LOW, about 5 ms each.
+  Libraries for AVR chips only do not compile for it: Servo, EEPROM, SoftwareSerial, Tone. It has no radio or Bluetooth here.
 - The answer holds the compiler's output. `{sim} log BOARD` shows it again. The first build for an ESP32 takes minutes. When the
   answer says that it is still building, use `{sim} wait`.
 - Libraries come from the person's Arduino libraries. When one is missing, ask the person to install it under Resources.
@@ -36,6 +39,7 @@ A new board gets a folder when you add it. The Simulator runs Arduino C++ only, 
   wrong with a line. An ESP32 can also use `Serial1` and `Serial2` with their pins given to `begin`.
 - The Uno's hardware serial is on pins 0 and 1. `SoftwareSerial` works on its other pins up to 57600 baud, with another Uno or an ESP32.
   On an ESP32 use `Serial1` or `Serial2` instead.
+- A micro:bit's `Serial` goes over USB only. Its pins 0 and 1 are ordinary pins.
 - An ATtiny has no USB and no Serial Monitor: wire its pin 0 (TX) to the RX pin of another board, and let that board's sketch print
   what it receives. 9600 baud is a good rate for it.
 

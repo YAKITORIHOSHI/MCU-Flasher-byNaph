@@ -13,7 +13,7 @@ from dataclasses import dataclass
 
 from .circuit import LED_DROP
 from .pinhub import MCU, board_pin
-from .power import ATTINYS, SERVO_KINDS, USB_AMPS, USB_VOLTS, usb_amps
+from .power import ATTINYS, MICROBITS, SERVO_KINDS, USB_AMPS, USB_VOLTS, usb_amps
 
 UNDERVOLT = 4.75  # the lowest voltage a USB port should deliver
 DIP_VOLTS = 4.4  # a dip that stays above this and ends within DIP_SECONDS is normal on an Uno
@@ -28,12 +28,13 @@ FUSE_RESET = .85  # estimate: it conducts again after about 6 s
 WARNING_SECONDS = 1.5  # keeps the warning readable, since one dip lasts only some hundredths of a second
 STEP = .002
 LOAD_STEPS = 10  # LEDs and resistors draw little, so their total is measured once per this many steps
-REGULATOR_DROP = {"uno": 0.0}  # the Uno's 3.3 V regulator needs next to nothing above its output
+REGULATOR_DROP = {"uno": 0.0, **dict.fromkeys(MICROBITS, .3)}  # the Uno's 3.3 V regulator needs next to nothing above its output
 ESP_DROP = 1.1  # AMS1117-3.3 on the ESP32 boards
 RESET_VOLTS = {"uno": 2.7,  # ATmega328P brown-out level with the Uno's fuse setting
+               **dict.fromkeys(MICROBITS, 2.0),  # the lowest that its regulator still turns into the 1.7 V its chip needs
                **dict.fromkeys(ATTINYS, 1.8)}  # the lowest of the ATtiny's brown-out levels
 ESP_RESET_VDD = 2.43  # ESP32 brown-out level 0
-RESTART_SECONDS = {"uno": .1, **dict.fromkeys(ATTINYS, .1)}  # how long the supply must hold before the board boots again
+RESTART_SECONDS = {"uno": .1, **dict.fromkeys((*ATTINYS, *MICROBITS), .1)}  # how long the supply must hold before the board boots again
 ESP_RESTART_SECONDS = .5
 
 

@@ -26,7 +26,7 @@ from gui.wire_routes import (GRID as WIRE_GRID, SEARCH_STEPS, follow_joint, join
                              route_through, route_via, route_wire, segment_at, slide_along, snap, snap_along, split_route,
                              wire_paths)
 from main.qt.icons import ActionButton
-from sim.avr.attiny import AVR_BOARDS
+from sim.boards import CHIP_BOARDS
 from sim.avr.machine import UNO_3V3, UNO_GROUND, UNO_VCC, UNO_VIN
 from sim.esp32 import ESP_BOARDS
 from sim.pinhub import AC_PHASES, JUNCTION, MCU, board_pin, native_pin, net_roots
@@ -145,6 +145,7 @@ class CircuitScene(QGraphicsScene):
     part_placed = Signal(str, QPointF, int, bool)
     placement_changed = Signal(str)
     board_reset = Signal(str, bool)             # board, on-board RESET button held
+    board_button = Signal(str, str, bool)       # board, a button that its sketch reads, held
     board_edit = Signal(str)
     chip_programs = {}  # from a project file: what each ATtiny has in its memory
     inspected = Signal(str)                     # part or board clicked
@@ -208,6 +209,7 @@ class CircuitScene(QGraphicsScene):
         self._temp_wire: QGraphicsPathItem | None = None
         self._cursor_pos = QPointF()
         self._pressed_button: str | None = None
+        self._pressed_board_button: tuple | None = None  # the board and its button
         self._held = None  # the HandleGesture that goes on
         self._hover_pin = None  # (part or board, pad) with the box around it
         self._hover_joint = None  # the joint under the pointer, which a drag slides along its wire
@@ -228,7 +230,7 @@ class CircuitScene(QGraphicsScene):
         return next(iter(self.boards.values()), None)
 
     def can_add_board(self, key: str) -> bool:
-        return len(self.boards) < MAX_BOARDS and (key in AVR_BOARDS or key in ESP_BOARDS)
+        return len(self.boards) < MAX_BOARDS and (key in CHIP_BOARDS or key in ESP_BOARDS)
 
     def add_board(self, key, pos=None, uid=None):
         if not self.editable or not self.can_add_board(key) or uid in self.boards or uid in self.part_items:
@@ -1233,7 +1235,7 @@ class CircuitScene(QGraphicsScene):
                 self.supply_changed.emit(held.item.part.id, name, value)
 
     def board_control_at(self, scene_pos: QPointF):
-        """The board whose USB plug or reset button is under a point, and which of the two. A board can stand on a breadboard."""
+        """The board whose USB plug or button is under a point, and which one. A board can stand on a breadboard."""
         board = next((item for item in self.items(scene_pos) if isinstance(item, (PartItem, BoardItem))), None)
         if self._wire_start is None and isinstance(board, BoardItem):
             local = board.mapFromScene(scene_pos)
@@ -1241,6 +1243,8 @@ class CircuitScene(QGraphicsScene):
                 return board, "reset"
             if board.usb_hit_rect().contains(local):
                 return board, "usb"
+            if not self.editable and (name := board.button_at(local)):  # while stopped, a click there takes hold of the board
+                return board, name
         return None, None
 
     def _blocks_wire(self, item, scene_pos):
@@ -1323,6 +1327,11 @@ class CircuitScene(QGraphicsScene):
             if control == "reset":
                 board.set_reset_pressed(True)
                 self.board_reset.emit(board.uid, True)
+                event.accept()
+                return
+            if control:
+                self.hold_board_button(board, control, True)
+                self._pressed_board_button = board, control
                 event.accept()
                 return
             if (self.editable and self._wire_start is None and part_item is not None
@@ -1507,7 +1516,7 @@ class CircuitScene(QGraphicsScene):
                 if self._clicked is None:
                     event.accept()
                     return
-            if self.release_board_reset():
+            if self.release_board_buttons() or self.release_board_reset():
                 event.accept()
                 return
         super().mouseReleaseEvent(event)
@@ -1587,6 +1596,19 @@ class CircuitScene(QGraphicsScene):
         self._set_supply_dial(item, control, item.scroll_setting(control, steps))
         return True
 
+    def hold_board_button(self, board, name, down) -> None:
+        """Push a button that the board's sketch reads, or let it come up."""
+        board.set_button(name, down)
+        self.board_button.emit(board.uid, name, down)
+
+    def release_board_buttons(self, *, all=False) -> bool:
+        """Let go of the board's button under the mouse, or of every one that is down."""
+        pressed, self._pressed_board_button = self._pressed_board_button, None
+        held = [(board, name) for board in self.boards.values() for name in board.held_buttons] if all else [pressed] if pressed else []
+        for board, name in held:
+            self.hold_board_button(board, name, False)
+        return bool(held)
+
     def release_board_reset(self) -> bool:
         board = next((board for board in self.boards.values() if board.reset_pressed), None)
         if board is None:
@@ -1638,6 +1660,9 @@ class CircuitScene(QGraphicsScene):
     def contextMenuEvent(self, event):
         if not self.editable and (item := self.item_at_part(event.scenePos())) is not None and item.part.KIND == "button":
             self.part_hold.emit(item.part.id)
+        board, control = self.board_control_at(event.scenePos())
+        if control in getattr(board, "buttons", ()):
+            self.hold_board_button(board, control, control not in board.held_buttons)
         if not self.editable or self.cancel_placement() or self._cancel_wire():
             event.accept()
             return
@@ -2262,6 +2287,7 @@ class CircuitView(QGraphicsView):
         self._zoom_delta = 0
         if self.scene() is not None:
             self.scene().release_board_reset()
+            self.scene().release_board_buttons()
             self.scene().finish_supply_drag()
         super().hideEvent(event)
 
@@ -2273,6 +2299,7 @@ class CircuitView(QGraphicsView):
                 scene._placement.hide()
         elif event.type() == QEvent.Type.UngrabMouse and scene is not None:
             scene.release_board_reset()
+            scene.release_board_buttons()
             scene.finish_supply_drag()
         return super().viewportEvent(event)
 

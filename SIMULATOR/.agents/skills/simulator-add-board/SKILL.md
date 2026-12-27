@@ -13,6 +13,7 @@ Find out what can run its code.
 
 - **A chip that the Espressif emulator supports:** follow the steps below. This includes another board with a chip that is already here, which is mostly data and a drawing.
 - **Another ATmega328P board, such as a Nano:** the processor is ready, but the engine and the canvas treat the Uno as the only board of that kind. Plan that change first.
+- **Another chip with a Cortex-M0, or another nRF51 board:** `sim/arm/core.py` is the processor, and `sim/arm/nrf51.py` shows how a chip and a board go around it. Add the board to `sim/boards.py::CHIP_BOARDS`.
 - **Any other chip:** it needs a processor or an emulator before anything else. Tell the owner what is missing instead of adding a board that cannot run.
 
 Use the maker's pinout and datasheet, and keep the links for the README.

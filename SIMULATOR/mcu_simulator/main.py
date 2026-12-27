@@ -24,7 +24,7 @@ sys.path[:0] = [str(_ROOT / "main"), str(_ROOT / "src" / "modules"), str(_ROOT),
 if os.name == "nt" and str(HERE).startswith("\\\\"):
     # Windows can keep an old file list of a network folder long after an update from the other computer,
     # and then a new module is missing. A change from this side renews the list.
-    for _folder in (HERE, HERE / "gui", HERE / "sim", HERE / "sim" / "avr", HERE / "sim" / "parts"):
+    for _folder in (HERE, HERE / "gui", HERE / "sim", *(HERE / "sim" / name for name in ("avr", "arm", "parts"))):
         try:
             _probe = _folder / f".refresh-{os.getpid()}"
             _probe.touch()
@@ -66,11 +66,11 @@ def _filter_harmless_warnings() -> None:
 
 def main(argv: list[str] | None = None) -> int:
     argv = list(sys.argv if argv is None else argv)
-    from sim.avr.attiny import AVR_BOARDS
+    from sim.boards import CHIP_BOARDS
     from sim.esp32 import ESP_BOARD_ALIASES, ESP_BOARDS
 
     parser = argparse.ArgumentParser(description="Build sketches and simulate a circuit in MCU Simulator.")
-    parser.add_argument("--board", choices=(*AVR_BOARDS, *ESP_BOARDS, *ESP_BOARD_ALIASES), default="uno",
+    parser.add_argument("--board", choices=(*CHIP_BOARDS, *ESP_BOARDS, *ESP_BOARD_ALIASES), default="uno",
                         help="board to place at launch (default: uno)")
     parser.add_argument("file", nargs="?",
                         help="sketch folder, .ino or .mcusim to open, or built firmware or an ESP32 flash image")

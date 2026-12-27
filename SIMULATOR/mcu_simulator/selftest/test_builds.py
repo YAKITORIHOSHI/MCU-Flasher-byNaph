@@ -58,6 +58,9 @@ if flags:
     assert "#pragma GCC system_header" in injected, "A compiler message must never quote a key from the include"
 reused = (build / "core.o").exists()
 (build / "sketch").mkdir(parents=True, exist_ok=True)
+if "STUMBLES" in text and not (build / "again").exists():
+    (build / "again").touch()
+    sys.exit("fatal error: opening dependency file Wire.cpp.libsdetect.d: No such file or directory")
 (build / "core.o").touch()
 time.sleep(.4)
 print("Sketch uses 6 bytes")
@@ -270,6 +273,16 @@ def check_play_and_upload(log: Path) -> None:
         reopened.close()
 
 
+def check_second_try() -> None:
+    """Arduino CLI for Windows sometimes misses a folder that it has yet to make. The sketch is not to blame."""
+    panel, builds = ArduinoSketchPanel(), []
+    panel.firmware_ready.connect(builds.append)
+    panel.editor.setPlainText("void setup() {}\nvoid loop() {}  // STUMBLES\n")
+    panel.compile_sketch()
+    until(panel.compile_button.isEnabled)
+    assert len(builds) == 1 and "compiles again" in panel.console.toPlainText(), panel.console.toPlainText()
+
+
 def check_secret_key_builds(root: Path, log: Path) -> None:
     source = Sketch('#include "src/h/Keys.h"\nvoid setup() { if (SIM_LIGHT) pinMode(13, OUTPUT); }\nvoid loop() {}\n',
                     files={"src/h/Keys.h": "const char *label = SIM_LABEL;\nconstexpr int SIM_OWN = 3;\n"
@@ -364,6 +377,7 @@ if __name__ == "__main__":
                 patch.object(QMessageBox, "question", return_value=QMessageBox.StandardButton.Discard), \
                 patch("gui.uno_sketch._shared_arduino_inputs", return_value=(None, root / "Libs")):
             check_play_and_upload(log)
+            check_second_try()
             check_secret_key_builds(root, log)
         print("Play reuses finished code, and Compile & Upload restarts only its own board")
         print("Uno and ESP32 builds use the shared key stores and keep key values out of build reports")

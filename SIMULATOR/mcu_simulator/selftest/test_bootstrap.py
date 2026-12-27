@@ -21,7 +21,7 @@ sys.path.insert(0, str(HERE))
 
 import bootstrap
 from sim import host
-from sim.avr import native_core_path
+from sim.native import core_path
 
 ARCHES = ("xtensa", "riscv32")
 
@@ -76,9 +76,11 @@ def test_only_the_applications_python() -> None:
 
 def test_shipped_files() -> None:
     """Every supported Python has a fast processor for today's source, and the emulators have today's patch."""
-    cores = {path.name for path in (bootstrap.NATIVE_CORES / native_core_path().parent.name).glob("core.*")}
     expected = {f"core.cpython-{tag}-x86_64-linux-gnu.so" for tag in ("312", "313", "314", "315")} | {"core.cp314-win_amd64.pyd"}
-    assert cores == expected, f"Run build_avr.py: the source changed or a file is missing ({expected - cores})"
+    for name in ("avr", "arm"):
+        version = core_path(bootstrap.HERE / "sim" / name).parent.name
+        cores = {path.name for path in (bootstrap.NATIVE_CORES / f"{name}-native" / version).glob("core.*")}
+        assert cores == expected, f"Run build_avr.py: sim/{name} changed or a file is missing ({expected - cores})"
     for system, suffix in (("linux", ""), ("windows", ".exe")):
         with zipfile.ZipFile(bootstrap.SIMULATOR / "prebuilt" / f"qemu-{system}-amd64.zip") as bundle:
             names = set(bundle.namelist())
@@ -228,6 +230,39 @@ def test_compilers_without_arduinos_clock() -> None:
         assert asked == [("core", "install")] and fetched.call_count == 2, asked
         assert (Path(folder) / "arduino-cli/user/libraries/Servo/library.properties").is_file()
         assert (data / "packages/ATTinyCore/hardware/avr/1.5.2/platform.txt").is_file(), "The ATtiny compiler comes with it"
+
+
+def test_microbit_compiler() -> None:
+    """Its compiler goes into short folders without the parts that a micro:bit never needs. A failed download only leaves a note."""
+    deep = "arm-none-eabi/include/c++/8.3.1/ext/pb_ds/detail/cc_hash_table_map_/constructor_destructor_no_store_hash_fn_imps.hpp"
+    with TemporaryDirectory(ignore_cleanup_errors=True) as folder, patch.object(bootstrap, "RUNTIME", Path(folder) / "runtime"):
+        runtime, data, archives = bootstrap.RUNTIME, Path(folder) / "runtime/arduino-cli/data", []
+        data.mkdir(parents=True)
+        for name, files in (("0.8.0.zip", ("arduino-nRF5-0.8.0/platform.txt",)), ("arm-gcc.zip", (
+                f"xpack-arm-none-eabi-gcc-8.3.1-1.4/{deep}", "xpack-arm-none-eabi-gcc-8.3.1-1.4/bin/arm-none-eabi-g++",
+                "xpack-arm-none-eabi-gcc-8.3.1-1.4/share/doc/gcc.pdf", "xpack-arm-none-eabi-gcc-8.3.1-1.4/arm-none-eabi/lib/arm/libc.a"))):
+            archives.append(Path(folder) / name)
+            with zipfile.ZipFile(archives[-1], "w") as bundle:
+                for file in files:
+                    bundle.writestr(file, "")
+        core = data / "packages/sandeepmistry/hardware/nRF5/0.8.0"
+        unpacked, notes = [], []
+        report = type("Report", (bootstrap.Report,), {"log": lambda self, text, level="": notes.append((text, level)), "live": lambda *a: None,
+                                                      "clear": lambda self: None})()
+        real = bootstrap.unpack
+        with patch.object(bootstrap, "need_space"), patch.object(host, "avr_data", return_value=data), \
+                patch.object(host, "microbit_core", lambda: core if (core / "platform.txt").is_file() else None), \
+                patch.object(bootstrap, "unpack", lambda archive, into, unused: (unpacked.append(into), real(archive, into, unused))):
+            with patch.object(bootstrap, "download", side_effect=bootstrap.SetupError("No internet.")):
+                bootstrap.prepare_microbit(report)
+            assert notes.pop()[1] == "warn" and not unpacked
+            with patch.object(bootstrap, "download", return_value=archives):
+                bootstrap.prepare_microbit(report)
+        assert notes == [("micro:bit compiler: ready", "ok")], notes
+        assert sorted(path.relative_to(runtime / "arm-gcc").as_posix() for path in (runtime / "arm-gcc").rglob("*") if path.is_file()) == [
+            deep, "bin/arm-none-eabi-g++"]
+        inside = max(len(str(path.relative_to(runtime))) for path in unpacked) + len(f"/xpack-arm-none-eabi-gcc-8.3.1-1.4/{deep}")
+        assert len(r"C:\Users\a name of 20 letters\AppData\Local\Naph\MCU Simulator\windows-amd64\ ") + inside < 260, "Too long for Windows"
 
 
 def test_flashers_arduino_cli() -> None:
@@ -435,7 +470,7 @@ def test_window():
     os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
     import bootstrap_window as setup
     app = setup.theme.application(["test"])
-    assert len(setup.STEPS) == len(setup.PINS) == 7
+    assert len(setup.STEPS) == len(setup.PINS) + 1 == 8, "The last trace goes to the bottom of the chip"
     source = Path(bootstrap.__file__).read_text("utf-8")
     for step in setup.STEPS:
         assert f'"{step}: ' in source, f"No line in setup finishes the row {step}"
@@ -517,7 +552,7 @@ def test_window():
 if __name__ == "__main__":
     for test in (test_admission, test_only_the_applications_python, test_menu_entries, test_shipped_files,
                  test_restored_folder, test_no_package_is_missed, test_downloads, test_repair,
-                 test_compilers_without_arduinos_clock, test_flashers_arduino_cli, test_private_python,
+                 test_compilers_without_arduinos_clock, test_microbit_compiler, test_flashers_arduino_cli, test_private_python,
                  test_broken_window, test_updates, test_update_restart, test_esp32_question, test_window):
         test()
         print(test.__name__.removeprefix("test_").replace("_", " "), "passed")

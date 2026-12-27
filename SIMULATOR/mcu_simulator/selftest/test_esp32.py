@@ -592,7 +592,7 @@ def check_card_and_touch(key) -> None:
     from PySide6.QtCore import QPointF
 
     from sim.pinhub import MCU
-    sck, miso, mosi, cs, dc, reset, touch, card = (18, 19, 23, 15, 2, 4, 21, 5) if key == "esp32" else (4, 5, 6, 7, 10, 3, 1, 0) if key == "esp32c3" else (12, 13, 11, 10, 9, 8, 7, 6)
+    sck, miso, mosi, cs, dc, reset, touch, card = (18, 19, 23, 15, 2, 4, 21, 5) if key in ("esp32", "esp32-devkit-v4") else (4, 5, 6, 7, 10, 3, 1, 0) if key == "esp32c3" else (12, 13, 11, 10, 9, 8, 7, 6)
     folder = tempfile.TemporaryDirectory()
     tft = window._add_part("tft-touch", QPointF(300, 0))
     window._set_properties(tft, {"folder": folder.name, "card": "test"})

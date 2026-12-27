@@ -232,15 +232,16 @@ def _boxed_symbol(title, kind, left, right, width, *, icsp_start=None):
 
 def _board_symbol(board):
     uid = board.uid
-    if board.esp:
+    if board.esp or board.buttons:
         seen = set()
         rows = ([], [])
         for pad in board.pads():
             if pad.terminal in seen:
                 continue
             seen.add(pad.terminal)
-            rows[pad.pos.x() > board.width() / 2].append(((MCU, board_pin(uid, pad.terminal)), pad.label, ""))
-        return _boxed_symbol(board.title, "board", *rows, 172)
+            rows[pad.pos.x() > board.width() / 2].append(
+                ((MCU, board_pin(uid, pad.terminal)), pad.label.replace("LED column ", "COL"), ""))
+        return _boxed_symbol(board.title, "board", *rows, 196 if board.buttons else 172)
 
     if board.chip:
         rows = [[((MCU, board_pin(uid, pad.terminal)), pad.label.split(" · ")[1], pad.label.split(" · ")[0])

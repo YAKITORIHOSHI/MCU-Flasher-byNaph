@@ -226,9 +226,10 @@ def check_board_names(app, root: Path) -> None:
     window = MainWindow(project=new_project())
     name = lambda uid: window._programs[uid].sketch.current_sketch().name
     try:
-        boards = [window._add_part(f"board:{key}") for key in ("uno", "esp32s3", "esp32s3", "esp32c3", "esp32", "esp32-devkit-v4")]
+        boards = [window._add_part(f"board:{key}") for key in ("uno", "esp32s3", "esp32s3", "esp32c3", "esp32", "esp32-devkit-v4",
+                                                              "microbit", "microbit-breakout")]
         assert [name(uid) for uid in boards] == ["Arduino-UNO-R3.ino", "ESP32-S3.ino", "ESP32-S3-2.ino", "ESP32-C3.ino",
-                                                 "ESP32-DevKit-V1.ino", "ESP32-DevKitC-V4.ino"]
+                                                 "ESP32-DevKit-V1.ino", "ESP32-DevKitC-V4.ino", "micro-bit.ino", "micro-bit-2.ino"]
         sketches = save_as(window, root, "Named") / "sketches"
         edited = window._programs[boards[3]].sketch
         edited.editor.setPlainText(MAIN + "// mine\n")

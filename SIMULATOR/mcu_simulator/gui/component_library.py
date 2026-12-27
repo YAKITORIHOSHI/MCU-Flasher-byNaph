@@ -27,7 +27,7 @@ from sim.parts.segments import SEGMENT_DISPLAYS
 from sim.parts.switches import DIP_SWITCHES
 from sim.parts.transistors import TRANSISTORS, Lm317Part
 from sim.parts.wireless import WIRELESS
-from sim.power import ATTINYS
+from sim.power import ATTINYS, MICROBITS
 
 
 def _chips() -> dict:
@@ -42,7 +42,7 @@ def _chips() -> dict:
 
 
 CATEGORIES = {
-    "Boards": ("board:uno", *(f"board:{key}" for key in ESP_BOARDS), *(f"board:{key}" for key in reversed(ATTINYS))),
+    "Boards": ("board:uno", *(f"board:{key}" for key in (*ESP_BOARDS, *MICROBITS, *reversed(ATTINYS)))),
     "Basic": ("led", "rgbled", "resistor", "button", "slide-switch", "pot", *(part.KIND for part in DIP_SWITCHES), "inductor", "buzzer", "header-8"),
     "Capacitors": tuple(capacitor.KIND for capacitor in CAPACITORS),
     "Diodes": tuple(diode.KIND for diode in DIODES),

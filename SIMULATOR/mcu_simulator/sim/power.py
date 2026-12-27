@@ -15,9 +15,12 @@ UNO_VIN = (7.0, 12.0)
 NOMINAL_INPUT = {"VIN": 9.0, "5V": USB_VOLTS, "3V3": 3.3}
 ATTINYS = ("attiny25", "attiny45", "attiny85")  # bare chips: no USB plug and no regulator
 ATTINY_VCC = (2.7, 5.5)
-USB_AMPS = {"uno": .5, **dict.fromkeys(ATTINYS, 0.0)}  # what a board's USB plug can deliver for as long as it takes
+MICROBITS = ("microbit", "microbit-breakout")
+MICROBIT_3V = (1.8, 3.6)
+# What a board's USB plug can deliver for as long as it takes. The micro:bit's USB chip makes its 3.3 V and gives no more.
+USB_AMPS = {"uno": .5, **dict.fromkeys(ATTINYS, 0.0), **dict.fromkeys(MICROBITS, .120)}
 BOARD_AMPS = {"uno": .050, "esp32": .055, "esp32-devkit-v4": .055, "esp32s3": .055, "esp32c3": .035,
-              **dict.fromkeys(ATTINYS, .005)}  # typical estimates. The Inspector can change them
+              **dict.fromkeys(ATTINYS, .005), **dict.fromkeys(MICROBITS, .020)}  # typical estimates. The Inspector can change them
 SERVO_KINDS = ("servo", "servo-360")
 KEEPS_RUNNING = .9  # estimate
 
@@ -29,13 +32,24 @@ def usb_amps(key):
 def input_limits(key):
     if key in ATTINYS:
         return {"5V": ATTINY_VCC}
+    if key in MICROBITS:
+        return {"3V3": MICROBIT_3V}
     return {"VIN": UNO_VIN, "5V": BOARD_5V} if key == "uno" else {"5V": BOARD_5V, "3V3": ESP_MODULE_VDD}
 
 
 def input_label(key, pin):
     if pin == "5V":
         return "VCC" if key in ATTINYS else "VIN" if key in ("esp32", "esp32s3") else "5V"
-    return pin
+    return "3V" if pin == "3V3" and key in MICROBITS else pin
+
+
+def logic_high(key, state):
+    """How high the pins of a board with its own processor drive while it runs from this supply."""
+    if key in ATTINYS or key in MICROBITS and state.source == "3V3":
+        return state.volts
+    if key in MICROBITS:
+        return 3.3
+    return min(USB_VOLTS, state.volts) if state.source == "5V" else USB_VOLTS
 
 
 @dataclass(frozen=True)

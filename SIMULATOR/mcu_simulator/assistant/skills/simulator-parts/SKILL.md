@@ -1,6 +1,6 @@
 ---
 name: simulator-parts
-description: How each part is wired in practice in MCU Simulator. Covers pull-up and pull-down resistors for push buttons, resistors for LEDs, capacitors beside chips, unused inputs, level shifting between 5 V and 3.3 V, supplies for servos, and which pins of the Uno, the ESP32 and the ATtiny are safe. Read before you place or wire any part, or choose a pin.
+description: How each part is wired in practice in MCU Simulator. Covers pull-up and pull-down resistors for push buttons, resistors for LEDs, capacitors beside chips, unused inputs, level shifting between 5 V and 3.3 V, supplies for servos, and which pins of the Uno, the ESP32, the micro:bit and the ATtiny are safe. Read before you place or wire any part, or choose a pin.
 ---
 
 # Parts, wired as on a real bench
@@ -185,6 +185,11 @@ built, tell them first.
 - `board:esp32s3`: avoid 0, 3, 45 and 46, which decide how the chip starts, 19 and 20 (USB), 35 to 37 (memory), 43 and 44 (serial) and 48 (the RGB LED, a NeoPixel that `rgbLedWrite(RGB_BUILTIN, r, g, b)` lights).
   With WiFi, `analogRead` works on 1 to 10 only.
 - `board:esp32c3`: avoid 2, 8 and 9, which decide how the chip starts, 18 and 19 (USB), and 20 and 21 (serial). `analogRead` works on 0 to 4.
+- `board:microbit-breakout`: a micro:bit (version 1) with every pin on a header, at 3.3 V. Free are 0, 1, 2, 8, 12 and 16, and 13 (SCK), 14 (MISO) and 15 (MOSI)
+  when no SPI part needs them. Avoid 3, 4, 6, 7, 9 and 10, which light the display, and 5 and 11, the buttons A and B. I2C is on 20 (SDA) and 19 (SCL), which have
+  pull-ups and hold the motion sensor (0x1D) and the compass (0x0E). `analogRead` works on 0 to 4 and 10, `analogWrite` on any three pins at once. The 3V pin (`3V3`)
+  gives 120 mA together with the board, so motors, servos and long NeoPixel strips need their own supply.
+- `board:microbit`: the same board alone. Wires fit on 0, 1, 2, 3V (`3V3`) and GND only.
 - `board:attiny85`, `board:attiny45`, `board:attiny25`: a bare chip without USB. VCC (`5V`) gets 2.7 to 5.5 V from a supply or from another board's
   5V or 3V3 pin, with 100 nF to GND. Leave `RES` open or pull it up with 10 kΩ: it is no normal pin, and only the Uno that programs the chip
   uses it. That Uno drives pins 0, 1 and 2 during an upload, so what hangs there must bear it: an LED does, a strong driver does not. PWM is on 0, 1 and 4, `analogRead` on A1 (pin 2),

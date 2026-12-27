@@ -46,7 +46,7 @@ from sim.engine import SimulatorEngine
 from sim.esp32 import ESP_BOARDS
 from sim.parts import CATALOG, create_part
 from sim.pinhub import JUNCTION, MCU, PinHub, board_pin
-from sim.power import ATTINYS
+from sim.power import ATTINYS, MICROBITS
 from sim.tools import AvrAssembler
 
 
@@ -691,6 +691,24 @@ def check_board_controls(app) -> None:
             with patch.object(window, "_select_board") as opened:  # the second of two quick clicks arrives as a double-click
                 QTest.mouseDClick(view.viewport(), Qt.MouseButton.LeftButton, pos=spots["usb"])
             assert board.usb_enabled == plugged and not opened.called, key
+
+        window._replace_project(new_project(board_key="microbit"))
+        scene, view, board, seen = window.scene, window.view, window.scene.board, []
+        scene.board_button.connect(lambda uid, name, down: seen.append((name, down)))
+        view.frame_board()
+        app.processEvents()
+        spot = view.mapFromScene(board.mapRectToScene(board.buttons["B"]).center())
+        QTest.mouseClick(view.viewport(), Qt.MouseButton.LeftButton, pos=spot)
+        assert not seen, "While stopped, a click there takes hold of the board"
+        scene.set_editable(False)
+        QTest.mousePress(view.viewport(), Qt.MouseButton.LeftButton, pos=spot)
+        assert seen == [("B", True)] and board.held_buttons == {"B"}, seen
+        QTest.mouseRelease(view.viewport(), Qt.MouseButton.LeftButton, pos=spot)
+        assert seen == [("B", True), ("B", False)] and not board.held_buttons, seen
+        for held in ({"B"}, set()):
+            app.sendEvent(view.viewport(), QContextMenuEvent(QContextMenuEvent.Reason.Mouse, spot, view.viewport().mapToGlobal(spot)))
+            assert board.held_buttons == held, "A right-click keeps it down, and the next one lets it go"
+        scene.set_editable(True)
     finally:
         close_fixture(window)
 
@@ -1609,6 +1627,28 @@ def check_chip_artwork() -> None:
         assert not drawn and order[0].pos.y() - order[-1].pos.y() == 3 * PITCH, key
         item.usb_enabled = True
         assert not item.usb_enabled and item.usb_hit_rect().isEmpty() and item.reset_button_rect().isEmpty(), "It has neither"
+
+
+def check_microbit_art() -> None:
+    """The pads, header pins, lights and buttons of both micro:bits sit on their drawings, and its plug comes from above."""
+    for key, artwork in zip(MICROBITS, ("micro-bit", "micro-bit-breakout")):
+        board = BoardItem(board_key=key)
+        drawing, unit = ElementTree.parse(BOARD_ART / "micro-bit" / f"{artwork}.svg").getroot(), BoardItem.MICROBIT_UNIT
+        shift = float((drawing.find(".//*[@id='board']").get("transform") or "(0 ").split("(")[1].split()[0])
+        on_map = lambda rect, side=shift: QRectF((float(rect.get("x")) + side) * unit, float(rect.get("y")) * unit,
+                                                 float(rect.get("width")) * unit, float(rect.get("height")) * unit)
+        drawn = [(float(dot.get("cx")) * unit, float(dot.get("cy")) * unit) for dot in drawing.find(".//*[@id='sim-pins']")]
+        assert [pad.pos.toTuple() for pad in board.pads()] == drawn and all(x % GRID == 0 == y % GRID for x, y in drawn), key
+        lights = [on_map(light[1]) for light in drawing.find(".//*[@id='lights']")]
+        assert [f"led{number}" for number in range(25)] == list(board.lamps) and all(
+            (board._lenses[f"led{number}"].center() - light.center()).manhattanLength() < .1 for number, light in enumerate(lights)), key
+        for name, button in board.buttons.items():
+            body = on_map(drawing.find(f".//*[@id='button-{name.lower()}']")[3])
+            assert (button.center() - body.center()).manhattanLength() < .1 and board.button_at(body.center()) == name
+            assert not any(button.contains(pad.pos) for pad in board.pads())
+        assert board._usb_rect.bottom() < board._usb_socket.top() < 0 and board.usb_enabled and board.reset_button_rect().isEmpty()
+        assert board.fits_holes() == (key == "microbit-breakout")
+        assert len({pad.label for pad in board.pads()}) == len(board.pads()) - (key == "microbit-breakout"), "Only GND is there twice"
 
 
 def click_component_card(window, kind):
@@ -3861,7 +3901,7 @@ CHECKS = (
     check_undervolt,
     check_board_tabs_and_cards,
     check_project_choices,
-    check_board_artwork, check_chip_artwork,
+    check_board_artwork, check_chip_artwork, check_microbit_art,
     check_board_and_rotation,
     check_breadboard_variants,
     check_placement,
