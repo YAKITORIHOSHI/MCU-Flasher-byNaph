@@ -51,6 +51,8 @@ Routing is in `gui/wire_routes.py`. `gui/wire_routes.py::route_wire` finds the p
 ## The schematic
 
 - `gui/schematic_view.py::CircuitSchematic` turns nets into symbols and wires. `gui/schematic_editor.py::SchematicViewport` handles the mouse. `gui/schematic_routes.py` keeps the lines square and attached.
+- `gui/schematic_layout.py` places the symbols, always wider than tall. `gui/schematic_layout.py::_Group` lays out a board with its parts for several column heights and keeps the one with the shortest wires.
+- A net of a supply or of ground can be in pieces. A `gui/schematic_routes.py::Link` with `mark` ends at a ground sign or a tag with the net's name, and starts a piece that no wire joins to the others. Only one net has the ground sign, `gui/schematic_view.py::CircuitSchematic._mark` draws tags for any other.
 - Moving, turning, mirroring and shifting lines change only the drawing. They work at any time, can be undone and are saved with the project.
 - Dragging a wire's end to another pin changes the real circuit through `gui/main_window.py::MainWindow._rewire_schematic`, and only while stopped.
 - **Nothing in the schematic deletes a part or a wire.** This is an owner's rule, so add no delete key or menu entry there.

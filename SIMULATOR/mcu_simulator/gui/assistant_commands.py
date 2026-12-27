@@ -575,7 +575,7 @@ class Commands:
             if net in nets:
                 lines.append(f"net {diagram.names[net]} starts at {names[tree.root]}")
                 lines += [f"  wire of {names[link.pin]}: {_places_text(link.points)}" + (" (placed by hand)" if link.manual else "")
-                          for link in tree.links]
+                          + (" to its own mark, as another piece of this net" if link.mark else "") for link in tree.links]
         problems = diagram.problems()
         return "\n".join(lines + ([f"to improve: {'. '.join(problems[:20])}."] if problems else ["Nothing overlaps or crosses."]))
 

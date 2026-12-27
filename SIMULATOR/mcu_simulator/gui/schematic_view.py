@@ -5,16 +5,16 @@ from contextlib import contextmanager
 from dataclasses import dataclass, field
 from functools import lru_cache
 from math import hypot
-from statistics import median
 
 from PySide6.QtCore import QPointF, QRectF, Qt
 from PySide6.QtGui import QColor, QFont, QFontMetricsF, QPainterPath, QPen, QTransform
 from PySide6.QtSvg import QSvgRenderer
 
 from gui.canvas_items import MODEL_ART
-from gui.schematic_routes import (CHOICES, LEAD, Link, Tree, attach, blocked, dots, follow, join, on_tree, overlaps, shift,
-                                  trim)
-from gui.wire_routes import project_on_segment, route_via, route_wire
+from gui.schematic_layout import LANDSCAPE, Layout, area, bounds
+from gui.schematic_routes import (CHOICES, LEAD, Link, Tree, attach, blocked, crossings, dots, follow, join, length, on_tree,
+                                  overlaps, shift, trim)
+from gui.wire_routes import SEARCH_STEPS, project_on_segment, route_via, route_wire
 from main.qt.sketch_tools.wiring_scene import Segment, _label, _trace_paths
 from sim.avr.machine import BOARD_PINS, UNO_3V3, UNO_GROUND, UNO_RESET, UNO_VCC, UNO_VIN
 from sim.parts.basic import RESISTIVE_SENSORS, BreadboardPart, ResistorPart
@@ -40,8 +40,12 @@ PIN_LENGTH = 16
 SNAP = PITCH / 2
 GROUND_SIZE = 20
 SYMBOL_SIZE = 38
+NEAR, FAR = 150, 240  # power goes by wire to a pin this near, unless its way gets this long. Elsewhere it gets a mark
+MARK_DROP, FLAG_HEIGHT = 12, 13
 SERVO_SIZE = 20
 SERVO_KINDS = ("servo", "servo-360")
+
+_SHORT = {"V+": "OUT", "V~": "L"}  # what the drawing prints at the pin of a regulator and an AC supply
 
 _SYMBOL_ART = MODEL_ART / "ELECTRONIC-SYMBOLS" / "SVG"
 _LEAD_ART = {
@@ -91,7 +95,7 @@ _PIN_LABELS = {
     UNO_3V3: "3.3V", UNO_RESET: "RESET", 0: "D0 / RX", 1: "D1 / TX",
     11: "D11 / MOSI", 12: "D12 / MISO", 13: "D13 / SCK", 18: "A4 / SDA", 19: "A5 / SCL",
 }
-_UNO_PINS = (UNO_VIN, UNO_VCC, UNO_3V3, UNO_RESET, UNO_GROUND, *BOARD_PINS)
+_UNO_POWER = (UNO_VIN, UNO_VCC, UNO_3V3, UNO_RESET, UNO_GROUND)  # on the left, where supplies come in
 _REFERENCES = {"resistor": "R", "ldr": "R", "pot": "R", "led": "D", "rgbled": "D",
                **{diode.KIND: "D" for diode in DIODES}, **{capacitor.KIND: "C" for capacitor in CAPACITORS},
                "button": "SW", "slide-switch": "SW", "servo": "M", "servo-360": "M", "buzzer": "BZ", "header-8": "J",
@@ -122,6 +126,24 @@ def _paint_ground(painter, x, y, ink):
     painter.setPen(QPen(ink, 1.5))
     for row, width in enumerate((7, 4, 1)):
         painter.drawLine(QPointF(x - width, y + 3 * row), QPointF(x + width, y + 3 * row))
+
+
+def _flag_font():
+    font = QFont()
+    font.setPixelSize(9)
+    font.setWeight(QFont.Weight.DemiBold)
+    return font
+
+
+@lru_cache(maxsize=256)
+def _flag_width(label):
+    return QFontMetricsF(_flag_font()).horizontalAdvance(label)
+
+
+def _way_out(points) -> tuple[int, int]:
+    """The direction in which a wire ends."""
+    (ax, ay), (bx, by) = points[-2:]
+    return (bx > ax) - (bx < ax), (by > ay) - (by < ay)
 
 
 _ALIGN = {1: Qt.AlignmentFlag.AlignLeft, -1: Qt.AlignmentFlag.AlignRight}
@@ -166,6 +188,7 @@ class _Symbol:
     position: QPointF = field(default_factory=QPointF)
     rotation: int = 0
     mirror: int = 1
+    base_rotation: int = 0  # before anything turned it
     icsp_y: float | None = None
     uid: str = ""
 
@@ -254,7 +277,8 @@ def _board_symbol(board):
 
     icsp = [((MCU, board_pin(uid, f"ICSP{number}")), label, str(number))
             for number, (label, _) in enumerate(board.ICSP_PINS, 1)]
-    return _boxed_symbol(board.title, "uno", [None] + icsp, header(_UNO_PINS), 156, icsp_start=1)
+    power = header(_UNO_POWER)
+    return _boxed_symbol(board.title, "uno", [*power, None, None, *icsp], header(BOARD_PINS), 156, icsp_start=len(power) + 2)
 
 
 def _device_symbol(part, reference):
@@ -299,7 +323,7 @@ def _device_symbol(part, reference):
         pins = [_Pin((part.id, key), key, direction * half, direction)
                 for key, direction in zip(keys, (QPointF(-1, 0), QPointF(1, 0), QPointF(0, 1)))]
         return _Symbol(title, kind, QRectF(-half, -half, SYMBOL_SIZE, SYMBOL_SIZE), pins,
-                       rotation=90 if kind == "button" else 0)
+                       rotation=90 if kind == "button" else 0, base_rotation=90 if kind == "button" else 0)
     if isinstance(part, (*RELAYS, *BARE_RELAYS, SevenSegmentPart, StepperDriverPart, *DIP_SWITCHES)):  # its contacts are on the other side
         sides = [], []
         contacts = ("B",) if isinstance(part, DIP_SWITCHES) else ("NO", "COM", "NC") if kind != "uln2003" else ("A", "B", "C", "D")
@@ -309,111 +333,6 @@ def _device_symbol(part, reference):
     names = {"V+": "VCC"} if kind == "usb-cable" else {}
     width = max(138, 20 + QFontMetricsF(QFont()).horizontalAdvance(title)) if names else 138
     return _boxed_symbol(title, kind, [((part.id, key), names.get(key, key), "") for key in part.terminals()], [], width)
-
-
-def _layout_devices(boards, devices, pin_nets, supply_nets, direct):
-    contacts = defaultdict(list)
-    columns = defaultdict(list)
-    occupied = defaultdict(list)
-
-    def register(symbol, column):
-        columns[column].append(symbol)
-        for pin in symbol.pins:
-            if (net := pin_nets.get(pin.key)) is not None:
-                contacts[net].append((column, symbol, pin))
-
-    top = 0
-    for board in boards:
-        board.position.setY(top + board.body.height() / 2)
-        top += board.body.height() + 60
-        register(board, 0)
-
-    def links(symbol):
-        matches = []
-        for pin in symbol.pins:
-            net = pin_nets.get(pin.key)
-            if contacts.get(net):
-                column, parent, other = min(
-                    contacts[net], key=lambda contact: (contact[2].key not in direct.get(pin.key, ()), abs(contact[0])))
-                side = column + (1 if column > 0 or column == 0 and other.direction.x() > 0 else -1)
-                # Level the two pins, not the two components, so their wire can run straight.
-                matches.append((net, side, parent.position.y() + other.edge.y() - pin.edge.y() * (pin.direction.x() != 0)))
-        return matches
-
-    pending = list(devices)
-    while pending:
-        matches = [(symbol, links(symbol)) for symbol in pending]
-        candidates = []
-        for symbol, tied in matches:
-            signals = [link for link in tied if link[0] not in supply_nets]
-            if signals:
-                candidates.append((symbol, signals))
-            elif not any(pin.key in pin_nets and pin_nets[pin.key] not in supply_nets for pin in symbol.pins):
-                candidates.append((symbol, tied))
-        if not candidates:
-            candidates = [next(((symbol, tied) for symbol, tied in matches if tied), matches[0])]
-
-        for symbol, tied in sorted(candidates, key=lambda entry: not entry[1]):
-            if tied:
-                column = Counter(side for _, side, _ in tied).most_common(1)[0][0]
-                preferred = median(y for _, side, y in tied if side == column)
-            else:
-                column, preferred = 1, top / 2
-            half = max(44, symbol.body.height() / 2 + 16)
-            if symbol.kind == "button":
-                half += GROUND_SIZE / 2
-            intervals = occupied[column]
-            gaps = zip([float("-inf"), *(bottom for _, bottom in intervals)],
-                       [*(top for top, _ in intervals), float("inf")])
-            center = min((min(max(preferred, low + half), high - half)
-                          for low, high in gaps if high - low >= 2 * half), key=lambda y: abs(y - preferred))
-            symbol.position.setY(center)
-            intervals.append((center - half, center + half))
-            intervals.sort()
-            register(symbol, column)
-        placed = {id(symbol) for symbol, _ in candidates}
-        pending = [symbol for symbol in pending if id(symbol) not in placed]
-
-    widths = {column: max(max(symbol.body.width(), 142) for symbol in symbols)
-              for column, symbols in columns.items()}
-    for side in (-1, 1):
-        x = 0.0
-        for column in range(side, (min(widths, default=0) if side < 0 else max(widths, default=0)) + side, side):
-            tracks = sum(any(abs(entry[0]) >= abs(column) and entry[0] * side > 0 for entry in entries)
-                         and any(abs(entry[0]) < abs(column) or entry[0] * side <= 0 for entry in entries)
-                         for entries in contacts.values())
-            x += side * ((widths.get(column, 142) + widths.get(column - side, 142)) / 2 + 44 + 10 * min(tracks, 6))
-            for symbol in columns.get(column, ()):
-                symbol.position.setX(x)
-
-    for symbol in devices:
-        if symbol.ic or symbol.kind == "button":
-            continue
-        orientations = ((angle, 1) for angle in (0, 180, 90, 270)) if symbol.kind in _LEAD_ART else ((0, 1), (0, -1))
-        neighbors = []
-        for pin in symbol.pins:
-            candidates = [(parent, other) for _, parent, other in contacts.get(pin_nets.get(pin.key), ())
-                          if parent is not symbol]
-            local = [(parent, other) for parent, other in candidates if other.key in direct.get(pin.key, ())]
-            peers = [parent.terminal(other)[1] for parent, other in local or candidates]
-            if peers:
-                neighbors.append((pin, peers, .4 if pin_nets[pin.key] in supply_nets else 1))
-        if not neighbors:
-            continue
-        obstacles = [other.rect.united(other.title_rect()) for other in (*boards, *devices) if other is not symbol]
-
-        def score(orientation):
-            symbol.rotation, symbol.mirror = orientation
-            title = symbol.title_rect()
-            cost = 200 * sum(title.intersects(rect) for rect in obstacles)
-            for pin, peers, weight in neighbors:
-                edge, point = symbol.terminal(pin)
-                inward = edge - point
-                cost += weight * min((point - peer).manhattanLength()
-                                     + 32 * (QPointF.dotProduct(inward, peer - point) > 0) for peer in peers)
-            return cost
-
-        symbol.rotation, symbol.mirror = min(orientations, key=score)
 
 
 def references(circuit) -> dict[str, str]:
@@ -475,7 +394,11 @@ class CircuitSchematic:
         supply_pins.extend((part.id, "OUT") for part in parts if isinstance(part, Lm317Part))
         supply_nets = self.ground_nets | {str(terminal_nets[pin]) for pin in supply_pins if pin in terminal_nets}
         self._supply_nets = supply_nets
-        _layout_devices(boards, devices, self.pin_nets, supply_nets, direct)
+        # Only one net can have the ground sign without a wire: a supply that is not joined to the board has its own ground.
+        self._ground = max(self.ground_nets, key=lambda net: (any(self.pin_nets.get(pin) == net for pin in ground_pins[:len(circuit.boards)]),
+                                                              len(grouped[net]), net), default=None)
+        givers = {part.id for part in parts if part.GIVES or isinstance(part, (*SUPPLIES, Regulator, Lm317Part, *BATTERIES))}
+        Layout(boards, devices, self.pin_nets, supply_nets, {self._ground}, direct, givers).arrange()
         self._by_uid = {symbol.uid: symbol for symbol in self.symbols}
         for symbol in self.symbols:
             for pin in symbol.pins:
@@ -484,6 +407,7 @@ class CircuitSchematic:
         self.names = {}
         self.colors = {net: values.pop() for net, values in colors.items() if len(values) == 1}
         self.trees = {}
+        self._steps = iter(range(SEARCH_STEPS))
         self._live = False  # a drag in progress compares fewer routes to keep up with the pointer
         self.arranged = layout is not None
         if layout is not None:
@@ -491,7 +415,9 @@ class CircuitSchematic:
         self._measure()
         for index, (net, ends) in enumerate(self.nets.items()):
             board_labels = [self.pins[endpoint][1] for endpoint in ends if endpoint[0] == MCU]
-            self.names[net] = "GND" if net in self.ground_nets else " / ".join(board_labels) or f"Net {index + 1}"
+            source = next((f"{names[uid]} {_SHORT.get(pin, pin)}" for uid, pin in ends if uid in givers), None) if net in supply_nets else None
+            self.names[net] = "GND" if net in self.ground_nets else " / ".join(board_labels) or source or f"Net {index + 1}"
+        self._name_flags(names)
         if layout is not None:
             self._restore_trees(layout["nets"])
         self._route_order = sorted(self.nets, key=lambda net: (net in supply_nets, len(self.nets[net])))
@@ -503,6 +429,50 @@ class CircuitSchematic:
         self.notes = ()
 
     # ── geometry ─────────────────────────────────────────────────────────────
+    def _name_flags(self, names):
+        """The short name on the marks of each net that brings power. No two nets share one."""
+        self._flags = {}
+        for net in self.nets:
+            if net in self._supply_nets and net != self._ground:
+                pin = next((pin for pin in self.nets[net] if pin[0] == MCU), None)
+                label = self.pins[pin][1].partition(" · ")[2] or self.pins[pin][1] if pin else self.names[net]
+                if label == "GND" or label in self._flags.values():
+                    pin = pin or min(self.nets[net], key=lambda key: key[1] != "GND")
+                    owner = next(symbol.uid for symbol in self.symbols for own in symbol.pins if own.key == pin)
+                    label = f"{names[owner]} {label}"
+                while label in self._flags.values():
+                    label += "'"
+                self._flags[net] = label
+
+    def _mark(self, net, pin, others):
+        """The short wire from a pin to a mark of its own: a ground sign, or the name of its supply."""
+        tip, exit = self._anchors[pin]
+        if net == self._ground and tip[1] == exit[1]:
+            x, y = exit
+            spot = x - GROUND_SIZE / 2, y + 1, x + GROUND_SIZE / 2, y + MARK_DROP + GROUND_SIZE
+            wires = [*others, *(pair for own, pair in self._stubs.items() if own != pin)]
+            if not any(left < spot[2] and right > spot[0] and top < spot[3] and low > spot[1]
+                       for left, top, right, low in (*self._bodies, *self._marks_of(net, pin))) \
+                    and not any(blocked(a, b, [spot]) for a, b in wires):
+                return [tip, exit, (x, y + MARK_DROP)]
+        return [tip, exit]
+
+    def _mark_rect(self, net, points):
+        """What the mark at the end of this wire covers."""
+        (x, y), (dx, dy) = points[-1], _way_out(points)
+        reach, half = (GROUND_SIZE * .8, GROUND_SIZE / 2) if net == self._ground else (
+            _flag_width(self._flags[net]) + 14, FLAG_HEIGHT / 2)
+        return QRectF(QPointF(x - (half if dy else 0), y - (half if dx else 0)),
+                      QPointF(x + (half if dy else dx * reach), y + (half if dx else dy * reach))).normalized()
+
+    def _marks_of(self, without=None, pin=None):
+        """The room that marks take, which no other wire may run through. A net that is still to be drawn may need all of its marks."""
+        marks = [(net, link.pin, link.points) for net, tree in self.trees.items() for link in tree.links if link.mark]
+        marks += [(net, own, self._anchors[own]) for net in self._flags.keys() | {self._ground} - {None} if net not in self.trees
+                  for own in self.nets[net]]
+        return [self._mark_rect(net, points).getCoords() for net, own, points in marks
+                if net != without or pin is not None and own != pin]
+
     def _measure(self):
         """Refresh pin positions and obstacles after symbols move."""
         self.pins = {}
@@ -539,13 +509,18 @@ class CircuitSchematic:
         self.handles = []
         self.junctions = []
         self.grounds = []
+        self.marks = []
         for net, tree in self.trees.items():
             for index, link in enumerate(tree.links):
                 for row, (a, b) in enumerate(zip(link.points, link.points[1:])):
                     self.segments.append(Segment(a, b, net, link.pin if not row else None))
                     self.handles.append((net, index, row))
             runs = tree.segments()
-            if net in self.ground_nets:
+            self.marks.extend((net, link.points[-1], _way_out(link.points)) for link in tree.links if link.mark)
+            for link in tree.links:
+                if link.mark:
+                    self.bounds = self.bounds.united(self._mark_rect(net, link.points))
+            if net in self.ground_nets and not tree.marked:
                 tree.ground = self._ground_spot(tree, runs)
                 if tree.ground is not None:
                     x, y = tree.ground
@@ -568,12 +543,18 @@ class CircuitSchematic:
     def _route(self, net):
         """Lay out one net from scratch, joining the nearest pin first."""
         first, *pending = self.nets[net]
-        tree = Tree(first)
         others = self._others(net)
-        self._extend(tree, pending, others)
+        tree = Tree(first)
+        if net in self._supply_nets and not self._extend(tree, pending, others, whole=True):
+            # Wires for power all over the drawing hide the signals, so its pieces get marks instead.
+            tree = Tree(first, [Link(first, self._mark(net, first, others), mark=True)])
+        self._extend(tree, [pin for pin in pending if all(link.pin != pin for link in tree.links)], others)
         return tree
 
-    def _extend(self, tree, pending, others):
+    def _extend(self, tree, pending, others, *, whole=False):
+        """Join these pins to the net. With `whole`, stop and say False where one of them would rather have a mark."""
+        net = self.pin_nets[tree.root]
+
         def gap(pin):
             x, y = self._anchors[pin][-1]
             runs = tree.segments() or [(self._anchors[tree.root][-1],) * 2]
@@ -583,12 +564,28 @@ class CircuitSchematic:
         while pending:
             pin = min(pending, key=gap)
             pending.remove(pin)
-            tree.links.append(Link(pin, self._auto_link(pin, tree, tree.segments(), others)))
+            points = None
+            if net not in self._supply_nets or gap(pin) <= NEAR:
+                points = self._auto_link(pin, tree, tree.segments(), others)
+            if net in self._supply_nets and (points is None or length(points) > FAR or crossings(points, others)
+                                             or any(blocked(a, b, self._bodies) for a, b in zip(points[1:], points[2:]))):
+                if whole:
+                    return False
+                if not tree.marked:
+                    tree.links.insert(0, Link(tree.root, self._mark(net, tree.root, others), mark=True))
+                tree.links.append(Link(pin, self._mark(net, pin, others), mark=True))
+            else:
+                tree.links.append(Link(pin, points))
+        return True
 
     def _auto_link(self, pin, tree, runs, others):
+        net = self.pin_nets[pin]
+        bodies = [*self._bodies, *self._marks_of(net)]
+        if net == self._ground:  # a wire may go on behind the name of its net, but not through a ground sign
+            bodies += [self._mark_rect(net, link.points).getCoords() for link in tree.links if link.mark]
         if runs:
-            return join(self._anchors[pin], runs, self._bodies, others, 2 if self._live else CHOICES)
-        return route_wire(self._anchors[pin], self._anchors[tree.root], self._bodies, others, separate_tracks=True)
+            return join(self._anchors[pin], runs, bodies, others, 2 if self._live else CHOICES, self._steps)
+        return route_wire(self._anchors[pin], self._anchors[tree.root], bodies, others, separate_tracks=True, steps=self._steps)
 
     def _ground_spot(self, tree, runs):
         """Keep the ground mark where it was while its wire is still there, or find it a free place."""
@@ -635,6 +632,7 @@ class CircuitSchematic:
     def settle(self, uids, *, clear=False, live=False):
         """Reconnect the wires of symbols that moved. `clear` also moves other automatic wires out from under them."""
         self._live = live
+        self._steps = iter(range(SEARCH_STEPS))
         self._measure()
         nets = self._touching(uids)
         if clear:
@@ -664,8 +662,11 @@ class CircuitSchematic:
         """Keep hand-placed runs while their pins move, and route a link again only when it can no longer reach."""
         others = None
         for index, link in enumerate(tree.links):
+            if link.mark:
+                link.points = self._mark(net, link.pin, self._others(net))
+                continue
             points = follow(link.points, self._anchors[link.pin])
-            if points is not None and not index:
+            if points is not None and tree.ends_at_root(index):
                 points = follow(points[::-1], self._anchors[tree.root])
                 points = points and points[::-1]
             elif points is not None:
@@ -711,9 +712,11 @@ class CircuitSchematic:
     def drag_wire(self, net, index, row, delta):
         tree = self.trees[net]
         link = tree.links[index]
+        if link.mark:
+            return  # it goes with its pin
         others = self._others(net)
         routes = [shift(link.points, row, (delta[0] + step, delta[1] + step), tree.segments(index),
-                        self._anchors[link.pin], self._anchors[tree.root] if not index else None)
+                        self._anchors[link.pin], self._anchors[tree.root] if tree.ends_at_root(index) else None)
                   for step in (0, 5, -5, 10, -10, 15, -15)]
         link.points = next((route for route in routes if not overlaps(route[1:-1], others)), routes[0])
         link.manual = True
@@ -722,6 +725,7 @@ class CircuitSchematic:
         self._finish()
 
     def reroute(self, net):
+        self._steps = iter(range(SEARCH_STEPS))
         self.trees[net] = self._route(net)
         self.arranged = True
         self._finish()
@@ -734,16 +738,17 @@ class CircuitSchematic:
         if pin == tree.root and len(tree.links) == 1:  # one wire between two pins, told from its other end
             pin, places = tree.links[0].pin, places[::-1]
         index = next((index for index, link in enumerate(tree.links) if link.pin == pin), None)
-        if index is None:
+        if index is None or not index and tree.links[0].mark:
             return False
-        if index:
+        tree.links[index].mark = False  # a wire that is led by hand takes the place of a mark
+        if not tree.ends_at_root(index):
             runs = tree.segments(index)
             x, y = places[-1]
             end = (min((project_on_segment(a, b, (x, y)) for a, b in runs), key=lambda spot: hypot(spot[0] - x, spot[1] - y)),)
         else:
             end = self._anchors[tree.root]
         points = route_via(self._anchors[pin], end, places)
-        tree.links[index].points = trim(points, tree.segments(index)) if index else points
+        tree.links[index].points = points if tree.ends_at_root(index) else trim(points, tree.segments(index))
         tree.links[index].manual = True
         self._adapt(net, tree)
         self.arranged = True
@@ -794,7 +799,7 @@ class CircuitSchematic:
         for tree in self.trees.values():
             entry = {"root": self._reference(tree.root),
                      "links": [{"pin": self._reference(link.pin), "route": [list(point) for point in link.points],
-                                "manual": link.manual} for link in tree.links]}
+                                "manual": link.manual, **({"mark": True} if link.mark else {})} for link in tree.links]}
             if tree.ground is not None:
                 entry["ground"] = list(tree.ground)
             nets.append(entry)
@@ -812,13 +817,25 @@ class CircuitSchematic:
             else:
                 added.append(symbol)
 
-        def area(symbol):
-            return symbol.rect.united(symbol.title_rect()).adjusted(-24, -12, 24, 12)
+        def room(symbol):
+            return area(symbol).adjusted(-24, -12, 24, 12)
 
-        # Put a new component below whatever already occupies its automatic place.
+        # A new component moves away from whatever occupies its automatic place: down, or to the right where that would make
+        # the drawing too tall.
+        frame = bounds(placed)
         for symbol in added:
-            while (other := next((other for other in placed if area(other).intersects(area(symbol))), None)) is not None:
-                symbol.position.setY(symbol.position.y() + area(other).bottom() - area(symbol).top() + 1)
+            start = QPointF(symbol.position)
+            for aside in (False, True):
+                symbol.position = QPointF(start)
+                while (other := next((other for other in placed if room(other).intersects(room(symbol))), None)) is not None:
+                    if aside:
+                        symbol.position.setX(symbol.position.x() + room(other).right() - room(symbol).left() + 1)
+                    else:
+                        symbol.position.setY(symbol.position.y() + room(other).bottom() - room(symbol).top() + 1)
+                whole = frame.united(area(symbol))
+                if whole.width() >= LANDSCAPE * whole.height() or frame.top() <= area(symbol).top() and area(symbol).bottom() <= frame.bottom():
+                    break
+            frame = whole
             placed.append(symbol)
 
     def _restore_trees(self, saved):
@@ -831,9 +848,10 @@ class CircuitSchematic:
             joined = {root}
             for row in entry["links"]:
                 pin = self._key(row["pin"])
-                if self.pin_nets.get(pin) == net and pin not in joined:
+                mark = row.get("mark", False) and net in self._supply_nets
+                if self.pin_nets.get(pin) == net and (pin not in joined or mark and pin == root and not tree.links):
                     joined.add(pin)
-                    tree.links.append(Link(pin, [tuple(point) for point in row["route"]], row["manual"]))
+                    tree.links.append(Link(pin, [tuple(point) for point in row["route"]], row["manual"], mark))
             self.trees[net] = tree
             self._adapt(net, tree)
             if missing := [pin for pin in self.nets[net] if pin not in joined]:
@@ -885,6 +903,32 @@ class CircuitSchematic:
                 best, tolerance = (wire.net, wire.target), distance
         return best
 
+    def _paint_mark(self, painter, net, spot, way, ink, colors):
+        dx, dy = way
+        painter.save()
+        painter.translate(*spot)
+        if net == self._ground:
+            painter.rotate({(0, 1): 0, (0, -1): 180, (1, 0): -90, (-1, 0): 90}[way])
+            _paint_ground(painter, 0, 0, ink)
+        else:
+            if dy:
+                painter.rotate(-90)
+            ahead = dx or -dy
+            font = _flag_font()
+            width = _flag_width(self._flags[net])
+            tag = QPainterPath(QPointF(0, 0))
+            for x, y in ((6, -FLAG_HEIGHT / 2), (width + 14, -FLAG_HEIGHT / 2), (width + 14, FLAG_HEIGHT / 2), (6, FLAG_HEIGHT / 2)):
+                tag.lineTo(ahead * x, y)
+            tag.closeSubpath()
+            painter.setPen(QPen(ink, 1.1))
+            painter.setBrush(QColor(colors["surface"]))
+            painter.drawPath(tag)
+            painter.setFont(font)
+            painter.setPen(QColor(colors["ink"]))
+            painter.drawText(QRectF(8 if ahead > 0 else -width - 11, -FLAG_HEIGHT / 2, width + 3, FLAG_HEIGHT),
+                             Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft, self._flags[net])
+        painter.restore()
+
     def paint(self, painter, colors, visible, active=None, target=None):
         def ink(net):
             return QColor(self.colors.get(net, colors["ground"] if net in self.ground_nets else colors["positive"]))
@@ -899,6 +943,8 @@ class CircuitSchematic:
             painter.drawEllipse(QPointF(x, y), 2.6, 2.6)
         for x, y, net in self.grounds:
             _paint_ground(painter, x, y, ink(net))
+        for net, spot, way in self.marks:
+            self._paint_mark(painter, net, spot, way, ink(net), colors)
 
         for symbol in self.symbols:
             rect = symbol.rect

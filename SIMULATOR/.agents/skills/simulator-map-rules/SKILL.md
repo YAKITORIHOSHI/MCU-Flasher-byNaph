@@ -183,6 +183,13 @@ This is a part of `simulator-user-rules`. The same goes here: only the owner can
 - **Guard:** `selftest/test_wiring.py::check_slanted_parts` and `selftest/test_wiring.py::check_terminal_alignment`.
 - **Ours:** wires stay square, so the pins of a slanted part bend to the grid. A part with two leads can stand slanted in a breadboard, and a stiff row of pins cannot, as in real life. A breadboard turns by 90°, boards do not turn, and the symbols of the schematic keep to 90°.
 
+### The schematic always flows from left to right
+
+- **Asked:** 2026-12-27, with a picture of 31 parts in one tall column: "Rework the schematic, it should always flow landscape and not vertically." And: "Auto Arrange on Schematic was messed up."
+- **Where:** `gui/schematic_layout.py::Layout` finds the places: supplies and regulators left of the board, its loads right of it, several boards beside each other. `gui/schematic_layout.py::LANDSCAPE` is how much wider than tall a drawing is at least.
+- **Guard:** `selftest/test_wiring.py::check_schematic_landscape`.
+- **Ours:** power and ground go by wire to a pin that is near and by a mark elsewhere, a ground sign or a tag such as 5V, because their wires hid the signals. See `gui/schematic_view.py::CircuitSchematic._extend`. The Uno has its power pins on the left. An arrangement from before that is taller than wide is laid out anew once, when its project opens. What a person arranges by hand after that stays.
+
 ### The schematic can be rearranged and rewired, and nothing in it can be deleted
 
 - **Asked:** 2026-12-22, drag wires and components and rotate them, "Without them deleting the component or wire, only movable and rewiring".

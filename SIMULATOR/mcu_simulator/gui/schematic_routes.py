@@ -11,25 +11,35 @@ CHOICES = 8  # nearest joining points compared for each automatic route
 
 @dataclass
 class Link:
-    """The route from one pin's tip to the point where it joins the rest of its net."""
+    """The route from one pin's tip to the point where it joins the rest of its net, or to a mark that names the net."""
     pin: tuple
     points: list
     manual: bool = False
+    mark: bool = False
 
 
 @dataclass
 class Tree:
-    """A net's root pin and the links that join the other pins to it, in drawing order."""
+    """A net's root pin and the links that join the other pins to it, in drawing order.
+
+    Each mark starts a piece of the net that no wire joins to the others. The root's own mark comes first."""
     root: tuple
     links: list = field(default_factory=list)
     ground: tuple | None = None
 
     def copy(self):
-        return Tree(self.root, [Link(link.pin, list(link.points), link.manual) for link in self.links], self.ground)
+        return Tree(self.root, [Link(link.pin, list(link.points), link.manual, link.mark) for link in self.links], self.ground)
 
     @property
     def manual(self):
         return any(link.manual for link in self.links)
+
+    @property
+    def marked(self):
+        return any(link.mark for link in self.links)
+
+    def ends_at_root(self, index):
+        return not index and not self.links[0].mark
 
     def segments(self, stop=None):
         return [pair for link in self.links[:stop] for pair in zip(link.points, link.points[1:])]
@@ -137,7 +147,23 @@ def cost(points, others):
     return total
 
 
-def join(anchor, tree, bodies, others, choices=CHOICES):
+def crossings(points, others):
+    """How many wires of other nets a route runs across."""
+    count = 0
+    for a, b in zip(points, points[1:]):
+        for c, d in others:
+            if (a[0] == b[0]) != (c[0] == d[0]):
+                (x, low, high), (y, left, right) = (((a[0], *sorted((a[1], b[1]))), (c[1], *sorted((c[0], d[0])))) if a[0] == b[0]
+                                                    else ((c[0], *sorted((c[1], d[1]))), (a[1], *sorted((a[0], b[0])))))
+                count += low < y < high and left < x < right
+    return count
+
+
+def length(points):
+    return sum(abs(a[0] - b[0]) + abs(a[1] - b[1]) for a, b in zip(points, points[1:]))
+
+
+def join(anchor, tree, bodies, others, choices=CHOICES, search=None):
     """The best automatic route from a pin to a point on its net."""
     exit = anchor[-1]
     spots = {}
@@ -151,7 +177,7 @@ def join(anchor, tree, bodies, others, choices=CHOICES):
                 spots[spot] = abs(spot[0] - exit[0]) + abs(spot[1] - exit[1])
     if not spots:
         spots = {tree[0][0]: 0}
-    routes = [trim(route_wire(anchor, (spot,), bodies, others, separate_tracks=True), tree)
+    routes = [trim(route_wire(anchor, (spot,), bodies, others, separate_tracks=True, steps=search), tree)
               for spot in sorted(spots, key=spots.get)[:choices]]
     return min(routes, key=lambda route: (_turns_back(route, anchor) + sum(
         blocked(a, b, bodies) for a, b in zip(route[1:], route[2:])), cost(route, others)))
@@ -242,5 +268,5 @@ def dots(segments):
     return found
 
 
-__all__ = ["CHOICES", "LEAD", "Link", "Tree", "attach", "blocked", "cost", "dots", "follow", "join", "near",
+__all__ = ["CHOICES", "LEAD", "Link", "Tree", "attach", "blocked", "cost", "crossings", "dots", "follow", "join", "length", "near",
            "on_segment", "on_tree", "overlaps", "shift", "trim"]

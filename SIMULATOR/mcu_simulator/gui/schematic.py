@@ -26,7 +26,7 @@ BOARDS_VERSION = 3
 SKETCH_VERSION = 4
 PROJECT_VERSION = 5
 MOST_BOARD_MA = 5000
-DRAWINGS = 3  # counts how often a part that existed got its pins in other places
+DRAWINGS = 4  # counts how often a part that existed got its pins in other places
 
 
 def snapshot(scene: CircuitScene, sketches, chips=None) -> dict:
@@ -278,6 +278,12 @@ def load(path: Path) -> tuple[CircuitScene, Sketch | dict[str, Sketch | str | No
     return restore(read(path))
 
 
+def _tall(layout: dict) -> bool:
+    """Whether a saved schematic runs down the page. They did before they were laid out from left to right."""
+    spots = [row["position"] for row in layout["symbols"].values()]
+    return len(spots) > 2 and max(y for _, y in spots) - min(y for _, y in spots) > max(x for x, _ in spots) - min(x for x, _ in spots)
+
+
 def _pin(value) -> list:
     if (not isinstance(value, list) or len(value) != 2 or not isinstance(value[0], str)
             or type(value[1]) not in (int, str)):
@@ -313,7 +319,8 @@ def _read_layout(data) -> dict | None:
             if total > TRACE_POINT_LIMIT * 4 or any(ax != bx and ay != by
                                                     for (ax, ay), (bx, by) in zip(points, points[1:])):
                 raise ValueError("Invalid schematic wire route.")
-            net["links"].append({"pin": _pin(link.get("pin")), "route": points, "manual": link["manual"]})
+            net["links"].append({"pin": _pin(link.get("pin")), "route": points, "manual": link["manual"],
+                                 **({"mark": True} if link.get("mark") is True else {})})
         if "ground" in row:
             net["ground"] = list(_point(row["ground"]))
         layout["nets"].append(net)
@@ -443,11 +450,12 @@ def restore_circuit(data: dict, *, limit=False) -> CircuitScene:
                 raise ValueError("Invalid board current.")
             scene.boards[uid].own_ma = own_ma
     _read_parts(scene, data.get("parts"))
+    drawings = drawings if type(drawings := data.get("drawings", 0)) is int else 0
     if old:  # parts were never in a breadboard's holes before, so none may slip into them now
         for uid in {pin[0] for pin, _hole in scene._find_joints()}:
             (scene.part_items.get(uid) or scene.boards[uid]).moveBy(5, 5)
     else:
-        _replace_old_pins(scene, drawings if type(drawings := data.get("drawings", 0)) is int else 0)
+        _replace_old_pins(scene, drawings)
     for key, point in junctions.items():
         if not key.isascii() or not key.isdecimal() or len(key) > 9:
             raise ValueError("Invalid wire junction.")
@@ -456,5 +464,6 @@ def restore_circuit(data: dict, *, limit=False) -> CircuitScene:
         scene._junction_counter = max(scene._junction_counter, int(key))
     _read_wires(scene, data.get("wires"), limit=limit, legacy=legacy)
     scene._moved_items.clear()
-    scene.schematic_layout = _read_layout(data.get("schematic"))
+    layout = _read_layout(data.get("schematic"))
+    scene.schematic_layout = None if layout and drawings < 4 and _tall(layout) else layout
     return scene

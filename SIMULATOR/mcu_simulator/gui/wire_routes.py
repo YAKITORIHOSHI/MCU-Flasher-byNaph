@@ -199,8 +199,7 @@ def route_wire(first, second, bodies, earlier, *, own=(), pins=(), steps=None, s
     blocked, overlap, _, _, interior = best
     if blocked or overlap:
         detour = _clear_detour((ax, ay), (bx, by), bodies, segment_block, lanes=(lanes_x, lanes_y),
-                               **({"trace_cost": segment_cost} if separate_tracks else
-                                  {"trace_cost": weighed, "steps": steps and islice(steps, WIRE_STEPS)}))
+                               trace_cost=segment_cost if separate_tracks else weighed, steps=steps and islice(steps, WIRE_STEPS))
         if detour is None and blocked:
             detour = _clear_detour((ax, ay), (bx, by), bodies, segment_block)
         if detour and score(detour, *outline(detour)) < best[:3]:

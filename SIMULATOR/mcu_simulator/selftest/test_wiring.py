@@ -1181,10 +1181,10 @@ def check_schematic_view(app) -> None:
         board = diagram.symbols[0].rect
         left = {key for (owner, key), ((x, _), _) in diagram.pins.items() if owner == MCU and x < board.left()}
         right = {key for (owner, key), ((x, _), _) in diagram.pins.items() if owner == MCU and x > board.right()}
-        assert left == {f"ICSP{number}" for number in range(1, 7)}
-        assert right == {"VIN", "5V", "3V3", "RES", "GND", *range(20)}
+        assert left == {"VIN", "5V", "3V3", "RES", "GND", *(f"ICSP{number}" for number in range(1, 7))}
+        assert right == {*range(20)}
         assert diagram.pins[(MCU, "RES")][1] == "RESET"
-        assert diagram.junctions and diagram.grounds
+        assert diagram.grounds or diagram.marks
         viewport = window._schematic_canvas.viewport
         with patch("gui.schematic_view._symbol_svg", wraps=_symbol_svg) as renderers:
             image = viewport.grab().toImage()
@@ -1212,7 +1212,8 @@ def check_schematic_view(app) -> None:
         assert x_left < symbol.rect.left() < symbol.rect.right() < x_right and y_top == y_vcc
         assert diagram.pins[(shift, "GND")][0][1] == diagram.pins[(shift, "9")][0][1] > y_top
         assert diagram.pin_nets[(resistor, "1")] == diagram.pin_nets[(MCU, "ICSP3")]
-        assert diagram.pins[(led, "A")][0][0] < diagram.pins[(resistor, "2")][0][0] < 0
+        board = diagram.symbols[0].rect
+        assert diagram.pins[(led, "A")][0][0] < diagram.pins[(resistor, "2")][0][0] < board.left(), "Its ICSP pins are on the left"
         assert diagram.pin_nets[(MCU, 11)] == diagram.pin_nets[(MCU, "ICSP4")]
         for a, b in combinations(diagram.segments, 2):
             if a.net == b.net:
@@ -1924,6 +1925,68 @@ def check_rotated_led_wiring() -> None:
         close_fixture(window)
 
 
+def check_schematic_landscape(app) -> None:
+    """The schematic is wider than tall whatever the circuit, supplies are left of the board, and Auto arrange brings that back."""
+    from random import Random
+
+    from gui.schematic_layout import area
+    from gui.schematic_view import CircuitSchematic
+    kinds = ("resistor", "led", "button", "servo", "oled", "relay-board", "dc-motor", "diode", "capacitor-ceramic", "ic-74hc595",
+             "stepper-set", "lm7805", "hcsr04", "npn", "dc-supply")
+    pick = Random(27)
+    for count, boards in ((1, 1), (2, 1), (6, 1), (12, 2), (31, 1), (40, 3)):
+        scene = CircuitScene(board_key="uno")
+        scene._route_wires = lambda *_args, **_kwargs: None  # its map is not looked at
+        for _ in range(boards - 1):
+            scene.add_board("uno", QPointF(900, 0))
+        pins = [(uid, pin) for uid in scene.boards for pin in (*range(20), "5V", "GND1")]
+        for index in range(count):
+            part = create_part(pick.choice(kinds), f"part{index}")
+            scene.add_part(part, QPointF(40 + 300 * (index % 7), 500 + 300 * (index // 7)))
+            for pin in part.terminals():
+                other = pick.choice(pins)
+                rail = {"GND": "GND1", "VCC": "5V", "K": "GND1"}.get(pin)
+                scene.wire((part.id, pin), ("mcu", rail) if rail else other)
+                pins.append((part.id, pin))
+        diagram = CircuitSchematic(scene, scene.nets())
+        assert diagram.bounds.width() > 1.2 * diagram.bounds.height(), (count, diagram.bounds)
+        areas = [area(symbol) for symbol in diagram.symbols]
+        assert not any(a.intersects(b) for a, b in combinations(areas, 2)), count
+        assert count > 6 or not [problem for problem in diagram.problems() if "runs over" in problem], (count, diagram.problems())
+        for net, tree in diagram.trees.items():
+            assert {tree.root, *(link.pin for link in tree.links)} == set(diagram.nets[net])
+
+    window = ghost_window()
+    try:
+        scene = window.scene
+        supply, regulator, motor = (window._add_part(kind, QPointF(600, 150 * index)) for index, kind in enumerate(("dc-supply", "lm7805", "dc-motor")))
+        for a, b in (((supply, "V+"), (regulator, "VCC")), ((supply, "GND"), (regulator, "GND")), ((regulator, "V+"), (MCU, "5V")),
+                     ((regulator, "GND"), (MCU, "GND1")), ((motor, "M+"), (MCU, "9")), ((motor, "M-"), (MCU, "GND1"))):
+            assert scene.wire(a, b)
+        window._canvas_tabs.setCurrentWidget(window._schematic_tab)
+        app.processEvents()
+        drawing = window._schematic_canvas.viewport.scene
+        places = [drawing.symbol(uid).position.x() for uid in (supply, regulator, MCU, motor)]
+        assert places == sorted(places), places
+        # An arrangement of one column goes back to a wide one, and keeps its marks in the project.
+        for index, uid in enumerate((supply, regulator, motor)):
+            drawing.symbol(uid).position = QPointF(0, 500 * (index + 1))
+            drawing.settle((uid,), clear=True)
+        assert drawing.bounds.height() > drawing.bounds.width()
+        window._schematic_arranged(drawing)
+        window._auto_arrange_btn.click()
+        app.processEvents()
+        drawing = window._schematic_canvas.viewport.scene
+        assert drawing.bounds.width() > drawing.bounds.height() and drawing.marks
+        layout = drawing.layout()
+        again = CircuitSchematic(scene, scene.nets(), layout)
+        assert again.layout() == layout and len(again.marks) == len(drawing.marks)
+        saved = window._circuit_snapshot() | {"schematic": layout}
+        assert schematic.restore_circuit(saved).schematic_layout == layout
+    finally:
+        close_fixture(window)
+
+
 def check_schematic_editing(app) -> None:
     from gui import schematic
     from gui.schematic_routes import near, on_tree
@@ -1953,8 +2016,9 @@ def check_schematic_editing(app) -> None:
                 assert {tree.root, *(link.pin for link in tree.links)} == set(drawing.nets[net])
                 for index, link in enumerate(tree.links):
                     assert near(link.points[0], drawing.pins[link.pin][0])
-                    assert on_tree(tree.segments(index), link.points[-1]) if index else near(
-                        link.points[-1], drawing.pins[tree.root][0])
+                    if not link.mark:
+                        assert near(link.points[-1], drawing.pins[tree.root][0]) if tree.ends_at_root(index) else on_tree(
+                            tree.segments(index), link.points[-1])
                     assert all(a[0] == b[0] or a[1] == b[1] for a, b in zip(link.points, link.points[1:]))
 
         check_wires()
@@ -3893,7 +3957,7 @@ CHECKS = (
     check_bare_map,
     check_whole_wires,
     check_every_part_is_kept, check_schematic_file,
-    check_schematic_view,
+    check_schematic_view, check_schematic_landscape,
     check_schematic_editing,
     check_panel_tabs,
     check_open_map,
