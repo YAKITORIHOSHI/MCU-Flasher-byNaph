@@ -2545,6 +2545,17 @@ def check_trimmers(app) -> None:
                     assert format(item.part.props[name], "g") in item.setting_text(name)
                     window._set_supply_control(item.part.id, name, before)
         window._update_circuit_editing(editable=True)
+
+        # At its end the trimmer of the display darkens the dots that are off too.
+        display, pictures = items[0], []
+        for shadow in (0.0, 1.0):
+            image = QImage(display.boundingRect().size().toSize(), QImage.Format.Format_RGB32)
+            with patch.object(display.part, "state", return_value=display.part.state() | dict(powered=True, light=1.0, contrast=1.0, shadow=shadow)), \
+                    QPainter(image) as painter:
+                painter.translate(-display.boundingRect().topLeft())
+                display.paint(painter, None)
+            pictures.append(image)
+        assert pictures[0] != pictures[1]
     finally:
         close_fixture(window)
 

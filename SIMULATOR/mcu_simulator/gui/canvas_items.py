@@ -8,7 +8,7 @@ part models via state().
 from __future__ import annotations
 
 from functools import cache, lru_cache
-from itertools import accumulate
+from itertools import accumulate, product
 import json
 import math
 import time
