@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import ipaddress
 
+from sim import lan
 from sim.bluetooth import PhoneView
 from sim.esp_link import Router
 
@@ -34,7 +35,8 @@ class WifiRouterPart(_WirelessPart):
     channel = PropDef("int", 6, "Channel", minimum=1, maximum=13)
     signal = PropDef("int", -50, "Signal at the boards in dBm", minimum=-95, maximum=-20)
     internet = PropDef("bool", True, "Connected to the Internet")
-    address = PropDef("str", "10.10.0.1", "Address of the router")
+    same_network = PropDef("bool", True, "Same network as this computer")
+    address = PropDef("str", "10.10.0.1", "Address of the router in a network of its own")
 
     @property
     def problem(self) -> str:
@@ -55,8 +57,22 @@ class WifiRouterPart(_WirelessPart):
         """What the boards see of it, or None while it is off."""
         if not self.props["on"] or self.problem:
             return None
+        lan = self.lan
         return Router(self.id, self.props["ssid"], self.props["password"], int(self.props["channel"]),
-                      int(self.props["signal"]), bool(self.props["internet"]), self.props["address"].strip())
+                      int(self.props["signal"]), bool(self.props["internet"]), lan.gateway if lan else self.props["address"].strip(),
+                      lan=lan)
+
+    @property
+    def lan(self):
+        """The real network that the boards join, or None while the router has one of its own."""
+        return lan.current() if self.props["same_network"] else None
+
+    def let_in(self, wanted: bool) -> None:
+        """Let the other devices of the real network reach the boards, or stop it. The system asks the person for the rights."""
+        if self.air is not None and wanted and (network := self.lan):
+            self.air.gate.open(network)
+        elif self.air is not None and not wanted:
+            self.air.gate.close()
 
     def boards(self) -> dict:
         """The boards in this network, with what each one does: {board: Status}."""

@@ -16,7 +16,7 @@ from unittest.mock import patch
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent))
 
-from sim import esp_link, network
+from sim import esp_link, lan, lan_helper, network
 from sim.bluetooth import Phone, advertised
 from sim.esp_link import (ACK, AP, BLUETOOTH, FRAME, HCI, HELLO, I2C, JOIN, LEAVE, SCAN, SPI, STATION, Air, Router)
 from sim.parts import create_part
@@ -111,6 +111,7 @@ def lease(board, name=b"Simulator", password=b"12345678"):
 
 def test_wifi(air):
     """Scan, a wrong password, an unknown network, an address, a name, and a connection to a server and back."""
+    air.PORTS = 80,  # this board takes a frame only when the test reads it
     air.set_routers([Router("r1", "Simulator", "12345678", 6, -48), Router("r2", "Far", "", 1, -90),
                      Router("r3", "Secret", "87654321", hidden=True)])
     board = Board(air, "a")
@@ -180,7 +181,7 @@ def test_wifi(air):
         if page:
             at, _, flags, _ = segment(80)
             assert (at, flags) == (sequence + 1, network.RST)
-        wait(lambda: air.status["a"].page == page)
+        wait(lambda: air.status["a"].page == (80 if page else 0))
 
     # A browser on this computer opens the board's page.
     answers = []
@@ -205,6 +206,82 @@ def test_wifi(air):
         assert host._outside(socket.inet_aton(closed)) is None, f"{closed} is only for this computer"
     assert host._outside(socket.inet_aton("192.168.1.20")) == "192.168.1.20"
 
+    air.set_routers([])
+    assert board.read(LEAVE)[0] == 200
+    board.radio.close()
+
+
+def test_real_network(air):
+    """The boards are in the network of this computer: a free address with its mask and router, real devices in reach,
+    and with the gate open those devices reach a board at its own address."""
+    home = lan.Lan("127.0.0.10", "127.0.0.1", 24, "test")
+    free = lan.find_free
+    with patch.object(lan, "is_taken", lambda name: int(name.rsplit(".", 1)[1]) % 2 == 1), patch.object(network, "find_free", free):
+        names = {free(home, bytes([number])) for number in range(40)}
+        assert len(names) > 5 and all(int(name.rsplit(".", 1)[1]) % 2 == 0 for name in names), names
+        assert free(home, b"a") == free(home, b"a") != free(home, b"a", {free(home, b"a")})
+        air.set_routers([Router("r1", "Simulator", "12345678", address=home.gateway, lan=home)])
+        board = Board(air, "home")
+        host = lambda: air.networks[0].host
+        wait(lambda: air.networks and board.mac in host().leases)
+        mine = lease(board)
+        assert mine[:3] == b"\x7f\0\0" and mine[3] % 2 == 0, mine
+    real, router = socket.inet_aton("127.0.0.77"), socket.inet_aton(home.gateway)
+
+    def who_has(address, sender=mine):
+        board.send(FRAME, 0, b"\xff" * 6 + board.mac + network.ARP + struct.pack("!HHBBH6s4s6s4s", 1, 0x800, 6, 4, 1, board.mac, sender, b"\0" * 6, address))
+
+    who_has(mine, b"\0" * 4)  # as a board does before it takes an address: nobody may claim it
+    who_has(real)
+    _, frame = board.read(FRAME, lambda _, frame: frame[12:14] == network.ARP and frame[20:22] == b"\0\2")
+    assert frame[28:32] == real and frame[22:28] == host().mac, "The router answers for the devices of the real network"
+    host().internet = False
+    assert host()._outside(real) == "127.0.0.77" and host()._outside(router) == home.gateway
+    assert host()._outside(mine) is None and host()._outside(socket.inet_aton("127.0.0.255")) is None
+    assert host()._outside(socket.inet_aton("203.0.113.9")) is None, "The cable is out"
+
+    # The helper runs here without rights: addresses that begin with 127 belong to this computer anyway.
+    done = []
+
+    class System:
+        def __init__(self, adapter, _program):
+            assert adapter == "test"
+
+        def add(self, address):
+            done.append(("add", address))
+            return ""
+
+        def allow(self, address, on):
+            done.append(("allow" if on else "forbid", address))
+
+        def drop(self, address):
+            done.append(("drop", address))
+
+    def start(gate, network_):
+        server = socket.create_server(("127.0.0.1", 0))
+        threading.Thread(target=lan_helper.main, args=(network_.adapter, str(network_.network), server.getsockname()[1], "word", ""), daemon=True).start()
+        sock, _ = server.accept()
+        assert sock.recv(4) == b"word"
+        server.close()
+        gate._why, gate._waiting = "", None
+        return sock
+
+    port, name = 8080, socket.inet_ntoa(mine)
+    with patch.object(lan_helper, "Linux", System), patch.object(lan_helper, "Windows", System), \
+            patch.object(lan.Gate, "_start_linux", start), patch.object(lan.Gate, "_start_windows", start):
+        air.loop.call(air._served.__setitem__, "home", {port})
+        air.gate.open(home)
+        wait(lambda: air.gate.state == lan.OPEN and name in air.gate.ready)
+        wait(lambda: air._entries.get((name, port)) is not None)
+        assert done == [("add", name), ("allow", name)], done
+        with socket.create_connection((name, port), timeout=5):
+            _, asked = board.heard(6, port)
+            assert struct.unpack("!I", asked[4:8])[0], "A device of the network knocks at the board"
+        air.gate._say({"add": "192.168.7.7"})
+        wait(lambda: "not in" in air.gate.problem)
+        air.gate.close()
+        wait(lambda: done[2:] == [("forbid", name), ("drop", name)])
+        wait(lambda: not air._entries)
     air.set_routers([])
     assert board.read(LEAVE)[0] == 200
     board.radio.close()
@@ -397,6 +474,11 @@ def test_bluetooth(air):
 def test_router_part():
     """A router says what is wrong with its settings, and is off until that is right."""
     router = create_part("wifi-router", "r")
+    home = lan.Lan("192.168.1.10", "192.168.1.1", 24, "wlan0")
+    for found, address in ((home, "192.168.1.1"), (None, "10.10.0.1")):
+        with patch.object(lan, "current", lambda: found):
+            assert router.router() == Router("r", "Simulator", "12345678", address=address, lan=found)
+    router.set_prop("same_network", False)
     assert router.router() == Router("r", "Simulator", "12345678")
     for name, value in (("password", "short"), ("ssid", ""), ("address", "8.8.8.8"), ("address", "10.10.0")):
         before = router.props[name]
@@ -412,7 +494,7 @@ def test_router_part():
 def main() -> int:
     failed = 0
     Air.LOOK_SECONDS = 3600  # test_wifi looks when it wants to
-    for test in (test_numbers, test_router_part, test_wifi, test_access_point, test_flow, test_buses, test_bluetooth):
+    for test in (test_numbers, test_router_part, test_wifi, test_real_network, test_access_point, test_flow, test_buses, test_bluetooth):
         air = Air() if test.__code__.co_argcount else None
         try:
             test(*filter(None, (air,)))

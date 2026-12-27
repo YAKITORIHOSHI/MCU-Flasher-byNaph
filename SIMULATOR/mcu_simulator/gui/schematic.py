@@ -148,6 +148,8 @@ def _read_parts(scene: CircuitScene, rows) -> None:
             raise ValueError(f"Unknown component: {kind}")
         if kind == "servo":
             props = {key: value for key, value in props.items() if key not in ("min_angle", "max_angle")}
+        if kind == "wifi-router" and "same_network" not in props:
+            props = {**props, "same_network": False}  # from before it could be: its sketches may name the old addresses
         definitions = part.prop_defs()
         for name, value in props.items():
             prop = definitions.get(name)
