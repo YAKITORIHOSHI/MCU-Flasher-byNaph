@@ -78,7 +78,9 @@ credential vault. Firebase web API keys identify the project and are not private
 authentication secrets.
 
 Cloud working sketches are stored with the generated board/library sources,
-under `Documents/_MCUFlasherByNaph_src/Cloud/<sketch name>/`. The configured source
+under `Documents/_MCUFlasherByNaph_src/Cloud/SKETCH/<sketch name>/`; MCU Simulator's projects are stored in
+`Cloud/SIMULATOR/<project name>/`. `main/core/cloud_folders.py` moves a folder that still lies directly in `Cloud`
+to its kind when an app starts: whole, never while a window has it open and never over another folder. The configured source
 folder is shared with `Boards` and `Libs`; the user can choose another location. Names are readable and safe on Windows and Ubuntu. Opening the
 same verified provider/account/sketch reuses its linked saved working copy. If
 that project is already open, its window is focused without pulling sources or

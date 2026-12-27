@@ -32,6 +32,7 @@ from main.core.credential_store import (
     CredentialStore, SecureStorageError, user_cloud_directory,
 )
 from src.modules.offline_runtime import OfflineDependencyError, firebase_network_access
+from main.core.cloud_folders import SIMULATOR, SKETCH, cloud_places, kind_folder
 from main.core.file_utils import ORGANIZED_FOLDERS
 from main.core.firebase_provider import firebase_configuration, validate_firebase_destination
 
@@ -1268,6 +1269,15 @@ class CloudSketchService:
             raise CloudError("The cloud sketch location cannot use symbolic links.")
         return root
 
+    @staticmethod
+    def _cloud_entries(places):
+        """(folder, entry) for everything directly in each of ``places``."""
+        for place in places:
+            for count, item in enumerate(_io_path(place).iterdir()):
+                if count >= MAX_WORKING_FOLDERS:
+                    raise CloudError("The Cloud folder contains too many entries to inspect safely.")
+                yield place, item
+
     def _owns_working_link(self, value: dict | None, sketch_id: str, *, scope: str | None = None) -> bool:
         return bool(value and value["uid"] == self._uid and value["sketch_id"] == sketch_id
                     and value.get("provider") == (scope if scope is not None else self._scope()))
@@ -1358,16 +1368,18 @@ class CloudSketchService:
                     pass
             raise
 
-    def working_directory(self, sketch_id: str, sketch_name: str | None = None, *, is_project_open=None) -> Path:
-        """Resolve an account-owned, readable Cloud folder without pulling edits."""
+    def working_directory(self, sketch_id: str, sketch_name: str | None = None, *, is_project_open=None,
+                          simulator: bool | None = None) -> Path:
+        """Resolve an account-owned, readable Cloud folder without pulling edits. A new one goes to Cloud/SKETCH, or
+        with ``simulator`` to Cloud/SIMULATOR; one from before those folders is used where it lies."""
         with self._lock:
             if not self._uid:
                 raise CloudError("Sign in to your cloud account first.")
             sketch_id = _safe_id(sketch_id)
             scope = self._scope()
             root = self._cloud_source_root()
-            io_root = _io_path(root)
-            io_root.mkdir(parents=True, exist_ok=True)
+            _io_path(root).mkdir(parents=True, exist_ok=True)
+            places = cloud_places(root)
             location_file = self._data_dir / "locations" / scope[:16] / self._account_folder() / (sketch_id + ".json")
             previous: Path | None = None
             preferred_name: str | None = None
@@ -1385,9 +1397,9 @@ class CloudSketchService:
                         if safe_mapped and self._owns_working_link(read_project_link(mapped), sketch_id, scope=scope):
                             previous = mapped
                             preferred_name = _working_folder_name(value["folder"])
-                            if mapped.parent == root:
+                            if mapped.parent in places:
                                 return mapped
-                        elif safe_mapped and mapped.parent == root and mapped.name == value["folder"]:
+                        elif safe_mapped and mapped.parent in places and mapped.name == value["folder"]:
                             # A reserved empty folder can be reused after a failed
                             # first download; unknown material is never overwritten.
                             if _io_path(mapped).is_dir() and not any(_io_path(mapped).iterdir()):
@@ -1402,12 +1414,8 @@ class CloudSketchService:
                 # A location change must not create a second workspace beside
                 # an open legacy copy whose dirty buffers still own that folder.
                 return previous
-            folders: dict[str, Path] = {}
-            for count, item in enumerate(io_root.iterdir()):
-                if count >= MAX_WORKING_FOLDERS:
-                    raise CloudError("The Cloud folder contains too many entries to inspect safely.")
-                candidate = root / item.name
-                folders[item.name.casefold()] = candidate
+            for place, item in self._cloud_entries(places):
+                candidate = place / item.name
                 if item.is_dir() and not item.is_symlink() and self._owns_working_link(read_project_link(candidate), sketch_id, scope=scope):
                     _io_path(location_file.parent).mkdir(parents=True, exist_ok=True)
                     _atomic_json(location_file, {"schema": 1, "folder": candidate.name, "path": str(candidate)})
@@ -1415,6 +1423,14 @@ class CloudSketchService:
             if sketch_name is None:
                 old = read_project_link(previous) if previous is not None else None
                 sketch_name = old.get("name") if old else self._meta(sketch_id).get("name")
+            if simulator is None:
+                old = read_project_link(previous) if previous is not None else None
+                simulator = (_is_simulator_project(old["files"]) if old else
+                             self._list_row(sketch_id).get("language") == SIMULATOR_PROJECT)
+            before, root = root, kind_folder(root, SIMULATOR if simulator else SKETCH)
+            # A project that still lies beside the two folders takes its name too: never a second one without asking.
+            folders = {item.name.casefold(): place / item.name for place, item in self._cloud_entries((before, root))
+                       if place == root or place / item.name not in places}
             name = preferred_name or _working_folder_name(sketch_name)
             for _attempt in range(2):
                 folder = name
@@ -1592,14 +1608,12 @@ class CloudSketchService:
         with self._lock:
             sketch_id = _safe_id(sketch_id)
             try:
-                for count, item in enumerate(_io_path(self._cloud_source_root()).iterdir()):
-                    if count >= MAX_WORKING_FOLDERS:
-                        break
-                    candidate = self._cloud_source_root() / item.name
+                for place, item in self._cloud_entries(cloud_places(self._cloud_source_root())):
+                    candidate = place / item.name
                     if item.is_dir() and not item.is_symlink() and self._owns_working_link(
                             read_project_link(candidate), sketch_id):
                         return candidate
-            except OSError:
+            except (OSError, CloudError):
                 pass
             return None
 
@@ -1722,7 +1736,8 @@ class CloudSketchService:
             sources = _validate_snapshot(record["versions"]["r" + str(wanted)].get("files"))
             if not record["meta"].get("tag"):
                 self._assign_tag(record["meta"], record["versions"]["r" + str(record["meta"]["revision"])]["files"])
-            root = Path(destination) if destination is not None else self.working_directory(sketch_id, record["meta"]["name"])
+            root = Path(destination) if destination is not None else self.working_directory(
+                sketch_id, record["meta"]["name"], simulator=_is_simulator_project(sources))
             io_root = _io_path(root)
             if _redirected_directory(io_root) or any(_redirected_directory(_io_path(parent)) for parent in root.parents):
                 raise CloudError("A cloud working folder cannot use symbolic links.")

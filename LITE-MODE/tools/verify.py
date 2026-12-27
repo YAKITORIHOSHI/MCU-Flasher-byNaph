@@ -35,7 +35,7 @@ def verify_cloud(check, worker, base):
     import cloud as lite_cloud
     from main.core.cloud_sketch_service import LINK_NAME, CloudLocalConflict, CloudNameConflict, _root_snapshot, _source_hashes
     downloads = base / "cloud-downloads"
-    working = downloads / "Cloud" / "Rover"
+    working = downloads / "Cloud" / "SKETCH" / "Rover"
     pulls, uploads = [], []
 
     class Account:
@@ -48,7 +48,7 @@ def verify_cloud(check, worker, base):
             return [{"id": "s1", "name": "Rover", "revision": 2, "updated_at": 1765360800000, "file_count": 1,
                      "language": "Standard Arduino"}]
 
-        def working_directory(self, sketch_id, name):
+        def working_directory(self, sketch_id, name, simulator=None):
             working.mkdir(parents=True, exist_ok=True)
             return working
 

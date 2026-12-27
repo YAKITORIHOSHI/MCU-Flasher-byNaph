@@ -10,6 +10,7 @@ from gui import theme
 from gui.sketch_project import BoardSketch, ENTRY_EXTENSIONS, ProjectFolder, Sketch, SketchFolder
 from gui.uno_sketch import EMPTY_SKETCH, empty_sketch
 from main.core import config
+from main.core.cloud_folders import current
 from main.core.ghost_sketch import sketch_name_problem
 from sim.boards import CHIP_BOARDS
 from sim.esp32 import ESP_BOARDS
@@ -31,7 +32,7 @@ def recent_projects() -> list[str]:
     if (recent := _stored(RECENT, list)) is None:
         recent = [path for path in config.load_recent_projects()
                   if (Path(path) / f"{Path(path).name}.mcusim").is_file()]
-    return [path for path in recent if isinstance(path, str)]
+    return list(dict.fromkeys(current(path) for path in recent if isinstance(path, str)))
 
 
 def set_recent_projects(paths) -> None:
@@ -50,7 +51,11 @@ def remember_project(folder: ProjectFolder, sketches) -> None:
 
 def copy_of(sketch: Path) -> tuple[Path, str, str] | None:
     """The project that holds a copy of the sketch folder, the copy's name, and the digest of what was copied."""
-    row = (_stored(COPIES, dict) or {}).get(str(sketch))
+    rows = _stored(COPIES, dict) or {}
+    # What was copied from a sketch in the Cloud folder is still noted under its place from before that folder had kinds.
+    row = rows.get(str(sketch)) or next((row for path, row in rows.items() if path != current(path) == str(sketch)), None)
+    if isinstance(row, list) and row and isinstance(row[0], str):
+        row = [current(row[0]), *row[1:]]
     if isinstance(row, list) and len(row) == 3 and all(isinstance(item, str) for item in row) and Path(row[0]).is_file():
         return Path(row[0]), row[1], row[2]
     return None

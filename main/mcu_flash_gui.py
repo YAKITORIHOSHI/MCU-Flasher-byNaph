@@ -280,12 +280,13 @@ def main() -> int:
         api = MCUWebBackendAPI()
 
         # ── Handle project command-line argument or startup selector ──────────
+        from main.core.cloud_folders import current, organize_downloads
         proj_arg: Optional[str] = None
         if "--project" in sys.argv:
             try:
                 idx = sys.argv.index("--project")
                 if idx + 1 < len(sys.argv):
-                    candidate = Path(sys.argv[idx + 1]).resolve()
+                    candidate = Path(current(sys.argv[idx + 1])).resolve()
                     if not is_application_codebase_dir(candidate):
                         proj_arg = str(candidate)
             except Exception:
@@ -293,7 +294,7 @@ def main() -> int:
         if not proj_arg:
             for arg in sys.argv[1:]:
                 if not arg.startswith("-"):
-                    candidate = Path(arg).resolve()
+                    candidate = Path(current(arg)).resolve()
                     if candidate.exists() and not is_application_codebase_dir(candidate):
                         proj_arg = str(candidate)
                         break
@@ -341,6 +342,7 @@ def main() -> int:
             except Exception:
                 proj_arg = None
         if not proj_arg:
+            organize_downloads()  # sketches and simulator projects have folders of their own in the Cloud folder
             # Show Project Selector dialog before showing the main window
             dlg = ProjectDialog(backend=api)
             if project_error:

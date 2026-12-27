@@ -546,6 +546,7 @@ class Worker:
             self.protected.append(Path(main_download).resolve())
         # The Open sketch dialog's Cloud tab: Cloud sketches download into the main app's Cloud folder.
         self.cloud = LiteCloud(output, main_download or main_download_directory(ORIGINAL), lambda: self.source)
+        self.cloud.organize()
         self.keys = LiteKeys(output, self.cloud, lambda: self.source)
         from main.web_bridge import MCUWebBackendAPI, SUPPORTED_BOARDS
         self.boards = SUPPORTED_BOARDS

@@ -95,6 +95,10 @@ def main(argv: list[str] | None = None) -> int:
     app.setStyle("Fusion")
     theme.apply_application_theme(app, theme.saved_theme())
 
+    from main.core.cloud_folders import organize_downloads
+    if path is None:
+        organize_downloads()  # sketches and simulator projects have folders of their own in the Cloud folder
+
     project = None
     if sketch:
         from PySide6.QtWidgets import QMessageBox

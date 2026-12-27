@@ -173,8 +173,11 @@ with mutations and require cloud-delete acknowledgement before removing the
 local row. Verify with mocked HTTP and disposable account caches only.
 
 The configured source container (normally `Documents/_MCUFlasherByNaph_src`; the user may choose another)
-contains `Boards`, `Libs` and `Cloud`. Treat `Cloud/<sketch name>` sources as
-user-owned working projects. The public Firebase provider is fixed in the app;
+contains `Boards`, `Libs` and `Cloud`. Treat `Cloud/SKETCH/<sketch name>` and
+`Cloud/SIMULATOR/<project name>` sources as user-owned working projects. The owner asked for these two folders on
+2026-12-27 ("Reorganize the Cloud folder with two types now: - SKETCH - SIMULATOR"): `main/core/cloud_folders.py` decides
+which one, moves the older folders there at a start, and never a folder that is open or whose new place is taken
+(`direct/verify_cloud_folders.py`). Opening Cloud never chooses a sketch by itself. The public Firebase provider is fixed in the app;
 never generate editable provider settings or use legacy files/vault/environment
 values to override it. Keep account credentials in the OS vault and private
 account/recovery records outside this shared source folder. When adopting an

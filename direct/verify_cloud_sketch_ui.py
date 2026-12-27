@@ -126,7 +126,7 @@ class FakeService:
         self.authenticated = False
         self.rows = []
 
-    def working_directory(self, sketch_id, sketch_name=None, *, is_project_open=None):
+    def working_directory(self, sketch_id, sketch_name=None, *, is_project_open=None, simulator=None):
         return self.root / "cloud-copy"
 
     def local_copy_state(self, root, sketch_id):
@@ -227,7 +227,15 @@ class CloudUIChecks(unittest.TestCase):
         if not panel._initialized:
             panel._initialize()
         self.wait(lambda: not panel._busy)
+        self.choose(panel)
         return panel
+
+    def choose(self, panel):
+        """Choose the first sketch, as a person would: opening Cloud never chooses one."""
+        self.assertEqual(panel._selected_sketch(), {})
+        self.assertFalse(panel._sketch_actions.isEnabled())
+        if panel._sketches.count():
+            panel._sketches.setCurrentRow(0)
 
     def settle_layout(self):
         deadline = time.monotonic() + .1
@@ -853,7 +861,7 @@ class CloudUIChecks(unittest.TestCase):
         source = original / "Sensor.ino"
         source.write_bytes(b"// saved legacy edit\n")
         owner_thread = threading.get_ident()
-        def resolve(sketch_id, sketch_name=None, *, is_project_open=None):
+        def resolve(sketch_id, sketch_name=None, *, is_project_open=None, simulator=None):
             self.assertNotEqual(threading.get_ident(), owner_thread)
             self.assertTrue(is_project_open(original))
             return original
@@ -1235,6 +1243,7 @@ class CloudUIChecks(unittest.TestCase):
         dialog.show()
         dialog._tabs.setCurrentIndex(dialog._tabs.count() - 1)
         self.wait(lambda: not dialog._cloud_panel._busy)
+        self.choose(dialog._cloud_panel)
         dialog._cloud_panel._open_cloud()
         self.wait(lambda: not dialog._cloud_panel._busy)
         self.assertTrue(dialog.cloud_window_opened)
@@ -1251,6 +1260,7 @@ class CloudUIChecks(unittest.TestCase):
             dialog._tabs.setCurrentIndex(cloud_index)
             panel = dialog._cloud_panel
             self.wait(lambda: not panel._busy)
+            self.choose(panel)
             for mode in ("default", "light", "solarized_dark"):
                 APP.setStyleSheet(build_stylesheet(mode))
                 dialog._apply_dialog_theme(mode)

@@ -708,7 +708,7 @@ class CloudSketchPanel(QWidget):
         self._sketches.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         self._sketches.setTextElideMode(Qt.TextElideMode.ElideRight)
         self._sketches.setItemDelegate(SketchRowDelegate(self._sketches))
-        self._sketches.currentItemChanged.connect(self._selection_changed)
+        self._sketches.itemSelectionChanged.connect(self._selection_changed)
         self._sketches.itemDoubleClicked.connect(lambda *_: self._open_cloud())
         sketches.addWidget(self._sketches, 1)
         self._empty = self._label("Sign in to see your sketches. Upload a local sketch to start.", sketches_card)
@@ -1286,7 +1286,7 @@ class CloudSketchPanel(QWidget):
                 self._sketches.addItem(item)
                 if row.get("id") == selected:
                     target = item
-            self._sketches.setCurrentItem(target or self._sketches.item(0))
+            self._sketches.setCurrentItem(target)  # nothing is chosen until the person chooses it
             self._empty.setVisible(not self._sketches.count() and not self._this_sketch)
             self._empty.setText(f"No cloud {self._plural} yet. Upload a local {self._noun} to begin." if authenticated else "Sign in to see your sketches.")
         link = self._state.get("link")
@@ -1349,7 +1349,8 @@ class CloudSketchPanel(QWidget):
             self._loading_elapsed.show()
 
     def _selected_sketch(self):
-        item = self._sketches.currentItem()
+        # Not the current row: Qt gives a list that takes the keyboard a current row, without choosing it.
+        item = next(iter(self._sketches.selectedItems()), None)
         return item.data(Qt.ItemDataRole.UserRole) if item else {}
 
     def _selection_changed(self, *_):
@@ -1638,7 +1639,7 @@ class CloudSketchPanel(QWidget):
         sketch_id = row["id"]
         def download():
             from main.core.config import find_project_window
-            working = self._service.working_directory(sketch_id, sketch_name=row.get("name"),
+            working = self._service.working_directory(sketch_id, sketch_name=row.get("name"), simulator=self._noun == "project",
                 is_project_open=lambda path: bool(find_project_window(str(path))))
             if find_project_window(str(working)):
                 return working
