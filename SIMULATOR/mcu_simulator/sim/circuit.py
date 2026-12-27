@@ -79,7 +79,8 @@ def solve(size, branches, loads=(), controls=None, *, leak=LEAK_SIEMENS, conduct
         nodes = substitute(decompose(matrix, last), pushed)
         across = [volts_a + (0.0 if a is None else nodes[a]) - volts_b - (0.0 if b is None else nodes[b])
                   for a, volts_a, b, volts_b, _, _ in branches]
-        wanted = [branch[5] <= 0 or volts > branch[5] + 1e-9 for branch, volts in zip(branches, across)]
+        # A diode that conducts next to nothing goes on. Otherwise two in a row, with nothing between them, take turns forever.
+        wanted = [branch[5] <= 0 or volts > branch[5] + (-1e-9 if on else 1e-9) for branch, volts, on in zip(branches, across, conducting)]
         for index, (other, siemens, volts) in controls.items():
             wanted[index] = turned(conducting[index], across[index], *branches[index][4:], siemens * (across[other] - volts))
         if wanted == conducting:

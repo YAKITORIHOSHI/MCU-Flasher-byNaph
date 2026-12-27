@@ -72,9 +72,9 @@ class DCLoad:
             found = known[key] = self
         return found
 
-    def fits(self, volts, max_amps) -> bool:
-        """Whether the circuit takes no more than this at any voltage up to here. A smaller voltage drives less."""
-        return not self.short and self._amps_at(volts) <= max_amps
+    def most_volts(self, volts, max_amps) -> float:
+        """The highest voltage up to this one at which the circuit takes no more than these amperes. It takes less from less."""
+        return self.limit(volts, max_amps, inf)[0]
 
     def limit(self, setpoint, max_amps, max_watts, extra_conductance=0.0):
         """The voltage, the current and what limits them, and the current that the circuit would take without a limit."""
@@ -97,14 +97,27 @@ class DCLoad:
         amps = current(setpoint)
         if amps <= max_amps and amps * setpoint <= max_watts:
             return setpoint, amps, "CV", amps
-        low, high, actual, wanted = 0.0, setpoint, 0.0, amps
-        mode = "CC" if amps > max_amps else "CP"
+        wanted, mode = amps, "CC" if amps > max_amps else "CP"
+
+        def excess(volts, amps):
+            """By how much it is over a limit, as a share of that limit."""
+            return max(amps / max_amps if max_amps else inf if amps else 0.0, amps * volts / max_watts if max_watts else inf if amps else 0.0) - 1
+
+        # More volts drive more current, along a line that only bends where a diode starts to conduct. So the straight way
+        # between a point below the limit and one above it soon hits it, where halving the distance took 24 solved circuits.
+        low, high, actual = 0.0, setpoint, 0.0
+        under, over, before = -1.0, excess(setpoint, amps), 0
         for _ in range(24):
-            volts = (low + high) / 2
+            volts = high - (high - low) * over / (over - under) if over < inf else (low + high) / 2
             amps = current(volts)
-            if amps <= max_amps and amps * volts <= max_watts:
-                low, actual = volts, amps
+            if (much := excess(volts, amps)) <= 0:
+                low, actual, under = volts, amps, much
+                over = over / 2 if before < 0 else over  # an end that stays where it is must not hold the other back
+                before = -1
             else:
-                high = volts
-                mode = "CC" if amps > max_amps else "CP"
+                high, over, mode = volts, much, "CC" if amps > max_amps else "CP"
+                under = under / 2 if before > 0 else under
+                before = 1
+            if -1e-7 < much <= 0 or high - low < 1e-7 * setpoint:
+                break
         return low, actual, mode, wanted

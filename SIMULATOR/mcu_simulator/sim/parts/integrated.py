@@ -167,15 +167,11 @@ class ACSupply(Part):
         if self.props["enabled"] and self.live:
             targets = self._targets
             self.mode = "AC"
-            # What the top of the wave can have, every other step can have too. So the usual circuit is solved twice and not 40 times.
-            if all(load.fits(max(targets), self._peak_amps) for load in self._loads):
-                self.levels = tuple(round(target, 6) for target in targets)
-            else:
-                steps = [self._step(target) for target in targets]
-                self.levels = tuple(round(copysign(volts, target), 6) for (volts, *_), target in zip(steps, targets))
-                self._amps = tuple(amps for _, amps, *_ in steps)
-                if any(mode == "CC" for *_, mode, _ in steps):
-                    self.mode = "CC"
+            # The current limit cuts both halves of the wave at one height each. So two circuits are solved here and not 40.
+            most = [load.most_volts(max(targets), self._peak_amps) for load in self._loads]
+            self.levels = tuple(round(copysign(min(abs(target), most[target < 0]), target), 6) for target in targets)
+            if min(most) < max(targets):
+                self.mode = "CC"
         if self.hub and name == "enabled":
             self.hub.load_changed()
         if self.hub and self.levels != previous:
