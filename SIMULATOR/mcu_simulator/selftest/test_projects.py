@@ -511,14 +511,19 @@ def check_cloud_picker(app, root: Path) -> None:
     picker._tabs.setCurrentWidget(cloud)
     picker.show()
     for _ in range(200):
-        if cloud._open_btn.isEnabled():
+        if cloud._sketches.count():
             break
         QTest.qWait(20)
+    assert cloud._sketches.count() and not cloud._sketches.selectedItems() and not cloud._open_btn.isEnabled(), \
+        "Nothing is chosen until the person chooses it"
+    cloud._sketches.setCurrentRow(0)
     assert cloud._open_btn.isEnabled(), cloud._status.text()
     listed = lambda: [cloud._sketches.item(row).text().splitlines()[0] for row in range(cloud._sketches.count())]
     assert (listed(), cloud._open_btn.text()) == (["Robot"], "Open project")
     cloud._sections.setCurrentIndex(1)
     assert (listed(), cloud._open_btn.text()) == (["CloudSketch"], "Open sketch")
+    assert not cloud._open_btn.isEnabled()
+    cloud._sketches.setCurrentRow(0)
     cloud._open_btn.click()
     for _ in range(200):
         if not picker.isVisible():
@@ -526,6 +531,62 @@ def check_cloud_picker(app, root: Path) -> None:
         QTest.qWait(20)
     assert picker.result() and picker.project.label == "CloudSketch", cloud._status.text()
     picker.deleteLater()
+
+
+def check_cloud_button(app, root: Path) -> None:
+    """Upload an unsaved project from the top bar, then push and pull it there."""
+    uploaded, pushed = [], []
+
+    def upload(source, name="", **_options):
+        uploaded.append(Path(source))
+        return {"id": "robot", "name": name or Path(source).name, "revision": 1, "language": "Simulator project"}
+
+    def pull(_sketch, destination=None, **_options):
+        (Path(destination) / LINK_NAME).write_text(json.dumps({
+            "schema": 1, "uid": "owner", "provider": "test", "sketch_id": "robot", "revision": 1, "name": "Robot",
+            "files": []}))
+        return Path(destination)
+
+    service = SimpleNamespace(configured=True, is_authenticated=True, account_info={"uid": "owner"},
+                              secure_storage_status=(False, "Unavailable"), check_connection=lambda: True,
+                              list_sketches=lambda **_kwargs: [], saved_login=lambda: None, upload_project=upload,
+                              pull_project=pull, sketch=lambda _id: {"id": "robot", "name": "Robot", "revision": 1},
+                              push_project=lambda source, *_args, **_options: pushed.append(Path(source)) or {
+                                  "id": "robot", "name": "Robot", "revision": 2})
+    with patch("gui.projects.cloud_service", return_value=service):
+        window = MainWindow(project=new_project(board_key="uno"))
+        window.show()
+        try:
+            window._cloud_btn.click()
+            dialog = window._project_picker
+            panel, wait = dialog.panel, lambda ready: [QTest.qWait(20) for _ in range(200) if not ready()]
+            wait(lambda: panel._upload_btn.isEnabled())
+            shown = [button.text() for button in panel.findChildren(QPushButton) if button.isVisible()]
+            assert "Upload project" in shown and "All cloud projects…" in shown and "Push changes" not in shown, shown
+            assert not panel._sketches.isVisible()
+            with patch("gui.main_window.SaveProject.ask", return_value=None):
+                panel._upload_btn.click()
+                assert not uploaded, "Nothing is uploaded before the project has a folder"
+            with patch("gui.main_window.SaveProject.ask", return_value=(str(root), "Robot")):
+                panel._upload_btn.click()
+            wait(lambda: panel._push_btn.isVisible() and panel._push_btn.isEnabled())
+            assert uploaded == [root / "Robot"] and panel._push_btn.isEnabled(), panel._status.text()
+            assert not panel._upload_btn.isVisible()
+            if folder := os.environ.get("MCU_SIM_SHOTS"):
+                window.grab().save(f"{folder}/cloud-window.png")
+                dialog.grab().save(f"{folder}/cloud-dialog.png")
+            panel._push_btn.click()
+            wait(lambda: pushed and not panel._busy)
+            assert pushed == [root / "Robot"], panel._status.text()
+            panel._open_btn.click()
+            picker = window._project_picker
+            assert picker is not dialog and picker._tabs.currentWidget() is picker._cloud_panel
+            wait(lambda: not picker._is_busy())
+            picker.reject()
+            assert window._project_picker is None
+        finally:
+            close(window)
+        app.processEvents()
 
 
 def check_closing_during_scan(app, _root) -> None:
@@ -677,7 +738,7 @@ if __name__ == "__main__":
         check_names()
         for check in (check_folder, check_flasher_link, check_original_sketch, check_board_names, check_board_folders,
                       check_old_files,
-                      check_picker, check_cloud_picker,
+                      check_picker, check_cloud_picker, check_cloud_button,
                       check_closing_during_scan, check_tabs, check_resources):
             root = folder / check.__name__
             root.mkdir()

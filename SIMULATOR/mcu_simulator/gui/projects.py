@@ -5,7 +5,7 @@ from dataclasses import dataclass
 from functools import cache
 from pathlib import Path
 
-from PySide6.QtCore import QPoint, Qt, QTimer
+from PySide6.QtCore import QPoint, Qt, QTimer, Signal
 from PySide6.QtWidgets import QApplication, QFileDialog, QFormLayout, QLabel, QListWidgetItem, QTabBar
 
 from gui import look, schematic, theme
@@ -20,7 +20,7 @@ from main.core.simulator_link import find_simulator
 from main.core.sketch_project import ARDUINO, inspect_sketch_root
 from main.core.project_scaffold import sanitized_project_name
 from main.qt import project_dialog
-from main.qt.cloud_sketch_panel import CloudSketchPanel
+from main.qt.cloud_sketch_panel import CloudSketchDialog, CloudSketchPanel
 from main.qt.combo_popup import GlassMenu
 from main.qt.ghost_sketch import GhostSaveDialog
 from main.qt.signals import signals
@@ -370,8 +370,11 @@ class _CloudBackend(_Sketches):
 
 
 class _ProjectCloudPanel(CloudSketchPanel):
-    """MCU Flasher's cloud with two lists: whole simulator projects, and the sketches that both apps share."""
+    """MCU Flasher's cloud with two lists: whole simulator projects, and the sketches that both apps share.
 
+    Behind the Cloud button (``this_sketch``) it is about the open project alone, and leads to those lists."""
+
+    show_all = Signal()
     _noun, _main_file = "project", CIRCUIT
     _upload_note = "The circuit and the sketch of each board are included."
     _board = ""  # the board that takes the sketch which is being opened
@@ -393,14 +396,27 @@ class _ProjectCloudPanel(CloudSketchPanel):
     def _update_controls(self):
         super()._update_controls()
         self._sections.setEnabled(not (self._busy or self._waiting_for_save))
+        if self._this_sketch:
+            self._open_btn.setEnabled(not (self._busy or self._waiting_for_save))
 
     def _name_actions(self):
         self._rename_sketch_action.setText(f"Rename {self._noun}…")
         self._delete_sketch_action.setText(f"Delete {self._noun}…")
-        self._open_btn.setText(f"Open {self._noun}")
+        self._name_primary(self.width() < 480)
         self._open_btn.setAccessibleName(f"Open cloud {self._noun}")
         self._upload_btn.setToolTip(f"Choose a local {self._noun} to upload to your account")
         self._sketches.setAccessibleName(f"Cloud {self._noun} list")
+        if self._this_sketch:
+            self._upload_btn.setToolTip("Save the open project to your cloud account")
+            self._open_btn.setAccessibleName("Show all cloud projects and sketches")
+            self._open_btn.setProperty("cloudPrimary", False)
+            self._open_btn.show()
+
+    def _name_primary(self, compact):
+        super()._name_primary(compact)
+        if self._this_sketch:
+            self._upload_btn.setText("Upload" if compact else "Upload project")
+            self._open_btn.setText("All projects…" if compact else "All cloud projects…")
 
     def _section_changed(self, section):
         kind = CloudSketchPanel if section == SKETCHES_ONLY else _ProjectCloudPanel
@@ -475,6 +491,9 @@ class _ProjectCloudPanel(CloudSketchPanel):
         self._linking = ""
 
     def _open_cloud(self, row=None):
+        if self._this_sketch:
+            self.show_all.emit()
+            return
         self._board = ""
         chosen = row or self._selected_sketch()
         if self._noun == "sketch" and chosen and self._state.get("authenticated") and not self._backend_busy():
@@ -490,6 +509,20 @@ class _ProjectCloudPanel(CloudSketchPanel):
             return checked if self._board else super()._open_sketch(path)
         problem = add_copy(self._backend.window, self._board, Path(path))
         return {"success": not problem, "error": problem}
+
+
+class CloudDialog(CloudSketchDialog):
+    """The Cloud button: upload the open project, then Push, Pull and Versions."""
+
+    def __init__(self, window):
+        super().__init__(_CloudBackend(None, window), window, on_pulled=lambda _path: window._check_folder(),
+                         panel=_ProjectCloudPanel)
+        self.setWindowTitle("Cloud — MCU Simulator")
+        self.setWindowIcon(theme.sim_icon())
+        signals.notification.connect(self._notice)
+
+    def _notice(self, payload):
+        self.panel._status.setText(payload["message"])
 
 
 class ProjectPicker(project_dialog.ProjectDialog):

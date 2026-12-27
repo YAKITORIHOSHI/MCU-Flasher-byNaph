@@ -1770,6 +1770,10 @@ class CloudSketchPanel(QWidget):
         self.dispose()
         super().closeEvent(event)
 
+    def _name_primary(self, compact):
+        self._open_btn.setText("Open" if compact else f"Open {self._noun}")
+        self._upload_btn.setText("Upload" if compact else "Upload local")
+
     def resizeEvent(self, event):
         super().resizeEvent(event)
         compact = event.size().width() < 480
@@ -1777,8 +1781,7 @@ class CloudSketchPanel(QWidget):
             for form in self._forms:
                 form.setRowWrapPolicy(QFormLayout.RowWrapPolicy.WrapAllRows if compact else QFormLayout.RowWrapPolicy.DontWrapRows)
         if hasattr(self, "_open_btn"):
-            self._open_btn.setText("Open" if compact else f"Open {self._noun}")
-            self._upload_btn.setText("Upload" if compact else "Upload local")
+            self._name_primary(compact)
             self._push_btn.setText("Push" if compact else "Push changes")
             self._pull_btn.setText("Pull" if compact else "Pull latest")
             self._restore_btn.setText("Restore" if compact else "Restore version")
@@ -1856,7 +1859,7 @@ class CloudSketchPanel(QWidget):
 
 
 class CloudSketchDialog(GlassDialog):
-    def __init__(self, backend, parent=None, *, on_pulled=None, sign_in_only=False):
+    def __init__(self, backend, parent=None, *, on_pulled=None, sign_in_only=False, panel=CloudSketchPanel):
         super().__init__(parent)
         self.setWindowTitle("Cloud sign-in — MCU Flasher" if sign_in_only else "Cloud — MCU Flasher")
         self.setModal(True)
@@ -1865,7 +1868,7 @@ class CloudSketchDialog(GlassDialog):
         self._glass.lower()
         layout = QVBoxLayout(self)
         layout.setContentsMargins(10, 10, 10, 10)
-        self.panel = CloudSketchPanel(backend, self, this_sketch=True, sign_in_only=sign_in_only)
+        self.panel = panel(backend, self, this_sketch=True, sign_in_only=sign_in_only)
         self._glass.set_palette(self.panel._palette)
         self.panel.palette_changed.connect(self._glass.set_palette)
         self.panel.cloud_opened.connect(self.accept)

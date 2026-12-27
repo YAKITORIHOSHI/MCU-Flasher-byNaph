@@ -34,7 +34,7 @@ from gui.part_card import PartCard
 from gui.parts_table import PartsTable
 from gui.pins_panel import PinsPanel, pin_connections
 from gui.printout import PrintDialog, exports_folder, free_name, save_pdf
-from gui.projects import GHOST, Project, ProjectPicker, SaveProject, cloud_service, new_project, open_project
+from gui.projects import GHOST, CloudDialog, Project, ProjectPicker, SaveProject, cloud_service, new_project, open_project
 from gui.schematic_editor import HINT as SCHEMATIC_HINT, SchematicCanvas
 from gui.schematic_view import CircuitSchematic
 from gui.sketch_project import BoardSketch, GhostFolder, ProjectFolder, Sketch
@@ -261,6 +261,10 @@ class MainWindow(QMainWindow):
         self._project_btn.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
         self._project_btn.customContextMenuRequested.connect(lambda _: self.show_project_picker(native=True))
         bar.addWidget(self._project_btn)
+        self._cloud_btn = QPushButton("Cloud", bar)
+        self._cloud_btn.setToolTip("Upload, push or pull this project")
+        self._cloud_btn.clicked.connect(self.show_cloud)
+        bar.addWidget(self._cloud_btn)
         self._resources = None
         self._resources_btn = QPushButton("Resources", bar)
         self._resources_btn.clicked.connect(self._open_resources)
@@ -531,7 +535,8 @@ class MainWindow(QMainWindow):
         accent = theme.Theme.CYAN
         self.setWindowIcon(theme.sim_icon())
         self._brand_icon.setPixmap(theme.sim_icon().pixmap(24, 24))
-        for button, glyph in ((self._reset_btn, "reload"), (self._project_btn, "file"), (self._resources_btn, "package"),
+        for button, glyph in ((self._reset_btn, "reload"), (self._project_btn, "file"), (self._cloud_btn, "cloud"),
+                              (self._resources_btn, "package"),
                               (self._play_btn, "resume"), (self._pause_btn, "pause"), (self._stop_btn, "stop")):
             button.setIcon(dock_icon(glyph))
         self._print_btn.setIcon(icon("print", accent, size=16))
@@ -910,6 +915,7 @@ class MainWindow(QMainWindow):
         preparing = any(session.state in ("preparing", "starting") or session._command for session in sessions)
         busy = self._compiling or preparing
         self._project_btn.setEnabled(not busy)
+        self._cloud_btn.setEnabled(not busy)
         self._play_btn.setEnabled(can_play and self._project_open and not busy)
         self._pause_btn.setEnabled(active and not paused and not preparing)
         self._stop_btn.setEnabled(active or busy)
@@ -973,7 +979,26 @@ class MainWindow(QMainWindow):
         return self._compiling or any(program.esp and (program.esp.state in ("preparing", "starting")
                                                       or program.esp._command) for program in self._programs.values())
 
-    def show_project_picker(self, *, native=False) -> None:
+    def show_cloud(self) -> None:
+        """The open project's Cloud. Without a project, or for another one, the project window lists them all."""
+        if self._project_picker is not None or self._project_action_busy():
+            return
+        if not self._project_open:
+            self.show_project_picker(cloud=True)
+            return
+        dialog = self._project_picker = CloudDialog(self)
+        dialog.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
+        dialog.finished.connect(lambda _: setattr(self, "_project_picker", None))
+
+        def show_all():
+            dialog.reject()
+            if self._project_picker is None:
+                self.show_project_picker(cloud=True)
+
+        dialog.panel.show_all.connect(show_all)
+        dialog.open()
+
+    def show_project_picker(self, *, native=False, cloud=False) -> None:
         if self._project_picker is not None or self._project_action_busy():
             return
         dialog = ProjectPicker(self, save=self._choose_save_project if self._save_schematic_action.isEnabled() else None)
@@ -986,6 +1011,8 @@ class MainWindow(QMainWindow):
 
         dialog.accepted.connect(choose)
         dialog.finished.connect(lambda _: setattr(self, "_project_picker", None))
+        if cloud:
+            dialog._tabs.setCurrentWidget(dialog._cloud_panel)
         if native and dialog.open_with_native_picker():
             if dialog.result() != dialog.DialogCode.Accepted:
                 dialog.reject()
