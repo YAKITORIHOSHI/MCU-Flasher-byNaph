@@ -101,7 +101,7 @@ class Currents:
 
     def _time_grid(self) -> list:
         """Where the pieces of time end that every branch is constant in."""
-        ac = any(isinstance(part, ACSupply) and part.waves for part in self.engine.parts.values())
+        ac = any(isinstance(part, ACSupply) and part.levels for part in self.engine.parts.values())
         cuts = {round(phase / AC_PHASES, 9) for phase in range(1, AC_PHASES)} if ac else set()
         for pieces in self._lately.values():
             cuts.update(round(end, 9) for end in accumulate(share for share, _, _ in pieces))
@@ -294,7 +294,7 @@ class Currents:
             return Reading(state["volts"], state["amps"] or 0.0, state["watts"] or 0.0, "hertz" in state, True)
         if "hertz" not in state:
             return Reading(state["volts"], amps, state["volts"] * amps, gives=True)
-        volts = self._wave((1 / AC_PHASES, volts) for volts, _ in part.waves)
+        volts = self._wave((1 / AC_PHASES, volts) for volts in part.levels)
         return Reading(state["volts"], sqrt((wave := self.edge(part.id)).mean(wave)), abs(volts.mean(wave)), True, True)
 
     def board(self, uid) -> tuple[Reading, Reading]:

@@ -34,7 +34,7 @@ class LightBulbPart(Part):
     @property
     def taken(self) -> float:
         """The watts that it takes now."""
-        return sum(branch.mean(lambda volts, amps: volts * amps) for branch in self.hub.part_branches.get(self.id, ())) if self.live and not self.broken else 0.0
+        return sum(branch.means[2] for branch in self.hub.part_branches.get(self.id, ())) if self.live and not self.broken else 0.0
 
     def tick(self, dt, cycles):
         taken, rated = self.taken, float(self.props["watts"])

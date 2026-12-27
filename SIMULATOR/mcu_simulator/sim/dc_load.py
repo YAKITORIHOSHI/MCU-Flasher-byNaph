@@ -1,6 +1,7 @@
 """Steady-state current drawn by the supported passive loads on a DC supply."""
 
 from collections import defaultdict
+from functools import cached_property
 from math import inf, sqrt
 
 from .circuit import solve
@@ -39,16 +40,28 @@ class DCLoad:
                 pending.append(neighbor)
         self.branches = tuple(branch for branch in branches if ground in reachable and branch[0] in reachable)
         self.nodes = {node: row for row, node in enumerate(sorted(reachable - {positive, ground}))}
-        self._sample = (None, None)
-        self._linear = None if any(drop for _, _, _, drop in self.branches) else self._amps_at(1.0)
+        self._samples = {}
+
+    @cached_property
+    def _linear(self):
+        """The conductance of a circuit without diodes, or None."""
+        return None if any(drop for _, _, _, drop in self.branches) else self._amps_at(1.0)
 
     def _amps_at(self, volts):
-        if self._sample[0] != volts:
+        if volts not in self._samples:
             end = lambda node: (self.nodes.get(node), volts if node == self.positive else 0.0)
             _, _, amps = solve(len(self.nodes), [(*end(a), *end(b), siemens, drop) for a, b, siemens, drop in self.branches])
-            self._sample = volts, max(0.0, sum(((a == self.positive) - (b == self.positive)) * flow
-                                               for (a, b, *_), flow in zip(self.branches, amps)))
-        return self._sample[1]
+            self._samples[volts] = max(0.0, sum(((a == self.positive) - (b == self.positive)) * flow
+                                                for (a, b, *_), flow in zip(self.branches, amps)))
+        return self._samples[volts]
+
+    def same_as(self, other) -> bool:
+        """Whether this is the same circuit, so that what the other one worked out still holds."""
+        return (self.positive, self.ground, self.branches) == (other.positive, other.ground, other.branches)
+
+    def fits(self, volts, max_amps) -> bool:
+        """Whether the circuit takes no more than this at any voltage up to here. A smaller voltage drives less."""
+        return not self.short and self._amps_at(volts) <= max_amps
 
     def limit(self, setpoint, max_amps, max_watts, extra_conductance=0.0):
         """The voltage, the current and what limits them, and the current that the circuit would take without a limit."""

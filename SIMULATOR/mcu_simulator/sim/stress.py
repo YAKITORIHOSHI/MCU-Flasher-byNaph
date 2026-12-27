@@ -56,7 +56,7 @@ def stress_readings(engine):
     known_rails = {pair: next(iter(values)) for pair, values in engine.power_rails.items()
                    if len(values) == 1 and pair[0] != pair[1]}
     alternating = {(hub.term_net[(part.id, "V~")], hub.term_net[(part.id, "GND")]): (
-                       max(volts for volts, _ in part.waves), min(volts for volts, _ in part.waves))
+                       max(part.levels), min(part.levels))
                    for part in engine.parts.values() if isinstance(part, ACSupply) and part.peak}
 
     readings = {}
@@ -109,31 +109,31 @@ def stress_readings(engine):
             feeding_pins(branch)
         if part.KIND == "resistor":
             for branch in hub.part_branches.get(uid, ()):
-                record(uid, "Overheating", "Resistor", branch.mean(lambda volts, amps: volts * amps),
+                record(uid, "Overheating", "Resistor", branch.means[2],
                        .8 * part.props["watts"], part.props["watts"], "W")
         elif isinstance(part, RESISTIVE_SENSORS):
             for branch in hub.part_branches.get(uid, ()):
-                record(uid, "Overheating", "Sensor", branch.mean(lambda volts, amps: volts * amps) * 1000,
+                record(uid, "Overheating", "Sensor", branch.means[2] * 1000,
                        800 * part.WATTS, 1000 * part.WATTS, "mW")
         elif isinstance(part, MotorPart):
             for branch in hub.part_branches.get(uid, ()):
-                record(uid, "Overvoltage", "Motor", abs(branch.mean(lambda volts, amps: volts)), part.WARN_VOLTS, part.MOST_VOLTS, "V")
+                record(uid, "Overvoltage", "Motor", abs(branch.means[0]), part.WARN_VOLTS, part.MOST_VOLTS, "V")
                 feeding_pins(branch)
         elif part.KIND in ("led", "rgbled", "seven-segment"):
             most = part.props.get("most_ma", 20)
             for branch in hub.part_branches.get(uid, ()):
                 pin = next(pin for pin in branch.pins if pin in part.LIGHTS)
                 name = part.LABEL if part.KIND == "led" else f"{pin} channel" if part.KIND == "rgbled" else f"Segment {pin}"
-                record(uid, "Overcurrent", name, branch.mean(lambda volts, amps: amps) * 1000, most, 1.5 * most, "mA")
+                record(uid, "Overcurrent", name, branch.means[1] * 1000, most, 1.5 * most, "mA")
                 record(uid, "Peak overcurrent", name, branch.peak(lambda volts, amps: amps) * 1000, 6 * most, 8 * most, "mA")
                 record(uid, "Reverse voltage", name, branch.peak(lambda volts, amps: -volts), 4, 5, "V")
         elif isinstance(part, DiodePart):
             watts = 0.0
             for branch in hub.part_branches.get(uid, ()):
                 if part.REVERSE_VOLTS is None:
-                    watts += branch.mean(lambda volts, amps: volts * amps)
+                    watts += branch.means[2]
                 else:
-                    record(uid, "Overcurrent", "Diode", branch.mean(lambda volts, amps: amps) * 1000,
+                    record(uid, "Overcurrent", "Diode", branch.means[1] * 1000,
                            part.RATED_AMPS * 1000, part.RATED_AMPS * 1500, "mA")
                     record(uid, "Reverse voltage", "Diode", branch.peak(lambda volts, amps: -volts),
                            .9 * part.REVERSE_VOLTS, part.REVERSE_VOLTS, "V")
@@ -155,7 +155,7 @@ def stress_readings(engine):
         elif isinstance(part, Transistor):
             path, name = part.path(), part.LABEL.split(" ")[0]
             if path is not None:
-                record(uid, "Overcurrent", name, path.mean(lambda volts, amps: amps), getattr(part, "WARN_AMPS", part.MOST_AMPS), part.MOST_AMPS, "A")
+                record(uid, "Overcurrent", name, path.means[1], getattr(part, "WARN_AMPS", part.MOST_AMPS), part.MOST_AMPS, "A")
                 record(uid, "Overvoltage", name, path.peak(lambda volts, amps: volts), .9 * part.MOST_VOLTS, part.MOST_VOLTS, "V")
             if isinstance(part, Warms):
                 record(uid, "Overheating", name, part.celsius, 100.0, 400.0, "°C")
@@ -165,11 +165,11 @@ def stress_readings(engine):
                 if branch.index == 0 and isinstance(part, NmosPart):
                     record(uid, "Gate voltage", name, branch.peak(lambda volts, amps: abs(volts)), .9 * part.MOST_GATE_VOLTS, part.MOST_GATE_VOLTS, "V")
                 elif branch.index == 0 and not isinstance(part, Warms):
-                    record(uid, "Base current", name, branch.mean(lambda volts, amps: amps) * 1000, 80, 150, "mA")
+                    record(uid, "Base current", name, branch.means[1] * 1000, 80, 150, "mA")
         elif isinstance(part, OptocouplerIC):
             for branch in hub.part_branches.get(uid, ()):
                 name = ("LED", "Transistor")[branch.index]
-                record(uid, "Overcurrent", name, branch.mean(lambda volts, amps: amps) * 1000, 40, 60, "mA")
+                record(uid, "Overcurrent", name, branch.means[1] * 1000, 40, 60, "mA")
                 worst = (3.0, 6.0) if branch.index == 0 else (25.0, 30.0)
                 record(uid, *(("Reverse voltage", name, branch.peak(lambda volts, amps: -volts)) if branch.index == 0 else
                               ("Overvoltage", name, branch.peak(lambda volts, amps: volts))), *worst, "V")
@@ -183,7 +183,7 @@ def stress_readings(engine):
                 for branch in hub.part_branches.get(uid, ()):
                     if branch.index in part.switches:
                         record(uid, "Overcurrent", part.terminals()[branch.pins[0]]["label"],
-                               branch.mean(lambda volts, amps: amps), most, 3 * most, "A")
+                               branch.means[1], most, 3 * most, "A")
             elif isinstance(part, RelayPart):
                 for name in part.names:
                     record(uid, "Overcurrent", f"Contact COM{name}", abs(engine.measure().edge((uid, f"COM{name}")).mean()),

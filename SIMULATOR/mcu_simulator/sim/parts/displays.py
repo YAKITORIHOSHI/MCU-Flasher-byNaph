@@ -325,7 +325,7 @@ class Hd44780Part(PoweredPart):
         branch = next(iter(self.hub.part_branches.get(self.id, ())), None)
         if branch is None or not self.hub.live:
             return 0.0
-        return min(1.0, max(0.0, branch.mean(lambda volts, amps: amps)) / self.LIGHT_AMPS) ** .5  # as the eye sees it
+        return min(1.0, max(0.0, branch.means[1]) / self.LIGHT_AMPS) ** .5  # as the eye sees it
 
     @property
     def _contrast_volts(self) -> float | None:

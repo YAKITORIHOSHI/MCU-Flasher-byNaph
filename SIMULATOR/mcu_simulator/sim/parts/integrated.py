@@ -67,7 +67,9 @@ class DCSupply(Part):
         return None, None
 
     def refresh_load(self, parts):
-        self._load = DCLoad(self.id, parts, self.hub.term_net, behind=self.hub.loads_behind())
+        load = DCLoad(self.id, parts, self.hub.term_net, behind=self.hub.loads_behind())
+        if not load.same_as(self._load):
+            self._load = load
         self.on_prop(None, None)
 
     def set_load_conductance(self, conductance):
@@ -134,7 +136,8 @@ class ACSupply(Part):
         self._swept = 0
         self.phase = 0
         self.ordered = True  # whether its steps come at their own time
-        self.waves = ()  # (volts, amps) in each step of a cycle
+        self.levels = ()  # the volts in each step of a cycle
+        self._amps = None  # the same for the amperes that the loads would take without their capacitors
         self.on_prop(None, None)
 
     def terminals(self):
@@ -147,35 +150,48 @@ class ACSupply(Part):
     def pin_drive(self, pin):
         if pin == "GND":
             return 0, None
-        if self.waves:
-            volts = self.waves[self.phase][0]
+        if self.levels:
+            volts = self.levels[self.phase]
             return int(volts > 0), volts
         return None, None
 
     def refresh_load(self, parts):
         line, neutral = (self.hub.term_net.get((self.id, pin)) for pin in ("V~", "GND"))
         parts = tuple(parts)
-        self._loads = tuple(DCLoad(self.id, parts, self.hub.term_net, rail=rail, behind=self.hub.loads_behind())
-                            for rail in ((line, neutral), (neutral, line)))
+        loads = tuple(DCLoad(self.id, parts, self.hub.term_net, rail=rail, behind=self.hub.loads_behind())
+                      for rail in ((line, neutral), (neutral, line)))
+        self._loads = tuple(before if load.same_as(before) else load for load, before in zip(loads, self._loads))
         self.on_prop(None, None)
 
     def on_prop(self, name, value):
-        previous = self.waves
-        self.waves = ()
-        self.mode = ""
+        previous = self.levels
+        self.levels, self._amps, self.mode = (), None, ""
         if self.props["enabled"] and self.live:
-            waves = []
+            targets = self._targets
             self.mode = "AC"
-            for target in self._targets:
-                volts, amps, mode, _ = self._loads[target < 0].limit(abs(target), self._peak_amps, inf)
-                if mode == "CC":
-                    self.mode = mode
-                waves.append((round(copysign(volts, target), 6), amps))
-            self.waves = tuple(waves)
+            # What the top of the wave can have, every other step can have too. So the usual circuit is solved twice and not 40 times.
+            if all(load.fits(max(targets), self._peak_amps) for load in self._loads):
+                self.levels = tuple(round(target, 6) for target in targets)
+            else:
+                steps = [self._step(target) for target in targets]
+                self.levels = tuple(round(copysign(volts, target), 6) for (volts, *_), target in zip(steps, targets))
+                self._amps = tuple(amps for _, amps, *_ in steps)
+                if any(mode == "CC" for *_, mode, _ in steps):
+                    self.mode = "CC"
         if self.hub and name == "enabled":
             self.hub.load_changed()
-        if self.hub and self.waves != previous:
+        if self.hub and self.levels != previous:
             self.hub.outputs_changed(self.id, ("V~",))
+
+    def _step(self, target) -> tuple:
+        return self._loads[target < 0].limit(abs(target), self._peak_amps, inf)
+
+    @property
+    def waves(self) -> tuple:
+        """(volts, amps) in each step of a cycle."""
+        if self.levels and self._amps is None:
+            self._amps = tuple(self._step(target)[1] for target in self._targets)
+        return tuple(zip(self.levels, self._amps or ()))
 
     @property
     def _targets(self) -> tuple:
@@ -188,13 +204,13 @@ class ACSupply(Part):
 
     @property
     def peak(self) -> float:
-        return max((abs(volts) for volts, _ in self.waves), default=0.0)
+        return max(map(abs, self.levels), default=0.0)
 
     def on_clock_reset(self):
         self._angle, self.phase = 0.0, 0
 
     def tick(self, dt, cycles):
-        if not self.waves:
+        if not self.levels:
             return
         angle = self._angle + dt * self.props["frequency"]
         first, last = int(self._angle * AC_PHASES) + 1, int(angle * AC_PHASES)

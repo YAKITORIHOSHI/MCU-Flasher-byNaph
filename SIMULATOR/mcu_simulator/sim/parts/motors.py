@@ -48,7 +48,8 @@ class MotorPart(Part):
         return (("M+", "M-", self._ohms, 0.0),)
 
     def _mean(self, reading) -> float:
-        return sum(branch.mean(reading) for branch in self.hub.part_branches.get(self.id, ())) if self.live and not self.broken else 0.0
+        """Its volts (0) or amperes (1)."""
+        return sum(branch.means[reading] for branch in self.hub.part_branches.get(self.id, ())) if self.live and not self.broken else 0.0
 
     @property
     def rpm(self) -> float:
@@ -72,7 +73,7 @@ class MotorPart(Part):
                 self.hub.resistance_changed(self.id)
 
     def tick(self, dt, cycles):
-        volts = self._mean(lambda volts, amps: volts)
+        volts = self._mean(0)
         if not volts and not self._own_volts:
             return
         settled = copysign(max(0.0, abs(volts) - self.IDLE_AMPS * self.OHMS), volts)
@@ -86,7 +87,7 @@ class MotorPart(Part):
 
     def state(self):
         return {"rpm": self.rpm if self.live and not self.broken else 0.0, "angle": self.angle,
-                "volts": self._mean(lambda volts, amps: volts), "amps": self._mean(lambda volts, amps: amps)}
+                "volts": self._mean(0), "amps": self._mean(1)}
 
 
 class GearmotorPart(MotorPart):

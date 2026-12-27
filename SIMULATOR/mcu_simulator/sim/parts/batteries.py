@@ -30,7 +30,7 @@ class BatteryPart(Part):
     @property
     def amps(self) -> float:
         """What it delivers, or below zero what others push into it."""
-        return sum(branch.mean(lambda volts, amps: amps) for branch in self.hub.part_branches.get(self.id, ())) if self.live else 0.0
+        return sum(branch.means[1] for branch in self.hub.part_branches.get(self.id, ())) if self.live else 0.0
 
     def state(self):
         amps = self.amps

@@ -165,7 +165,7 @@ class StepperPart(Part):
     def _look(self, cycles):
         pulls = [0.0, 0.0, 0.0, 0.0]
         for branch in self.hub.part_branches.get(self.id, ()) if self.live and not self.broken else ():
-            if (volts := abs(branch.mean(lambda volts, amps: volts))) >= self.MOVES_AT:
+            if (volts := abs(branch.means[0])) >= self.MOVES_AT:
                 pulls[branch.index] = round(min(1.0, volts / 5), 1)
         self.rotor.energize(tuple(pulls), cycles)
 
@@ -248,7 +248,7 @@ class StepperDriverPart(PoweredPart):
 
     def strain(self, engine):
         for branch in self.hub.part_branches.get(self.id, ()):
-            yield "Overcurrent", f"Output {branch.pins[0]}", branch.mean(lambda volts, amps: amps) * 1000, 500, 800, "mA"
+            yield "Overcurrent", f"Output {branch.pins[0]}", branch.means[1] * 1000, 500, 800, "mA"
 
     def state(self):
         return {"powered": self.live and self.powered, "on": self.lit}

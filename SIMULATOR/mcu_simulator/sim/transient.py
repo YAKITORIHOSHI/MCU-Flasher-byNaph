@@ -93,6 +93,8 @@ class Charging:
         self._terms = [(*end(branch.a), *end(branch.b), branch.drop, branch.store) for branch in self.branches]
         self._base = [LEAK_SIEMENS] * self._size
         self._rest = [0.0] * self._size
+        self._last = {row for index, (other, *_) in self._controls.items() for term in (self._terms[index], self._terms[other])
+                      for row in (term[0], term[2]) if row is not None}  # as in `sim/circuit.py::solve`
         for row, siemens, volts in loads:
             self._base[row] += siemens
             self._rest[row] += siemens * volts
@@ -143,7 +145,7 @@ class Charging:
                         matrix[row][c] += sign
                     if d is not None:
                         matrix[row][d] -= sign
-        found = self._matrices[step, conducting] = invert(matrix), siemens, span
+        found = self._matrices[step, conducting] = invert(matrix, self._last), siemens, span
         return found
 
     def _sources(self, now) -> list:

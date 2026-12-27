@@ -672,7 +672,7 @@ class CircuitScene(QGraphicsScene):
         half = 0
         for uid, item in self.part_items.items():
             supply = item.part
-            if not isinstance(supply, ACSupply) or not supply.waves:
+            if not isinstance(supply, ACSupply) or not supply.levels:
                 continue
             half = int(2 * self._elapsed * min(supply.props["frequency"], 1000) ** (1 / 3) / 2.6) % 2
             line, neutral = ((uid, pin) for pin in supply.terminals())

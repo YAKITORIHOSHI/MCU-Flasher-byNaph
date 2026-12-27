@@ -26,7 +26,7 @@ class DiodePart(Part):
         """The current now, forward and backward, in amperes."""
         amps = {"A": 0.0, "K": 0.0}
         for branch in self.hub.part_branches.get(self.id, ()) if self.live and not self.broken else ():
-            amps[branch.pins[0]] += branch.mean(lambda volts, amps: amps)
+            amps[branch.pins[0]] += branch.means[1]
         return amps["A"], amps["K"]
 
     def state(self):

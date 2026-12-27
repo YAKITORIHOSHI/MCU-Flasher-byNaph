@@ -104,10 +104,21 @@ class Net:
         self.loose: tuple[float, float] | None = None  # the voltages it drifts between while nothing holds it
 
 
+def _sums(flow) -> tuple:
+    """The volts, amperes and watts of one step, over its time."""
+    volts = amps = watts = 0.0
+    for share, across, through in flow:
+        volts += share * across
+        amps += share * through
+        watts += share * across * through
+    return volts, amps, watts
+
+
 class Branch:
     """One conducting path of a part between two nets."""
 
-    __slots__ = ("a", "b", "siemens", "drop", "part", "pins", "index", "flows", "store", "seen", "on", "control", "mates")
+    __slots__ = ("a", "b", "siemens", "drop", "part", "pins", "index", "_flows", "store", "seen", "on", "control", "mates",
+                 "_means")
 
     def __init__(self, a, b, conductor, part, index):
         self.a, self.b, self.part, self.index = a, b, part, index
@@ -119,8 +130,17 @@ class Branch:
         self.store = part if part and part.STORES and index == 0 else None
         self.siemens = 0.0 if self.store else 1 / ohms
         self.on = part.switches.get(index, 1) if part else 1  # 0 while a transistor is off, or its (duty, frequency)
-        self.flows = ()  # for each step of an AC cycle, or just one: [(share of the time, volts, amps), ...]
+        self.flows = ()
         self.seen = deque(maxlen=64)  # the latest of them: (start, length or None until the next, flow, what drove it)
+
+    @property
+    def flows(self):
+        """For each step of an AC cycle, or just one: [(share of the time, volts, amps), ...]"""
+        return self._flows
+
+    @flows.setter
+    def flows(self, flows):
+        self._flows, self._means = flows, None
 
     def record(self, flow, phase, start, drives, length=None):
         if phase is None:
@@ -136,7 +156,11 @@ class Branch:
             self.seen.clear()
             if len(self.flows) != AC_PHASES:
                 self.flows = [flow] * AC_PHASES
-            self.flows[phase] = flow
+            elif self._means is not None:
+                # Several parts ask for the averages after every step, so only what this step changes is counted again.
+                before, now, steps = _sums(self._flows[phase]), _sums(flow), len(self._flows)
+                self._means = None if not phase else tuple([mean + (new - old) / steps for mean, old, new in zip(self._means, before, now)])
+            self._flows[phase] = flow
 
     def lately(self, now) -> list:
         """What a meter sees as [(share of the time, volts, amps), ...].
@@ -166,6 +190,14 @@ class Branch:
             passed[id(flow)] = flow, held + length, rested + whole - length  # a full capacitor rests until the next change
         return [piece for flow, held, rested in passed.values() for piece in (
             *((share * held / span, volts, amps) for share, volts, amps in flow), (rested / span, *flow[-1][1:]))]
+
+    @property
+    def means(self) -> tuple:
+        """The average volts, amperes and watts over time."""
+        if self._means is None:
+            steps = [_sums(flow) for flow in self._flows]
+            self._means = tuple([sum(step[index] for step in steps) / max(1, len(steps)) for index in range(3)])
+        return self._means
 
     def mean(self, reading):
         """The average of ``reading(volts, amps)`` over time."""
@@ -1092,7 +1124,7 @@ class PinHub:
         """The same, or below zero what the net takes in."""
         if net.source is None or net.shorted:
             return 0.0
-        return sum(branch.mean(lambda volts, amps: amps) * (1 if branch.a is net else -1)
+        return sum(branch.means[1] * (1 if branch.a is net else -1)
                    for branch in self._branches.get(net.nid, ()))
 
     def pin_voltage(self, pin_num) -> float:
@@ -1150,7 +1182,7 @@ class PinHub:
         seen = [volts for flow in branch.flows for _, volts, _ in flow]
         if not seen:  # it was driven until now, so only a capacitor there can tell
             return (branch.a.analog or 0.0) if branch.a in self._charging_nets else 0.0
-        volts = branch.mean(lambda volts, amps: volts)
+        volts = branch.means[0]
         # shortcut: a supply that drops out in every wave counts with its lowest voltage, so its peaks damage nothing.
         return volts if min(seen) > .8 * volts else max(0.0, min(seen))
 

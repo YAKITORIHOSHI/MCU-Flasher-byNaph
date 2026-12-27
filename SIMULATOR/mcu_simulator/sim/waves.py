@@ -32,7 +32,7 @@ class Wave:
 
     def step(self) -> None:
         """Bring the circuit to the supply's present step."""
-        gives = self.supply.waves, self.supply.props["frequency"]
+        gives = self.supply.levels, self.supply.props["frequency"]
         if gives != self.gives:
             self.disturb()
             self.gives = gives

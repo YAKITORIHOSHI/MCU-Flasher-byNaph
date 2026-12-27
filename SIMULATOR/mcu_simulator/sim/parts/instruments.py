@@ -185,7 +185,7 @@ class OscilloscopePart(Part):
             self._note(pin_name, net, cycles)
 
     def on_swing(self, supply):
-        volts = [volts for volts, _ in supply.waves] or [0.0]
+        volts = supply.levels or [0.0]
         most = STEP * (max(volts) - min(volts))
         # shortcut: with two alternating supplies in one circuit, a fast one's steps also mark what the other moves.
         for pin in self.CHANNELS if self.grounded else ():

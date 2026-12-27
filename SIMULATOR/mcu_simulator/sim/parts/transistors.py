@@ -33,16 +33,20 @@ class Transistor(Part):
     @property
     def amps(self) -> float:
         path = self.path() if self.live else None
-        return path.mean(lambda volts, amps: amps) if path else 0.0
+        return path.means[1] if path else 0.0
 
     @property
     def watts(self) -> float:
-        return sum(branch.mean(lambda volts, amps: volts * amps) for branch in self.hub.part_branches.get(self.id, ())) if self.live else 0.0
+        return sum(branch.means[2] for branch in self.hub.part_branches.get(self.id, ())) if self.live else 0.0
 
     def on_current(self, pins, flow, strength, nominal, cycles):
         if pins != self.conductors()[self.LOAD][:2]:
             return
-        siemens = sum(share * amps / volts for share, volts, amps in flow if amps > 1e-9 and volts > 1e-9)
+        if (path := self.path()) is not None and len(path.flows) > 1:  # behind an AC supply it opens and closes with every wave
+            volts, amps, _ = path.means
+            siemens = amps / volts if amps > 1e-9 and volts > 1e-9 else 0.0
+        else:
+            siemens = sum(share * amps / volts for share, volts, amps in flow if amps > 1e-9 and volts > 1e-9)
         if abs(siemens - self.lets_through) > .02 * max(siemens, self.lets_through):
             self.lets_through, self.hub.turned = siemens, True
 
@@ -51,7 +55,7 @@ class Transistor(Part):
 
     def state(self):
         path = self.path() if self.live else None
-        return {"amps": self.amps, "volts": path.mean(lambda volts, amps: volts) if path else 0.0, "watts": self.watts}
+        return {"amps": self.amps, "volts": path.means[0] if path else 0.0, "watts": self.watts}
 
 
 class NpnPart(Transistor):

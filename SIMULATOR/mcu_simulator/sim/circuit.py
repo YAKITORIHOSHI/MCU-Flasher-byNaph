@@ -32,15 +32,16 @@ def solve(size, branches, loads=(), controls=None, *, leak=LEAK_SIEMENS):
     """
     controls = controls or {}
     # shortcut: a diode is a fixed drop and a slope, use SPICE models for part-specific curves.
-    base = [[0.0] * (size + 1) for _ in range(size)]
-    for row in range(size):
-        base[row][row] = leak
+    base, rest = [{row: leak} for row in range(size)], [0.0] * size
     for row, siemens, volts in loads:
         base[row][row] += siemens
-        base[row][size] += siemens * volts
+        rest[row] += siemens * volts
+    # The nodes around a transistor's control go last and in their own order. Everything before them only has resistors.
+    last = {row for index, (other, *_) in controls.items() for branch in (branches[index], branches[other])
+            for row in (branch[0], branch[2]) if row is not None}
     conducting = [0 if index in controls else drop <= 0 for index, (*_, drop) in enumerate(branches)]
     for attempt in range(80):
-        matrix = [row[:] for row in base]
+        matrix, pushed = [row.copy() for row in base], rest[:]
         for index, ((a, volts_a, b, volts_b, siemens, drop), on) in enumerate(zip(branches, conducting)):
             if not on:
                 continue
@@ -49,24 +50,24 @@ def solve(size, branches, loads=(), controls=None, *, leak=LEAK_SIEMENS):
                 c, volts_c, d, volts_d, _, _ = branches[other]
                 for row, sign in ((a, 1), (b, -1)):
                     if row is not None:
-                        matrix[row][size] -= sign * siemens * (volts_c - volts_d - volts)
-                        if c is not None:
-                            matrix[row][c] += sign * siemens
-                        if d is not None:
-                            matrix[row][d] -= sign * siemens
+                        pushed[row] -= sign * siemens * (volts_c - volts_d - volts)
+                        for col, value in ((c, sign * siemens), (d, -sign * siemens)):
+                            if col is not None:
+                                matrix[row][col] = matrix[row].get(col, 0.0) + value
+                                matrix[col].setdefault(row, 0.0)  # `decompose` finds a column by its row
                 continue
             push = siemens * (volts_a - volts_b - drop)
             if a is not None:
                 matrix[a][a] += siemens
-                matrix[a][size] -= push
+                pushed[a] -= push
                 if b is not None:
-                    matrix[a][b] -= siemens
+                    matrix[a][b] = matrix[a].get(b, 0.0) - siemens
             if b is not None:
                 matrix[b][b] += siemens
-                matrix[b][size] += push
+                pushed[b] += push
                 if a is not None:
-                    matrix[b][a] -= siemens
-        nodes = _eliminate(matrix, size)
+                    matrix[b][a] = matrix[b].get(a, 0.0) - siemens
+        nodes = substitute(decompose(matrix, last), pushed)
         across = [volts_a + (0.0 if a is None else nodes[a]) - volts_b - (0.0 if b is None else nodes[b])
                   for a, volts_a, b, volts_b, _, _ in branches]
         wanted = [branch[5] <= 0 or volts > branch[5] + 1e-9 for branch, volts in zip(branches, across)]
@@ -87,23 +88,55 @@ def solve(size, branches, loads=(), controls=None, *, leak=LEAK_SIEMENS):
     return nodes, across, amps
 
 
-def invert(matrix):
+def invert(matrix, last=()):
     """The inverse of such a matrix, for a circuit that is solved many times with other voltages."""
     size = len(matrix)
-    columns = [_eliminate([[*row, float(index == col)] for index, row in enumerate(matrix)], size) for col in range(size)]
+    rows = [{col: value for col, value in enumerate(row) if value or matrix[col][index]} for index, row in enumerate(matrix)]
+    steps = decompose(rows, last)
+    columns = []
+    for col in range(size):
+        pushed = [0.0] * size
+        pushed[col] = 1.0
+        columns.append(substitute(steps, pushed))
     return [list(row) for row in zip(*columns)]
 
 
-def _eliminate(matrix, size):
-    """Gaussian elimination. Every row holds the conductances at one node, so the diagonal is never zero."""
-    for col, row in enumerate(matrix):
-        for lower in matrix[col + 1:]:
-            if lower[col]:
-                factor = lower[col] / row[col]
-                for j in range(col + 1, size + 1):
-                    lower[j] -= factor * row[j]
-    nodes = [0.0] * size
-    for i in reversed(range(size)):
-        row = matrix[i]
-        nodes[i] = (row[size] - sum(row[j] * nodes[j] for j in range(i + 1, size))) / row[i]
-    return nodes
+def decompose(rows, last=()) -> list:
+    """Gaussian elimination of a sparse matrix, as steps for `substitute`. ``rows`` holds {column: value} and is used up.
+
+    Every row holds the conductances at one node, so the diagonal is never zero. A node leads to two or three others, also
+    in a large circuit. As in SPICE, the node with the fewest neighbors goes first, which keeps nearly every other place in
+    the matrix empty, so the work grows with the number of parts and not with its cube. The rows in ``last`` wait for the end.
+    """
+    steps, waiting = [], [row for row in range(len(rows)) if row not in last]
+    ends = sorted(last, reverse=True)
+    while waiting or ends:
+        if waiting:
+            pivot = min(waiting, key=lambda row: len(rows[row]))
+            waiting.remove(pivot)
+        else:
+            pivot = ends.pop()
+        upper = rows[pivot]
+        diagonal, lower = upper.pop(pivot), []
+        for row in upper:
+            other = rows[row]
+            if factor := other.pop(pivot) / diagonal:
+                lower.append((row, factor))
+            for col, value in upper.items():
+                other[col] = other.get(col, 0.0) - factor * value
+        steps.append((pivot, diagonal, lower, tuple(upper.items())))
+    return steps
+
+
+def substitute(steps, pushed) -> list:
+    """The voltages that these currents, one for each node, lead to. ``pushed`` is changed."""
+    for pivot, _, lower, _ in steps:
+        if amps := pushed[pivot]:
+            for row, factor in lower:
+                pushed[row] -= factor * amps
+    for pivot, diagonal, _, upper in reversed(steps):
+        volts = pushed[pivot]
+        for col, value in upper:
+            volts -= value * pushed[col]
+        pushed[pivot] = volts / diagonal
+    return pushed
