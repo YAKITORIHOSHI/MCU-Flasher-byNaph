@@ -241,6 +241,8 @@ def main() -> int:
         interface_factor = prepare_interface_size()
         register_preview_scheme()
         app = QApplication.instance() or QApplication(sys.argv)
+        from main.qt.window_frame import frame_message_boxes
+        frame_message_boxes()
         settle_interface_size(app, interface_factor)
         _startup_mark("qapplication")
         from main.qt.garbage_collection import install_gui_garbage_collector

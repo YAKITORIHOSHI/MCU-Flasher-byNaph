@@ -47,6 +47,8 @@ def application(arguments: list[str]) -> QApplication:
         import ctypes
         ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID(host.APP_ID)
     app = QApplication(arguments)
+    from main.qt.window_frame import frame_message_boxes
+    frame_message_boxes()
     app.setApplicationName("MCU Simulator")
     app.setOrganizationName("Naph")
     app.setDesktopFileName(host.DESKTOP_FILE)

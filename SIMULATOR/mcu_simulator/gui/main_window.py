@@ -45,6 +45,7 @@ from gui.wireless import open_board_page
 from main.core.constants import MONITOR_BAUD_RATES
 from main.core.simulator_link import listen_for_flasher
 from main.qt.sketch_tools.wiring_theme import drawing_theme
+from main.qt.window_frame import FramedWindow, TitleBar, frame_window
 from sim.avr.machine import ATmega328P, UNO_VCC
 from sim.engine import EngineThread, SimulatorEngine
 from sim.esp_link import Air
@@ -133,13 +134,14 @@ class EngineBridge(QObject):
             self._rx.pop(board_id, None)
 
 
-class MainWindow(QMainWindow):
+class MainWindow(FramedWindow, QMainWindow):
     _folder_looked = Signal(object, bool)
     _project_windows = set()
 
     def __init__(self, initial_firmware: str | None = None, initial_board: str = "uno", project=None):
         super().__init__()
         self.setWindowTitle("MCU Simulator BETA")
+        self.setMenuWidget(frame_window(self, TitleBar(self)))
         self.resize(1480, 900)
         self.setMinimumSize(1120, 660)
 
@@ -2340,6 +2342,7 @@ class MainWindow(QMainWindow):
     def paintEvent(self, event) -> None:
         from main.qt.glass import paint_scene
         paint_scene(self, self._glass_panes())
+        self.finish_frame()
 
     def resizeEvent(self, event) -> None:
         super().resizeEvent(event)

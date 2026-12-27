@@ -45,7 +45,7 @@ from PySide6.QtGui import (
 )
 # pyrefly: ignore [missing-import]
 from PySide6.QtWidgets import (
-    QMainWindow, QWidget, QVBoxLayout, QSplitter,
+    QMainWindow, QMenuBar, QWidget, QVBoxLayout, QSplitter,
     QTabWidget, QStatusBar, QLabel, QProgressBar, QApplication,
     QMessageBox, QSizePolicy,
 )
@@ -56,6 +56,7 @@ from main.qt.responsive import active_screen, work_area, clamp_window, ScreenWat
 from main.qt.glass import (PaneContainer, PaneStack, PaneTabs, bar_pane, invalidate_scene, paint_scene,
                            pane_for, pane_gutters, pane_radius)
 from main.qt.taskbar import window_hidden, window_shown
+from main.qt.window_frame import FramedWindow, TitleBar, frame_window
 
 # ── Project root resolution ───────────────────────────────────────────────────
 _this_file = Path(__file__).resolve()
@@ -135,7 +136,7 @@ def _reading_line_height(output) -> int:
     return max(24, metrics.lineSpacing() + margin + 2 * output.frameWidth() + scrollbar + 1)
 
 
-class MCUMainWindow(QMainWindow):
+class MCUMainWindow(FramedWindow, QMainWindow):
     """
     Main application window for MCU Flasher (PySide6).
 
@@ -262,6 +263,8 @@ class MCUMainWindow(QMainWindow):
     def _setup_window(self) -> None:
         self.setWindowTitle("MCU Flasher")
         self.setWindowFlag(Qt.WindowType.WindowMaximizeButtonHint, True)
+        # The app's own title bar, with the Flavour menu in it, where the system's was.
+        self.setMenuWidget(frame_window(self, TitleBar(self)))
 
         # Logical work-area bounds permit compact and portrait desktops.
         screen = self._get_active_screen()
@@ -273,6 +276,7 @@ class MCUMainWindow(QMainWindow):
 
     def paintEvent(self, event) -> None:
         paint_scene(self, self._glass_panes())
+        self.finish_frame()
 
     def _glass_panes(self) -> list:
         """The sheets of glass, each under a widget that paints no background of its own."""
@@ -976,7 +980,7 @@ class MCUMainWindow(QMainWindow):
 
     def _setup_flavour_menu(self) -> None:
         """Flavour, Arduino IDE's Tools options for the selected board, kept with this sketch."""
-        menu_bar = self.menuBar()
+        menu_bar = self._menu_bar = QMenuBar(self.title_bar)
         menu_bar.setNativeMenuBar(False)
         menu_bar.setObjectName("workspace-menu-bar")
 
@@ -987,6 +991,11 @@ class MCUMainWindow(QMainWindow):
         menu_bar.addMenu(self._flavour_menu)
         # Built when it opens: the board, the sketch and their options are read then.
         self._flavour_menu.aboutToShow.connect(self._populate_flavour_menu)
+        self.title_bar.add(menu_bar)
+
+    def menuBar(self):
+        """The menu inside the title bar; Qt's own would put a new, empty one in the bar's place."""
+        return self._menu_bar
 
     def _populate_flavour_menu(self) -> None:
         from PySide6.QtGui import QActionGroup, QFont

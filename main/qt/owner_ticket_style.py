@@ -17,6 +17,7 @@ from main.qt.circular_spinner import CircularSpinner
 from main.qt.icons import icon
 from main.qt.responsive import ScreenWatcher, clamp_window, fit_dialog
 from main.qt.setup_components import VectorGlyph
+from main.qt.window_frame import FramedDialog
 
 SHADOW_OFFSET = 7
 
@@ -651,7 +652,7 @@ def offer_native_close(window) -> None:
         pass
 
 
-class PortalDialog(QDialog):
+class PortalDialog(FramedDialog, QDialog):
     """Developer dialogs share a solid paper surface and neobrutalist controls."""
 
     def __init__(self, parent=None, *, preferred=(880, 740)):
@@ -670,6 +671,22 @@ class PortalDialog(QDialog):
         fit_dialog(self, preferred=preferred, minimum=(360, 300))
         clamp_window(self)
         self._screen_watcher = ScreenWatcher(self)
+
+    @staticmethod
+    def title_colors():
+        return "#141414", "#ffe65c"
+
+    def paintEvent(self, _event):
+        """Paper with an ink outline and square corners, and an ink line under the title."""
+        painter = QPainter(self)
+        painter.fillRect(self.rect(), QColor("#fffdf5"))
+        painter.setPen(QPen(QColor("#141414"), 2))
+        if not self.isMaximized():
+            painter.drawRect(self.rect().adjusted(1, 1, -1, -1))
+        bar = getattr(self, "title_bar", None)
+        if bar is not None:
+            painter.drawLine(0, bar.height(), self.width(), bar.height())
+        painter.end()
 
     def showEvent(self, event):
         super().showEvent(event)
