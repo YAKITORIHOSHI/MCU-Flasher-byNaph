@@ -1,6 +1,6 @@
 # MCU Simulator: start here
 
-This folder is MCU Simulator, a PySide6 desktop app that runs Arduino sketches on a drawn circuit with an Arduino Uno, ESP32 boards and the ATtiny. It has its own skills, which say how the app must behave and where that lives in the code. They are plain Markdown, so any AI tool can read them, with or without skill support.
+This folder is MCU Simulator, a PySide6 desktop app that runs Arduino sketches on a drawn circuit with an Arduino Uno, ESP32 boards, the micro:bit and the ATtiny. It has its own skills, which say how the app must behave and where that lives in the code. They are plain Markdown, so any AI tool can read them, with or without skill support.
 
 ## Before you change anything
 
@@ -24,7 +24,7 @@ This folder is MCU Simulator, a PySide6 desktop app that runs Arduino sketches o
 | `.agents/skills/simulator-boards/SKILL.md` | Boards, pin headers, board drawings, USB plugs |
 | `.agents/skills/simulator-components/SKILL.md` | Parts such as LEDs, servos, sensors, displays, ICs and the bench supplies |
 | `.agents/skills/simulator-wiring/SKILL.md` | The circuit canvas, wires, breadboards and the Schematic tab |
-| `.agents/skills/simulator-sketches/SKILL.md` | Sketches, compiling, Play, uploads, the Uno processor, the ESP32 emulator, serial |
+| `.agents/skills/simulator-sketches/SKILL.md` | Sketches, compiling, Play, uploads, the Uno and micro:bit processors, the ESP32 emulator, serial |
 | `.agents/skills/simulator-projects/SKILL.md` | Saved projects, the file format, opening older files, undo |
 | `.agents/skills/simulator-interface/SKILL.md` | The window, tabs, panels, themes, timers, threads |
 | `.agents/skills/simulator-assistant/SKILL.md` | The AI tab, the `sim` command, and the instructions that assistants get |

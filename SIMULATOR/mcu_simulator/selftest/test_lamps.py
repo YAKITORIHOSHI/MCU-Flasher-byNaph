@@ -24,7 +24,7 @@ from gui.main_window import MainWindow
 from gui.projects import new_project
 from sim.light import DataLight
 from sim.pinhub import MCU
-from sim.power import ATTINYS, BoardPower
+from sim.power import ATTINYS, MICROBITS, BoardPower
 from sim.tools import AvrAssembler
 
 ECHO = """
@@ -65,6 +65,7 @@ def check_drawings() -> None:
         "uno": {"on": RED, "l": RED, "tx": RED, "rx": RED},
         "esp32": {"on": RED, "data": BLUE}, "esp32-devkit-v4": {"on": RED, "data": BLUE},
         "esp32s3": {"on": RED, "tx": GREEN, "rx": BLUE, "rgb": None}, "esp32c3": {"on": RED, "rgb": None},
+        **{key: {f"led{number}": RED for number in range(25)} for key in MICROBITS},
         **dict.fromkeys(ATTINYS, {})}  # a bare chip has none
     for key, lamps in BOARD_LAMPS.items():
         board = BoardItem(board_key=key)

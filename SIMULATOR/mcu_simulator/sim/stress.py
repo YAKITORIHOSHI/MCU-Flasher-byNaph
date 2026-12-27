@@ -2,7 +2,7 @@
 
 from dataclasses import dataclass
 
-from .avr.attiny import AVR_BOARDS
+from .boards import CHIP_BOARDS
 from .parts.base import PoweredPart
 from .parts.capacitors import CAPACITORS
 from .parts.diodes import DiodePart
@@ -47,7 +47,7 @@ class Stress:
 
 def pin_name(key, pin) -> str:
     """What is printed beside this pin of a board."""
-    avr = AVR_BOARDS.get(key)
+    avr = CHIP_BOARDS.get(key)
     return avr.PINS[pin].name if key in ATTINYS else f"D{pin}" if avr else f"GPIO{pin}"
 
 
@@ -226,7 +226,7 @@ def stress_readings(engine):
             limit = {"VIN": 20.0, "5V": 6.0, "3V3": 3.6}[pin]
             check_voltage(uid, input_label(key, pin), rail(hub.term_net.get((MCU, board_pin(uid, pin))), ground),
                           high, limit)
-        avr = AVR_BOARDS.get(key)
+        avr = CHIP_BOARDS.get(key)
         top = hub.logic_volts.get(uid, 5.0) if key in ATTINYS else 5.0
         for pin in avr.PINS if avr else engine.esp_boards[uid].gpio_pins:
             name = pin_name(key, pin)

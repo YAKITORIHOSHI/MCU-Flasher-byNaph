@@ -8,12 +8,14 @@ App update          MCU Flasher's shared updater, when included in this copy
 System libraries    Linux only: what Qt's window and code editor load (apt or dnf)
 Python packages     Qt with WebEngine, psutil, requests, pyserial, cryptography:
                     MCU Flasher's when it has all of them, otherwise a private copy
-Uno processor       ``prebuilt/avr-native``, one file for each Python version
+Fast processors     The Uno's in ``prebuilt/avr-native`` and the micro:bit's in
+                    ``prebuilt/arm-native``, one file for each Python version
 ESP32 emulators     ``prebuilt/qemu-<system>-amd64.zip``
 Arduino CLI         Private copy, MCU Flasher's copy, or on PATH. On Linux with
                     pyserial for the ESP32 compiler's own scripts
 Uno compiler        Arduino AVR Boards from the bundled index, and a pinned Servo zip
 ATtiny compiler     A pinned ATTinyCore archive. It uses the Uno compiler's avr-gcc
+micro:bit compiler  A pinned archive of Arduino's nRF5 core and one of the xPack ARM compiler
 ESP32 compiler      Espressif's core from the bundled index. The window asks first
 Menu entries        the applications menu, or the Start menu
 ==================  ===============================================================
@@ -58,7 +60,7 @@ ROOT = SIMULATOR.parent  # the MCU Flasher folder that holds SIMULATOR
 sys.path[:0] = [str(ROOT), str(HERE)]
 
 from sim import host  # noqa: E402
-from sim.avr import native_core_path  # noqa: E402
+from sim.native import core_path  # noqa: E402
 
 WINDOWS = host.WINDOWS
 if WINDOWS:
@@ -144,10 +146,18 @@ SERVO = ("https://downloads.arduino.cc/libraries/github.com/arduino-libraries/Se
          "d25b0d77f10a810d24876c570410f32cc3129f9cc3d0370c861a278b969b4b38")
 ATTINY_CORE = ("https://SpenceKonde.github.io/ATTinyCore/ATTinyCore-1.5.2.tar.bz2",
                "35bb47dc378daea53524eca3fa3838a350a6cf3dde0f12f0117ce636a11f8eb3")
+MICROBIT_CORE = ("https://github.com/sandeepmistry/arduino-nRF5/archive/refs/tags/0.8.0.zip",
+                 "2ef1e03b89d369a9b7e4f8544ede2037befbe7ebfbf53fff6370f3136fb726fb")
+_GCC = "https://github.com/xpack-dev-tools/arm-none-eabi-gcc-xpack/releases/download/v8.3.1-1.4/xpack-arm-none-eabi-gcc-8.3.1-1.4-"
+ARM_GCC = ((_GCC + "win32-x64.zip", "2f415819d96a50eb8f75974718e57762d1476a9f9722f4661e43b034fffe1a27") if WINDOWS else
+           (_GCC + "linux-x64.tar.gz", "31338c3b8bdb32d9082a857f6d65a57c033e7d6eba1662a30c7fb3e83ff46597"))
+# Of the ARM compiler: debuggers, manuals and the libraries for other processors than the micro:bit's Cortex-M0.
+ARM_UNUSED = re.compile(r"/(?:share|distro-info|install-tools|plugin)/|/bin/(?:[^/]*(?:gdb|gcov|gprof)|libpython)|"
+                        r"/lib(?:/gcc/arm-none-eabi/[^/]+)?/(?:arm/|thumb/(?!v6-m))|/lto1")
 AVR_CORE, ESP32_CORE = "arduino:avr@1.8.8", "esp32:esp32@3.0.7"
 ESP32_INDEX = "https://espressif.github.io/arduino-esp32/package_esp32_index.json"
 QEMU = SIMULATOR / "prebuilt" / f"qemu-{host.TAG}.zip"
-NATIVE_CORES = SIMULATOR / "prebuilt" / "avr-native"
+NATIVE_CORES = SIMULATOR / "prebuilt"
 # Everything the simulator imports from its Python packages.
 PROBE = ("from PySide6 import QtNetwork, QtSvg, QtSvgWidgets, QtWebChannel, QtWebEngineCore, QtWebEngineWidgets, QtWidgets; "
          "import psutil, requests, serial, PySide6; "  # serial and AESGCM: MCU Flasher's code for projects and Secret Keys
@@ -576,15 +586,18 @@ def download(assets, folder: Path, report: Report, item: str) -> list[Path]:
         return [job.result() for job in pending]
 
 
-def unpack(archive: Path, folder: Path) -> None:
+def unpack(archive: Path, folder: Path, unused: re.Pattern | None = None) -> None:
+    """Unpack an archive, without the files whose path matches ``unused``."""
+    wanted = lambda name: unused is None or not unused.search(name)
     if ".tar." in archive.name:
         with tarfile.open(archive) as bundle:
-            bundle.extractall(folder, filter="data")
+            bundle.extractall(folder, [entry for entry in bundle if wanted(entry.name)], filter="data")
         return
     with zipfile.ZipFile(archive) as bundle:
-        bundle.extractall(folder)
+        entries = [entry for entry in bundle.infolist() if wanted(entry.filename)]
+        bundle.extractall(folder, entries)
         if not WINDOWS:
-            for entry in bundle.infolist():  # zipfile drops the permission to run a program.
+            for entry in entries:  # zipfile drops the permission to run a program.
                 if entry.external_attr >> 16 & 0o111:
                     (folder / entry.filename).chmod(0o755)
 
@@ -683,21 +696,26 @@ def prepare_packages(report: Report) -> tuple[str, dict[str, str]]:
 # ── The simulator's own tools ───────────────────────────────────────────────
 
 def prepare_native_core(report: Report) -> None:
-    """The fast Uno processor for this Python. Without one, the simulator uses its much slower Python version."""
-    core = native_core_path()
-    if not core.is_file():
-        prebuilt = NATIVE_CORES / core.parent.name / core.name
-        if not prebuilt.is_file():
-            report.log(f"Uno processor: no fast version for Python {platform.python_version()}, so the Uno runs slowly", "warn")
-            return
-        core.parent.mkdir(parents=True, exist_ok=True)
-        staged = core.with_name(f"{core.name}.{os.getpid()}")
-        shutil.copyfile(prebuilt, staged)
-        os.replace(staged, core)
-    probe = f"import sys; sys.path.insert(0, {str(HERE)!r}); from sim.avr import core; print(core.__file__)"
-    if answer([sys.executable, "-B", "-c", probe]) != str(core):
-        raise SetupError(f"The Uno processor does not load: {core}")
-    report.log("Uno processor: ready", "ok")
+    """The fast processors for this Python. Without one, the simulator uses its much slower Python version."""
+    slow = []
+    for board, name in ("Uno", "avr"), ("micro:bit", "arm"):
+        core = core_path(HERE / "sim" / name)
+        if not core.is_file():
+            prebuilt = NATIVE_CORES / f"{name}-native" / core.parent.name / core.name
+            if not prebuilt.is_file():
+                slow.append(board)
+                continue
+            core.parent.mkdir(parents=True, exist_ok=True)
+            staged = core.with_name(f"{core.name}.{os.getpid()}")
+            shutil.copyfile(prebuilt, staged)
+            os.replace(staged, core)
+        probe = f"import sys; sys.path.insert(0, {str(HERE)!r}); from sim.{name} import core; print(core.__file__)"
+        if answer([sys.executable, "-B", "-c", probe]) != str(core):
+            raise SetupError(f"The {board} processor does not load: {core}")
+    if slow:
+        report.log(f"Fast processors: none for Python {platform.python_version()}, so the {' and the '.join(slow)} will be slow", "warn")
+    else:
+        report.log("Fast processors: ready", "ok")
 
 
 def prepare_qemu(report: Report) -> None:
@@ -827,6 +845,30 @@ def prepare_avr(report: Report) -> None:
     report.log("AVR compilers: ready for the Arduino Uno and ATtiny", "ok")
 
 
+def prepare_microbit(report: Report) -> None:
+    """The compiler for micro:bit sketches. The simulator works without it, so a failed download only leaves a note."""
+    if host.microbit_core() is None:
+        try:
+            need_space(600, RUNTIME)
+            core, gcc = download((MICROBIT_CORE, ARM_GCC), RUNTIME / "downloads", report, "micro:bit compiler")
+            with TemporaryDirectory(prefix="microbit-", dir=RUNTIME) as work:
+                # Short folder names: the compiler's headers are nested deeply, and Windows stops at 260 characters.
+                for folder, archive, destination, unused in (
+                        (Path(work, "0"), gcc, RUNTIME / "arm-gcc", ARM_UNUSED),
+                        (Path(work, "1"), core, host.avr_data() / "packages/sandeepmistry/hardware/nRF5" / core.stem, None)):
+                    report.live("Unpacking", "micro:bit compiler")
+                    unpack(archive, folder, unused)
+                    publish(next(folder.iterdir()), destination)
+            report.clear()
+        except SetupError as error:
+            report.log(f"micro:bit compiler: not installed. Setup tries again at the next start. {error}", "warn")
+            return
+        if host.microbit_core() is None:
+            report.log("micro:bit compiler: it does not start on this computer", "warn")
+            return
+    report.log("micro:bit compiler: ready", "ok")
+
+
 def without_esp32(sketch: str) -> bool:
     """Whether setup opens a sketch whose saved circuit has no ESP32 board, so that it need not ask."""
     path = Path(sketch)
@@ -881,14 +923,14 @@ def _applications_menu() -> str:
     return ", ".join(names) + " in the applications menu"
 
 
-STEPS = (("Uno processor", prepare_native_core), ("ESP32 emulators", prepare_qemu), ("Arduino CLI", prepare_cli),
-         ("AVR compilers", prepare_avr), ("ESP32 compiler", prepare_esp32), ("Menu entries", add_menu_entries))
+STEPS = (("Fast processors", prepare_native_core), ("ESP32 emulators", prepare_qemu), ("Arduino CLI", prepare_cli),
+         ("AVR compilers", prepare_avr), ("micro:bit compiler", prepare_microbit), ("ESP32 compiler", prepare_esp32), ("Menu entries", add_menu_entries))
 
 
 def prepare_tools(report: Report, *, esp32: bool = False, sketch: str = "") -> None:
     """Everything after the Python packages. ``sketch`` opens afterwards."""
     with exclusive(report):
-        for pattern in ("*.old-*", "qemu-*", "cli-*", "site-*", "pyserial-*", "servo-*", "attiny-*"):
+        for pattern in ("*.old-*", "qemu-*", "cli-*", "site-*", "pyserial-*", "servo-*", "attiny-*", "microbit-*"):
             for leftover in RUNTIME.glob(pattern):
                 shutil.rmtree(leftover, ignore_errors=True)  # From a setup that was closed halfway.
         for number, (name, step) in enumerate(STEPS):
@@ -1028,7 +1070,7 @@ def main(argv: list[str]) -> int:
         python, environment = _first_step(report, system)
         if mode == "--setup":
             if Path(python).resolve() != Path(sys.executable).resolve() and "MCU_SIM_SETUP" not in environment:
-                # The Uno processor belongs to the Python that runs the simulator.
+                # The fast processors belong to the Python that runs the simulator.
                 environment["MCU_SIM_SETUP"] = "1"
                 return subprocess.call([python, "-B", __file__, *argv], env=environment)
             prepare_tools(report, esp32=arguments[:1] == ["esp32"])

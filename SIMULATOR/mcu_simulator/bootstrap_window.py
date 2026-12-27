@@ -122,12 +122,12 @@ class Board(QWidget):
         chip_top = (self.height() - CHIP) / 2
         pad = ROW * (index + .5)
         path = QPainterPath(QPointF(PAD_X, pad))
-        if index == 0:
-            # The update's trace connects to the rightmost pin along the top of the chip.
-            pin_x = 182 * CHIP / 256
+        if index in (0, len(STEPS)):
+            # The first and the last trace connect to the rightmost pin along the top and the bottom of the chip.
+            pin_x, pin_y, turn = 182 * CHIP / 256, *((227, -32) if index else (29, 32))
             path.lineTo(pin_x + 32, pad)
-            path.lineTo(pin_x, pad + 32)
-            path.lineTo(pin_x, chip_top + 29 * CHIP / 256)
+            path.lineTo(pin_x, pad + turn)
+            path.lineTo(pin_x, chip_top + pin_y * CHIP / 256)
             return path
         index -= 1
         pin = chip_top + PINS[index] * CHIP / 256

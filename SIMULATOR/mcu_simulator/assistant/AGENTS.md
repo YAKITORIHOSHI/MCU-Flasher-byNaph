@@ -1,7 +1,7 @@
 # MCU Simulator project
 
 This folder is one project of MCU Simulator, which runs Arduino sketches on a drawn circuit with an Arduino Uno, ESP32
-boards and the ATtiny. Its window is open beside you, and the person watches the circuit while you work.
+boards, the micro:bit and the ATtiny. Its window is open beside you, and the person watches the circuit while you work.
 
 - `NAME.mcusim` is the circuit. Never edit it by hand. Change the circuit with the `sim` command.
 - `sketches/<Sketch>/<Sketch>.ino` is the code of one board. Each board has a sketch folder of its own. Edit these files.

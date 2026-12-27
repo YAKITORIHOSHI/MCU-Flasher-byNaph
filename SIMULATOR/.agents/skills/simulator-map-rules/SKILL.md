@@ -205,6 +205,13 @@ This is a part of `simulator-user-rules`. The same goes here: only the owner can
 - **Guard:** `selftest/test_attiny.py`, `selftest/test_wiring.py::check_chip_artwork`, `selftest/test_uno_sketch.py::check_attiny` and `selftest/test_bootstrap.py::test_compilers_without_arduinos_clock`.
 - **Ours:** it is placed from Boards and needs a supply at VCC. It runs at 16 MHz from its PLL, the setting to choose on a real chip too.
 
+### The micro:bit comes alone and with its breakout
+
+- **Asked:** 2026-12-26, "Add 'micro:bit' MCU (Standalone) and 'micro:bit' MCU (with Breakout):", with a picture of both.
+- **Where:** `sim/boards.py::CHIP_BOARDS`, `sim/arm/nrf51.py::MicroBit`, `gui/canvas_items.py::BoardItem._load_microbit_pads`, `gui/uno_sketch.py::ArduinoSketchPanel.compile_sketch` and `bootstrap.py::prepare_microbit`.
+- **Guard:** `selftest/test_microbit.py` and `selftest/test_wiring.py::check_microbit_art`.
+- **Ours:** both run Arduino sketches on an emulated nRF51822, the chip of version 1. Alone, wires fit on 0, 1, 2, 3V and GND. The breakout has every pin, and prints the ones that the board uses itself in gray, as in the picture. The display lights and the buttons A and B can be pressed.
+
 ### An ATtiny gets its program from an Uno, and has no Sketch or Serial page
 
 - **Asked:** 2026-12-25, "remove Serial TAB for ATtiny MCU's. More on to that, can we remove the Sketch too for ATtiny? I am sure that that MCU should receive its code uploaded from anothe MCU which is UNO R3 board - to be direct I want the simulator works like how to configure or how ATtiny MCU really works in real life application."

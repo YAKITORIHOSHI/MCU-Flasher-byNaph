@@ -336,7 +336,7 @@ def test_bluetooth(air):
     part.on_attached(type("Engine", (), {"air": air}))
     air.sync([part], {"server": "ESP32-S3", "client": "ESP32-C3", "unused": "ESP32"})
     around = lambda: [detail for _, detail, address in part.nearby() if not address]
-    assert around() == ["On, not connected", "Searching for a device", "Bluetooth is off"], around()
+    wait(lambda: around() == ["On, not connected", "Searching for a device", "Bluetooth is off"])
     server.command(0x200A, b"\1")
     wait(lambda: part.view.found)
     # The two boards connect, and the phone names both ends of it.

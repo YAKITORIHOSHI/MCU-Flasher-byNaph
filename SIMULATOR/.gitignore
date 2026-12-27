@@ -6,3 +6,4 @@ __pycache__/
 !/examples/**/*.bin
 !/prebuilt/*.zip
 !/prebuilt/avr-native/**
+!/prebuilt/arm-native/**

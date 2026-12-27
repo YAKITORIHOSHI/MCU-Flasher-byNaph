@@ -71,9 +71,10 @@ ground and what a board writes move out to the parts, and what it reads moves in
 - Motors and servos need more current than USB gives. Feed them from a DC supply with a common GND.
 - A board or module also runs from a supply behind other parts, such as a rectifier with a filter capacitor and a Zener diode, or
   a diode. It draws its current from there. `{sim} status` tells the voltage that arrives while it is too low or too high. An
-  ESP32 needs 4.0 to 5.25 V at VIN or 5V, the Uno the same at 5V or 7 to 12 V at VIN, and an ATtiny 2.7 to 5.5 V at VCC.
+  ESP32 needs 4.0 to 5.25 V at VIN or 5V, the Uno the same at 5V or 7 to 12 V at VIN, a micro:bit 1.8
+  to 3.6 V at 3V, and an ATtiny 2.7 to 5.5 V at VCC.
 - A resistor burns above its power rating: `{sim} set ID watts=2`. Volts times amperes gives what it takes, and `inspect` shows it.
-- **Add up what a supply has to give**, with the start of every motor that can start together: an Uno 50 mA, an ESP32 board 55 mA, an ATtiny 5 mA,
+- **Add up what a supply has to give**, with the start of every motor that can start together: an Uno 50 mA, an ESP32 board 55 mA, a micro:bit 20 mA, an ATtiny 5 mA,
   a 20x4 I2C LCD 80 mA, each relay that is on 76 mA, a gearmotor 160 mA and 1.3 A as it starts, a DC motor 100 mA and 1 A. `inspect` shows the
   supply's `peak`. When `status` says that it is over its limit, raise `current_limit` or start the motors one after the other.
   `{sim} set BOARD own_ma=80` changes what a board takes for itself.

@@ -36,7 +36,7 @@ from main.core import secret_keys
 from main.qt.secret_keys_window import SecretKeysWindow
 from sim import host
 from sim.avr import core, native_core_path
-from sim.avr.attiny import AVR_BOARDS
+from sim.boards import CHIP_BOARDS
 from sim.pinhub import MCU, PinHub
 from sim.parts import create_part
 
@@ -154,7 +154,7 @@ def check_board_library(window) -> None:
 
     window.palette.show_category("Boards")
     heading, *cards = window.palette._rows()
-    assert heading.text() == "Boards" and len(cards) == len(ESP_BOARDS) + len(AVR_BOARDS)
+    assert heading.text() == "Boards" and len(cards) == len(ESP_BOARDS) + len(CHIP_BOARDS)
     assert all(card.flags() & Qt.ItemFlag.ItemIsEnabled for card in cards), "A second Uno fits too"
 
 

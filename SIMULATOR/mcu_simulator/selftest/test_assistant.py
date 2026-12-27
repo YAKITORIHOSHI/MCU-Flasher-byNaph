@@ -160,6 +160,17 @@ def check_session(app, folder) -> None:
         sim("wire", f"{board}.10", f"{chip}.RES")
         assert "done    Wire D10 of the Uno to RESET" in sim("isp", chip)
         sim("delete", chip)
+
+        # The buttons of a micro:bit are its own, and they work while the circuit runs.
+        micro = sim("add", "board:microbit", "1500", "60").split()[0]
+        assert "sim play" in sim("press", f"{micro}.A", ok=False) and "is a board" in sim("press", micro, ok=False)
+        window.scene.set_editable(False)
+        sim("hold", f"{micro}.A")
+        assert window.scene.boards[micro].held_buttons == {"A"}
+        sim("release", f"{micro}.A")
+        assert not window.scene.boards[micro].held_buttons
+        window.scene.set_editable(True)
+        sim("delete", micro)
         assert f"sketches/Lamp runs on {board}" in sim("sketch", board, "new", "Lamp")
         source = root / "sketches/Lamp/Lamp.ino"
 

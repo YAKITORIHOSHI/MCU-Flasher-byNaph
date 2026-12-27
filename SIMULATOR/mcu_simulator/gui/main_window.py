@@ -47,7 +47,6 @@ from main.core.simulator_link import listen_for_flasher
 from main.qt.sketch_tools.wiring_theme import drawing_theme
 from sim.avr.machine import ATmega328P, UNO_VCC
 from sim.engine import EngineThread, SimulatorEngine
-from sim.esp32 import ESP_BOARDS
 from sim.esp_link import Air
 from sim.firmware import FirmwareError
 from sim.light import DataLight
@@ -509,6 +508,7 @@ class MainWindow(QMainWindow):
         self.scene.part_placed.connect(self._add_part)
         self.scene.placement_changed.connect(self._update_palette_hint)
         self.scene.board_reset.connect(self._hold_board_reset)
+        self.scene.board_button.connect(lambda uid, name, down: self.engine.press_button(uid, name, down))
         self.scene.selectionChanged.connect(self._selection_changed)
         self.scene.inspected.connect(self._inspect)
         self.scene.board_edit.connect(lambda uid: self._select_board(uid, edit=True))
@@ -1475,6 +1475,7 @@ class MainWindow(QMainWindow):
     def _install_scene(self, scene: CircuitScene) -> None:
         old_scene = self.scene
         old_scene.release_board_reset()
+        old_scene.release_board_buttons(all=True)
         old_scene.finish_supply_drag()
         old_scene.cancel_placement()
         old_scene._cancel_wire()
@@ -1756,6 +1757,7 @@ class MainWindow(QMainWindow):
         for part in self.engine.parts.values():
             if part.KIND == "button" and part.held:
                 self.engine.hold(part.id, False)
+        self.scene.release_board_buttons(all=True)
         with self.engine_thread.lock:
             self.engine_thread.circuit_active = False
             self.engine.stop()
@@ -2180,7 +2182,8 @@ class MainWindow(QMainWindow):
             if rgb is None:  # until the sketch lights it, the RGB LED is the data lamp of a board without another
                 rgb = DATA_RGB if max(tx, rx) and not board.lamps.keys() & {"tx", "data"} else 0
             board.set_lamps(on=rail.get("strength", 1.0) if fed else 0.0, tx=tx, rx=rx, data=max(tx, rx), rgb=rgb,
-                            l=uno.light.brightness_at(uno.machine.cpu.cycles) if uno and uno.machine else 0.0)
+                            l=uno.light.brightness_at(uno.machine.cpu.cycles) if uno and uno.machine else 0.0,
+                            **{f"led{number}": level if fed else 0.0 for number, level in enumerate(self.engine.board_lights(uid))})
         self.scene.refresh_animation(cycles)
 
     def _refresh_live(self) -> None:

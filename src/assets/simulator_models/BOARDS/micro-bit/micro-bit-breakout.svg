@@ -1,0 +1,219 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="-44 -12 588 516" width="588" height="516">
+  <title>micro:bit in a breakout board, front</title>
+  <desc>Drawn for MCU Simulator. 20 units are the 2.54 mm between two pins.</desc>
+  <defs>
+    <linearGradient id="mask" x1="0" y1="0" x2=".7" y2="1"><stop offset="0" stop-color="#30343a"/><stop offset=".45" stop-color="#1c1f23"/><stop offset="1" stop-color="#121417"/></linearGradient>
+    <linearGradient id="gold" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#f7e08c"/><stop offset=".5" stop-color="#e2bb4b"/><stop offset="1" stop-color="#b98d24"/></linearGradient>
+    <linearGradient id="steel" x1="0" y1="0" x2="1" y2="0"><stop offset="0" stop-color="#8b9299"/><stop offset=".25" stop-color="#e9ecef"/><stop offset=".7" stop-color="#c0c6cc"/><stop offset="1" stop-color="#858c93"/></linearGradient>
+    <linearGradient id="case" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#eef0f2"/><stop offset="1" stop-color="#aab0b7"/></linearGradient>
+    <radialGradient id="cap" cx=".38" cy=".32" r=".8"><stop offset="0" stop-color="#5a6067"/><stop offset=".6" stop-color="#2a2d31"/><stop offset="1" stop-color="#121416"/></radialGradient>
+    <linearGradient id="white" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#ffffff"/><stop offset="1" stop-color="#e9ecef"/></linearGradient>
+    <linearGradient id="socket-face" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#3a3f45"/><stop offset="1" stop-color="#202327"/></linearGradient>
+  </defs>
+  <g id="breakout-board">
+    <path d="M20 290H-28A12 12 0 0 0-40 302V342A12 12 0 0 0-28 354H20V492A8 8 0 0 0 28 500H472A8 8 0 0 0 480 492V354H528A12 12 0 0 0 540 342V302A12 12 0 0 0 528 290Z" fill="url(#white)" stroke="#a5abb2" stroke-width="1.200"/>
+    <g fill="#dfe3e7" stroke="#9aa1a8" stroke-width="1.400"><circle cx="-10" cy="322" r="13"/><circle cx="510" cy="322" r="13"/></g>
+    <g fill="#fff" stroke="#c3c8ce"><circle cx="-10" cy="322" r="8"/><circle cx="510" cy="322" r="8"/></g>
+  </g>
+  <g id="board" transform="translate(50 0)">
+    <g id="usb-socket">
+      <rect x="168" y="-9" width="64" height="30" rx="4" fill="url(#steel)" stroke="#666d74"/>
+      <path d="M176-5h48l-5 8h-38Z" fill="#31353a"/>
+      <g fill="#8e959c"><rect x="178" y="10" width="8" height="6" rx="1"/><rect x="214" y="10" width="8" height="6" rx="1"/></g>
+    </g>
+    <path id="substrate" d="M18 0H382A18 18 0 0 1 400 18V322A18 18 0 0 1 382 340H18A18 18 0 0 1 0 322V18A18 18 0 0 1 18 0Z" fill="url(#mask)" stroke="#07080a" stroke-width="1.2"/>
+    <path d="M18 .6H92L.6 88V18A17.400 17.400 0 0 1 18 .6Z" fill="#1fae7c"/>
+    <path d="M100 .6H146L100 44Z" fill="#1fae7c"/><path d="M308 .6H338L308 29Z" fill="#8fdcc0" opacity=".85"/>
+    <path d="M18 1.400H382" stroke="#fff" stroke-width="1" opacity=".18"/>
+    <rect x="171" y="6" width="58" height="16" rx="2" fill="#0f1113"/>
+    <rect x="168" y="-9" width="64" height="24" rx="4" fill="url(#steel)" stroke="#666d74"/>
+    <path d="M168 3h64" stroke="#8b9299" stroke-width=".8"/>
+    <g fill="#5f666d"><rect x="182" y="-3" width="10" height="4" rx="1"/><rect x="208" y="-3" width="10" height="4" rx="1"/></g>
+    <g id="lights">
+      <g><rect x="133" y="81.5" width="10" height="21" rx="1" fill="#8d949b"/><rect x="133.5" y="85" width="9" height="14" rx="1.200" fill="#f0ebe6"/></g>
+      <g><rect x="164" y="81.5" width="10" height="21" rx="1" fill="#8d949b"/><rect x="164.5" y="85" width="9" height="14" rx="1.200" fill="#f0ebe6"/></g>
+      <g><rect x="195" y="81.5" width="10" height="21" rx="1" fill="#8d949b"/><rect x="195.5" y="85" width="9" height="14" rx="1.200" fill="#f0ebe6"/></g>
+      <g><rect x="226" y="81.5" width="10" height="21" rx="1" fill="#8d949b"/><rect x="226.5" y="85" width="9" height="14" rx="1.200" fill="#f0ebe6"/></g>
+      <g><rect x="257" y="81.5" width="10" height="21" rx="1" fill="#8d949b"/><rect x="257.5" y="85" width="9" height="14" rx="1.200" fill="#f0ebe6"/></g>
+      <g><rect x="133" y="115.5" width="10" height="21" rx="1" fill="#8d949b"/><rect x="133.5" y="119" width="9" height="14" rx="1.200" fill="#f0ebe6"/></g>
+      <g><rect x="164" y="115.5" width="10" height="21" rx="1" fill="#8d949b"/><rect x="164.5" y="119" width="9" height="14" rx="1.200" fill="#f0ebe6"/></g>
+      <g><rect x="195" y="115.5" width="10" height="21" rx="1" fill="#8d949b"/><rect x="195.5" y="119" width="9" height="14" rx="1.200" fill="#f0ebe6"/></g>
+      <g><rect x="226" y="115.5" width="10" height="21" rx="1" fill="#8d949b"/><rect x="226.5" y="119" width="9" height="14" rx="1.200" fill="#f0ebe6"/></g>
+      <g><rect x="257" y="115.5" width="10" height="21" rx="1" fill="#8d949b"/><rect x="257.5" y="119" width="9" height="14" rx="1.200" fill="#f0ebe6"/></g>
+      <g><rect x="133" y="149.5" width="10" height="21" rx="1" fill="#8d949b"/><rect x="133.5" y="153" width="9" height="14" rx="1.200" fill="#f0ebe6"/></g>
+      <g><rect x="164" y="149.5" width="10" height="21" rx="1" fill="#8d949b"/><rect x="164.5" y="153" width="9" height="14" rx="1.200" fill="#f0ebe6"/></g>
+      <g><rect x="195" y="149.5" width="10" height="21" rx="1" fill="#8d949b"/><rect x="195.5" y="153" width="9" height="14" rx="1.200" fill="#f0ebe6"/></g>
+      <g><rect x="226" y="149.5" width="10" height="21" rx="1" fill="#8d949b"/><rect x="226.5" y="153" width="9" height="14" rx="1.200" fill="#f0ebe6"/></g>
+      <g><rect x="257" y="149.5" width="10" height="21" rx="1" fill="#8d949b"/><rect x="257.5" y="153" width="9" height="14" rx="1.200" fill="#f0ebe6"/></g>
+      <g><rect x="133" y="183.5" width="10" height="21" rx="1" fill="#8d949b"/><rect x="133.5" y="187" width="9" height="14" rx="1.200" fill="#f0ebe6"/></g>
+      <g><rect x="164" y="183.5" width="10" height="21" rx="1" fill="#8d949b"/><rect x="164.5" y="187" width="9" height="14" rx="1.200" fill="#f0ebe6"/></g>
+      <g><rect x="195" y="183.5" width="10" height="21" rx="1" fill="#8d949b"/><rect x="195.5" y="187" width="9" height="14" rx="1.200" fill="#f0ebe6"/></g>
+      <g><rect x="226" y="183.5" width="10" height="21" rx="1" fill="#8d949b"/><rect x="226.5" y="187" width="9" height="14" rx="1.200" fill="#f0ebe6"/></g>
+      <g><rect x="257" y="183.5" width="10" height="21" rx="1" fill="#8d949b"/><rect x="257.5" y="187" width="9" height="14" rx="1.200" fill="#f0ebe6"/></g>
+      <g><rect x="133" y="217.5" width="10" height="21" rx="1" fill="#8d949b"/><rect x="133.5" y="221" width="9" height="14" rx="1.200" fill="#f0ebe6"/></g>
+      <g><rect x="164" y="217.5" width="10" height="21" rx="1" fill="#8d949b"/><rect x="164.5" y="221" width="9" height="14" rx="1.200" fill="#f0ebe6"/></g>
+      <g><rect x="195" y="217.5" width="10" height="21" rx="1" fill="#8d949b"/><rect x="195.5" y="221" width="9" height="14" rx="1.200" fill="#f0ebe6"/></g>
+      <g><rect x="226" y="217.5" width="10" height="21" rx="1" fill="#8d949b"/><rect x="226.5" y="221" width="9" height="14" rx="1.200" fill="#f0ebe6"/></g>
+      <g><rect x="257" y="217.5" width="10" height="21" rx="1" fill="#8d949b"/><rect x="257.5" y="221" width="9" height="14" rx="1.200" fill="#f0ebe6"/></g>
+    </g>
+    <g id="button-a">
+    <path d="M28 228L68 196V228Z" fill="#1fae7c"/>
+    <text x="59" y="224" font-family="Arial, 'Liberation Sans', 'DejaVu Sans', sans-serif" font-size="15" font-weight="700" text-anchor="middle" fill="#fff">A</text>
+    <g fill="url(#steel)" stroke="#6d747b" stroke-width=".8"><rect x="14" y="148" width="10" height="8" rx="1.5"/><rect x="14" y="176" width="10" height="8" rx="1.5"/><rect x="68" y="148" width="10" height="8" rx="1.5"/><rect x="68" y="176" width="10" height="8" rx="1.5"/></g>
+    <rect x="21" y="141" width="50" height="50" rx="5" fill="url(#case)" stroke="#70777e"/>
+    <g fill="#7b828a"><circle cx="28" cy="148" r="2.4"/><circle cx="28" cy="184" r="2.4"/><circle cx="64" cy="148" r="2.4"/><circle cx="64" cy="184" r="2.4"/></g>
+    <circle cx="46" cy="166" r="15.5" fill="#83898f"/>
+    <circle cx="46" cy="166" r="13.5" fill="url(#cap)" stroke="#0c0d0f"/>
+  </g>
+    <g id="button-b">
+    <path d="M372 104L332 136V104Z" fill="#1fae7c"/>
+    <text x="341" y="119" font-family="Arial, 'Liberation Sans', 'DejaVu Sans', sans-serif" font-size="15" font-weight="700" text-anchor="middle" fill="#fff">B</text>
+    <g fill="url(#steel)" stroke="#6d747b" stroke-width=".8"><rect x="322" y="148" width="10" height="8" rx="1.5"/><rect x="322" y="176" width="10" height="8" rx="1.5"/><rect x="376" y="148" width="10" height="8" rx="1.5"/><rect x="376" y="176" width="10" height="8" rx="1.5"/></g>
+    <rect x="329" y="141" width="50" height="50" rx="5" fill="url(#case)" stroke="#70777e"/>
+    <g fill="#7b828a"><circle cx="336" cy="148" r="2.4"/><circle cx="336" cy="184" r="2.4"/><circle cx="372" cy="148" r="2.4"/><circle cx="372" cy="184" r="2.4"/></g>
+    <circle cx="354" cy="166" r="15.5" fill="#83898f"/>
+    <circle cx="354" cy="166" r="13.5" fill="url(#cap)" stroke="#0c0d0f"/>
+  </g>
+    <g id="edge">
+      <path d="M.6 282H399.400V322A17.400 17.400 0 0 1 382 339.400H18A17.400 17.400 0 0 1 .6 322Z" fill="#17191c"/>
+      <g fill="url(#gold)">
+        <rect x="65.4" y="286" width="5.200" height="53.400"/>
+        <rect x="73.4" y="286" width="5.200" height="53.400"/>
+        <rect x="81.4" y="286" width="5.200" height="53.400"/>
+        <rect x="89.4" y="286" width="5.200" height="53.400"/>
+        <rect x="145.4" y="286" width="5.200" height="53.400"/>
+        <rect x="153.4" y="286" width="5.200" height="53.400"/>
+        <rect x="161.4" y="286" width="5.200" height="53.400"/>
+        <rect x="169.4" y="286" width="5.200" height="53.400"/>
+        <rect x="225.4" y="286" width="5.200" height="53.400"/>
+        <rect x="233.4" y="286" width="5.200" height="53.400"/>
+        <rect x="241.4" y="286" width="5.200" height="53.400"/>
+        <rect x="249.4" y="286" width="5.200" height="53.400"/>
+        <rect x="305.4" y="286" width="5.200" height="53.400"/>
+        <rect x="313.4" y="286" width="5.200" height="53.400"/>
+        <rect x="321.4" y="286" width="5.200" height="53.400"/>
+        <rect x="329.4" y="286" width="5.200" height="53.400"/>
+        <path d="M4 286H64V339.400H18A14 14 0 0 1 4 325Z"/>
+        <rect x="96" y="286" width="48" height="53.400"/>
+        <rect x="176" y="286" width="48" height="53.400"/>
+        <rect x="256" y="286" width="48" height="53.400"/>
+        <path d="M396 286H336V339.400H382A14 14 0 0 0 396 325Z"/>
+      </g>
+      <circle cx="40" cy="280" r="24" fill="url(#gold)" stroke="#9c761b" stroke-width=".8"/><circle cx="40" cy="280" r="15.500" fill="#f2f4f6" stroke="#8d6a17" stroke-width="1.200"/>
+      <text x="40" y="328" font-family="Arial, 'Liberation Sans', 'DejaVu Sans', sans-serif" font-size="17" font-weight="700" text-anchor="middle" fill="#1a1c1f">0</text>
+      <circle cx="120" cy="280" r="24" fill="url(#gold)" stroke="#9c761b" stroke-width=".8"/><circle cx="120" cy="280" r="15.500" fill="#f2f4f6" stroke="#8d6a17" stroke-width="1.200"/>
+      <text x="120" y="328" font-family="Arial, 'Liberation Sans', 'DejaVu Sans', sans-serif" font-size="17" font-weight="700" text-anchor="middle" fill="#1a1c1f">1</text>
+      <circle cx="200" cy="280" r="24" fill="url(#gold)" stroke="#9c761b" stroke-width=".8"/><circle cx="200" cy="280" r="15.500" fill="#f2f4f6" stroke="#8d6a17" stroke-width="1.200"/>
+      <text x="200" y="328" font-family="Arial, 'Liberation Sans', 'DejaVu Sans', sans-serif" font-size="17" font-weight="700" text-anchor="middle" fill="#1a1c1f">2</text>
+      <circle cx="280" cy="280" r="24" fill="url(#gold)" stroke="#9c761b" stroke-width=".8"/><circle cx="280" cy="280" r="15.500" fill="#f2f4f6" stroke="#8d6a17" stroke-width="1.200"/>
+      <text x="280" y="328" font-family="Arial, 'Liberation Sans', 'DejaVu Sans', sans-serif" font-size="17" font-weight="700" text-anchor="middle" fill="#1a1c1f">3V</text>
+      <circle cx="360" cy="280" r="24" fill="url(#gold)" stroke="#9c761b" stroke-width=".8"/><circle cx="360" cy="280" r="15.500" fill="#f2f4f6" stroke="#8d6a17" stroke-width="1.200"/>
+      <text x="360" y="328" font-family="Arial, 'Liberation Sans', 'DejaVu Sans', sans-serif" font-size="14" font-weight="700" text-anchor="middle" fill="#1a1c1f">GND</text>
+    </g>
+  </g>
+  <g id="socket">
+    <path d="M24 282H476V440H24Z" fill="#000" opacity=".25"/>
+    <rect x="22" y="278" width="456" height="158" rx="5" fill="url(#socket-face)" stroke="#0b0c0e" stroke-width="1.200"/>
+    <rect x="22" y="278" width="456" height="16" rx="5" fill="#4a4f56"/>
+    <rect x="28" y="298" width="444" height="82" rx="3" fill="#2a2d31"/>
+    <path d="M28 380H472V430H28Z" fill="#1a1c1f"/>
+    <g fill="url(#steel)">
+      <rect x="38" y="384" width="4" height="46" rx="1"/>
+      <rect x="58" y="384" width="4" height="46" rx="1"/>
+      <rect x="78" y="384" width="4" height="46" rx="1"/>
+      <rect x="98" y="384" width="4" height="46" rx="1"/>
+      <rect x="118" y="384" width="4" height="46" rx="1"/>
+      <rect x="138" y="384" width="4" height="46" rx="1"/>
+      <rect x="158" y="384" width="4" height="46" rx="1"/>
+      <rect x="178" y="384" width="4" height="46" rx="1"/>
+      <rect x="198" y="384" width="4" height="46" rx="1"/>
+      <rect x="218" y="384" width="4" height="46" rx="1"/>
+      <rect x="238" y="384" width="4" height="46" rx="1"/>
+      <rect x="258" y="384" width="4" height="46" rx="1"/>
+      <rect x="278" y="384" width="4" height="46" rx="1"/>
+      <rect x="298" y="384" width="4" height="46" rx="1"/>
+      <rect x="318" y="384" width="4" height="46" rx="1"/>
+      <rect x="338" y="384" width="4" height="46" rx="1"/>
+      <rect x="358" y="384" width="4" height="46" rx="1"/>
+      <rect x="378" y="384" width="4" height="46" rx="1"/>
+      <rect x="398" y="384" width="4" height="46" rx="1"/>
+      <rect x="418" y="384" width="4" height="46" rx="1"/>
+      <rect x="438" y="384" width="4" height="46" rx="1"/>
+      <rect x="458" y="384" width="4" height="46" rx="1"/>
+    </g>
+    <path d="M28 380h444" stroke="#5b6168"/>
+  </g>
+  <g id="header">
+    <rect x="33" y="438" width="14" height="27" rx="2.500" fill="#15171a"/><text transform="translate(43.6 463) rotate(-90)" font-family="Arial, 'Liberation Sans', 'DejaVu Sans', sans-serif" font-size="10" font-weight="700" fill="#fff">GND</text>
+    <rect x="53" y="438" width="14" height="27" rx="2.500" fill="#15171a"/><text transform="translate(63.6 463) rotate(-90)" font-family="Arial, 'Liberation Sans', 'DejaVu Sans', sans-serif" font-size="10" font-weight="700" fill="#fff">GND</text>
+    <text x="80" y="459" font-family="Arial, 'Liberation Sans', 'DejaVu Sans', sans-serif" font-size="11.5" font-weight="700" text-anchor="middle" fill="#15171a">3V</text>
+    <text x="100" y="459" font-family="Arial, 'Liberation Sans', 'DejaVu Sans', sans-serif" font-size="12.5" font-weight="700" text-anchor="middle" fill="#15171a">0</text>
+    <text x="120" y="459" font-family="Arial, 'Liberation Sans', 'DejaVu Sans', sans-serif" font-size="12.5" font-weight="700" text-anchor="middle" fill="#15171a">1</text>
+    <text x="140" y="459" font-family="Arial, 'Liberation Sans', 'DejaVu Sans', sans-serif" font-size="12.5" font-weight="700" text-anchor="middle" fill="#15171a">2</text>
+    <text x="160" y="459" font-family="Arial, 'Liberation Sans', 'DejaVu Sans', sans-serif" font-size="12.5" font-weight="700" text-anchor="middle" fill="#8b9299">3</text>
+    <text x="180" y="459" font-family="Arial, 'Liberation Sans', 'DejaVu Sans', sans-serif" font-size="12.5" font-weight="700" text-anchor="middle" fill="#8b9299">4</text>
+    <text x="200" y="459" font-family="Arial, 'Liberation Sans', 'DejaVu Sans', sans-serif" font-size="12.5" font-weight="700" text-anchor="middle" fill="#8b9299">5</text>
+    <text x="220" y="459" font-family="Arial, 'Liberation Sans', 'DejaVu Sans', sans-serif" font-size="12.5" font-weight="700" text-anchor="middle" fill="#8b9299">6</text>
+    <text x="240" y="459" font-family="Arial, 'Liberation Sans', 'DejaVu Sans', sans-serif" font-size="12.5" font-weight="700" text-anchor="middle" fill="#8b9299">7</text>
+    <text x="260" y="459" font-family="Arial, 'Liberation Sans', 'DejaVu Sans', sans-serif" font-size="12.5" font-weight="700" text-anchor="middle" fill="#15171a">8</text>
+    <text x="280" y="459" font-family="Arial, 'Liberation Sans', 'DejaVu Sans', sans-serif" font-size="12.5" font-weight="700" text-anchor="middle" fill="#8b9299">9</text>
+    <text x="300" y="459" font-family="Arial, 'Liberation Sans', 'DejaVu Sans', sans-serif" font-size="11.5" font-weight="700" text-anchor="middle" fill="#8b9299">10</text>
+    <text x="320" y="459" font-family="Arial, 'Liberation Sans', 'DejaVu Sans', sans-serif" font-size="11.5" font-weight="700" text-anchor="middle" fill="#8b9299">11</text>
+    <text x="340" y="459" font-family="Arial, 'Liberation Sans', 'DejaVu Sans', sans-serif" font-size="11.5" font-weight="700" text-anchor="middle" fill="#15171a">12</text>
+    <text x="360" y="459" font-family="Arial, 'Liberation Sans', 'DejaVu Sans', sans-serif" font-size="11.5" font-weight="700" text-anchor="middle" fill="#15171a">13</text>
+    <text x="380" y="459" font-family="Arial, 'Liberation Sans', 'DejaVu Sans', sans-serif" font-size="11.5" font-weight="700" text-anchor="middle" fill="#15171a">14</text>
+    <text x="400" y="459" font-family="Arial, 'Liberation Sans', 'DejaVu Sans', sans-serif" font-size="11.5" font-weight="700" text-anchor="middle" fill="#15171a">15</text>
+    <text x="420" y="459" font-family="Arial, 'Liberation Sans', 'DejaVu Sans', sans-serif" font-size="11.5" font-weight="700" text-anchor="middle" fill="#15171a">16</text>
+    <text x="440" y="459" font-family="Arial, 'Liberation Sans', 'DejaVu Sans', sans-serif" font-size="11.5" font-weight="700" text-anchor="middle" fill="#8b9299">19</text>
+    <text x="460" y="459" font-family="Arial, 'Liberation Sans', 'DejaVu Sans', sans-serif" font-size="11.5" font-weight="700" text-anchor="middle" fill="#8b9299">20</text>
+    <path d="M30 470H470V490H30Z" fill="#24272b" stroke="#0d0e10" stroke-width=".8"/>
+    <g fill="url(#gold)" stroke="#7d5e17" stroke-width=".6">
+      <rect x="36" y="476" width="8" height="8" rx="1"/>
+      <rect x="56" y="476" width="8" height="8" rx="1"/>
+      <rect x="76" y="476" width="8" height="8" rx="1"/>
+      <rect x="96" y="476" width="8" height="8" rx="1"/>
+      <rect x="116" y="476" width="8" height="8" rx="1"/>
+      <rect x="136" y="476" width="8" height="8" rx="1"/>
+      <rect x="156" y="476" width="8" height="8" rx="1"/>
+      <rect x="176" y="476" width="8" height="8" rx="1"/>
+      <rect x="196" y="476" width="8" height="8" rx="1"/>
+      <rect x="216" y="476" width="8" height="8" rx="1"/>
+      <rect x="236" y="476" width="8" height="8" rx="1"/>
+      <rect x="256" y="476" width="8" height="8" rx="1"/>
+      <rect x="276" y="476" width="8" height="8" rx="1"/>
+      <rect x="296" y="476" width="8" height="8" rx="1"/>
+      <rect x="316" y="476" width="8" height="8" rx="1"/>
+      <rect x="336" y="476" width="8" height="8" rx="1"/>
+      <rect x="356" y="476" width="8" height="8" rx="1"/>
+      <rect x="376" y="476" width="8" height="8" rx="1"/>
+      <rect x="396" y="476" width="8" height="8" rx="1"/>
+      <rect x="416" y="476" width="8" height="8" rx="1"/>
+      <rect x="436" y="476" width="8" height="8" rx="1"/>
+      <rect x="456" y="476" width="8" height="8" rx="1"/>
+    </g>
+  </g>
+  <g id="sim-pins" fill="none">
+    <circle cx="40" cy="480" r="1"/>
+    <circle cx="60" cy="480" r="1"/>
+    <circle cx="80" cy="480" r="1"/>
+    <circle cx="100" cy="480" r="1"/>
+    <circle cx="120" cy="480" r="1"/>
+    <circle cx="140" cy="480" r="1"/>
+    <circle cx="160" cy="480" r="1"/>
+    <circle cx="180" cy="480" r="1"/>
+    <circle cx="200" cy="480" r="1"/>
+    <circle cx="220" cy="480" r="1"/>
+    <circle cx="240" cy="480" r="1"/>
+    <circle cx="260" cy="480" r="1"/>
+    <circle cx="280" cy="480" r="1"/>
+    <circle cx="300" cy="480" r="1"/>
+    <circle cx="320" cy="480" r="1"/>
+    <circle cx="340" cy="480" r="1"/>
+    <circle cx="360" cy="480" r="1"/>
+    <circle cx="380" cy="480" r="1"/>
+    <circle cx="400" cy="480" r="1"/>
+    <circle cx="420" cy="480" r="1"/>
+    <circle cx="440" cy="480" r="1"/>
+    <circle cx="460" cy="480" r="1"/>
+  </g>
+</svg>

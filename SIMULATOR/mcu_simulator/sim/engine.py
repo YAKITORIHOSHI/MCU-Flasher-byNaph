@@ -14,7 +14,8 @@ from heapq import heappop
 from operator import and_
 from pathlib import Path
 
-from .avr.attiny import AVR_BOARDS
+from .boards import CHIP_BOARDS
+from .arm.core import Lockup
 from .avr.machine import AVRMachine, UNO_3V3, UNO_GROUND, UNO_RESET, UNO_VCC, UNO_VIN
 from .esp32 import ESP_BOARDS
 from .firmware import load_firmware, FirmwareError
@@ -26,8 +27,8 @@ from .parts.integrated import SUPPLIES, DCSupply, LogicIC
 from .parts.neopixels import NeoPixelPart
 from .pinhub import IDLE_SIEMENS, PinHub, I2CBus, MCU, board_pin, native_pin
 from .isp import BAUD, MISO, MOSI, SCK, ChipLoader, Upload
-from .power import (ATTINYS, BOARD_AMPS, KEEPS_RUNNING, SERVO_KINDS, BoardPower, input_limits, resolve_power,
-                    supply_loads)
+from .power import (ATTINYS, BOARD_AMPS, KEEPS_RUNNING, MICROBITS, SERVO_KINDS, BoardPower, input_limits, logic_high,
+                    resolve_power, supply_loads)
 from .soft_i2c import SoftI2C
 from .spi import SpiBus
 from .stress import stress_readings
@@ -37,7 +38,7 @@ from .usb_rail import (ESP_RESTART_SECONDS, RESTART_SECONDS, STEP, USB_VOLTS, le
 
 ESP_AHEAD = 1300  # bytes that an ESP32 gets in one answer from its SPI
 DRIFT_STEP = 16_000  # cycles between two looks at loose wires, 1 ms
-TIMER_OUTPUT_PINS = {chip: {(pin.port, pin.bit): (num,) for num, pin in chip.PINS.items()} for chip in AVR_BOARDS.values()}
+TIMER_OUTPUT_PINS = {chip: {(pin.port, pin.bit): (num,) for num, pin in chip.PINS.items()} for chip in CHIP_BOARDS.values()}
 
 
 class _PartClockEvent:
@@ -49,7 +50,7 @@ class _PartClockEvent:
 
 
 class UnoState:
-    """One Arduino Uno or ATtiny on the canvas: its processor once a sketch is loaded, and its own light and reset line."""
+    """One Arduino Uno, ATtiny or micro:bit on the canvas: its processor once a sketch is loaded, and its own light and reset line."""
 
     def __init__(self, uid, chip, freq):
         self.uid = uid
@@ -163,7 +164,7 @@ class SimulatorEngine:
                 self._stress_exposure.pop(uid, None)
         now = self.cpu_cycles()
         self.unos = {uid: self.unos[uid] if uid in self.unos and previous.get(uid) == key
-                     else UnoState(uid, AVR_BOARDS[key], self.freq) for uid, key in keys.items() if key in AVR_BOARDS}
+                     else UnoState(uid, CHIP_BOARDS[key], self.freq) for uid, key in keys.items() if key in CHIP_BOARDS}
         if not self._loaded():
             self._esp_cycles = now  # the time goes on when the board that kept it is gone
         self.board_keys = dict(keys)
@@ -171,12 +172,12 @@ class SimulatorEngine:
                             if uid in keys and previous.get(uid) == keys[uid]}
         self.esp_boards = {uid: ESP_BOARDS[key] for uid, key in keys.items() if key in ESP_BOARDS}
         self.esp_board = next(iter(self.esp_boards.values()), None)
-        self.hub.logic_volts = {**dict.fromkeys(self.esp_boards, 3.3), **{
-            uid: state.volts for uid, state in self.board_power.items() if keys[uid] in ATTINYS and state.source}}
+        self.hub.logic_volts = {**dict.fromkeys((uid for uid, key in keys.items() if key in ESP_BOARDS or key in MICROBITS), 3.3), **{
+            uid: logic_high(keys[uid], state) for uid, state in self.board_power.items() if uid in self.unos and state.source}}
         self.hub.board_inputs = {uid: tuple(input_limits(key)) for uid, key in keys.items()}
         modes, retained = {}, set()
         for uid, key in keys.items():
-            headers = AVR_BOARDS[key].HEADERS if key in AVR_BOARDS else {UNO_GROUND: "out", UNO_VCC: "in", UNO_3V3: "in"}
+            headers = CHIP_BOARDS[key].HEADERS if key in CHIP_BOARDS else {UNO_GROUND: "out", UNO_VCC: "in", UNO_3V3: "in"}
             for pin, mode in (dict.fromkeys(self._io_pins(uid), "in") | headers).items():
                 terminal = board_pin(uid, pin)
                 modes[terminal] = mode
@@ -264,11 +265,12 @@ class SimulatorEngine:
                 continue
             key = self.board_keys[uid]
             outputs = state.outputs()
-            high = state.volts if key in ATTINYS else min(USB_VOLTS, state.volts) if key == "uno" and state.source == UNO_VCC else USB_VOLTS
+            high = logic_high(key, state)
             if uid not in self.esp_boards and state.source and self.hub.logic_volts.get(uid, USB_VOLTS) != high:
                 self.hub.logic_volts[uid] = high  # its pins drive as high as its supply
                 for pin in self._io_pins(uid):
-                    self.hub.recompute(self.hub.nets[self.hub.term_net[MCU, board_pin(uid, pin)]])
+                    if (net := self.hub.term_net.get((MCU, board_pin(uid, pin)))) is not None:
+                        self.hub.recompute(self.hub.nets[net])
             for pin in (UNO_VCC, UNO_3V3):
                 voltage = outputs.get(pin)
                 if voltage is not None:
@@ -282,6 +284,8 @@ class SimulatorEngine:
                 if uid in self.unos and uid in previous and previous[uid].ready:
                     self._esp_clocks.clear()  # remaining boards carry the circuit time on from here
                     self.reset(preserve_circuit=True, board_id=uid)
+            elif (uno := self.unos.get(uid)) is not None and uno.machine is not None and not (uid in previous and previous[uid].ready):
+                self._read_pins(uno)  # pull-ups on the board itself hold their pins from now on
         self.running = self.running and any(map(self._executes, self.unos.values()))
         if regroup:
             self._group_usb_loads(usb)
@@ -559,7 +563,7 @@ class SimulatorEngine:
         """Put a program on an Uno. ``keep_clock`` leaves the rest of a running circuit undisturbed."""
         uno = self.unos.get(self.uno_id if board_id is None else board_id)
         if uno is None:
-            raise FirmwareError("Place an Arduino Uno or an ATtiny before loading its sketch.")
+            raise FirmwareError("Place an Arduino Uno, an ATtiny or a micro:bit before loading its sketch.")
         try:
             image, fmt = load_firmware(path, uno.chip.FLASH_BYTES)
         except FirmwareError as exc:
@@ -1254,6 +1258,18 @@ class SimulatorEngine:
                 self._update_reset_hold(uno)
         self.post(apply)
 
+    def press_button(self, uid, name: str, down: bool) -> None:
+        """A button of the board that its sketch reads, such as A or B of a micro:bit."""
+        def apply():
+            if (uno := self.unos.get(uid)) is not None and uno.machine is not None:
+                uno.machine.press(name, down)
+        self.post(apply)
+
+    def board_lights(self, uid) -> tuple:
+        """How brightly the lights of a micro:bit's display are lit, row by row."""
+        uno = self.unos.get(uid)
+        return uno.machine.lights() if uno is not None and uno.machine is not None and hasattr(uno.machine, "lights") else ()
+
     def _update_reset_hold(self, uno) -> None:
         held = uno.reset_pin_low or uno.reset_button_down
         if held and not uno.reset_held:
@@ -1374,10 +1390,12 @@ class SimulatorEngine:
             if self._executes(uno) and not uno.reset_held and cpu.cycles < target:
                 try:
                     cpu.run(target - cpu.cycles)
-                except (IndexError, ValueError):  # the sketch left its memory, such as by calling itself without end
+                except (IndexError, ValueError) as error:  # the sketch left its memory, such as by calling itself without end
                     self._cpu = None
                     self.reset(preserve_circuit=True, board_id=uno.uid)
-                    self.emit("reset", reason="The sketch ran out of memory, so the board started again.", board_id=uno.uid)
+                    reason = f"{error} The board started again." if isinstance(error, Lockup) else \
+                        "The sketch ran out of memory, so the board started again."
+                    self.emit("reset", reason=reason, board_id=uno.uid)
             if cpu.cycles < target:
                 self._pass_cycles(cpu, target - cpu.cycles)
         finally:

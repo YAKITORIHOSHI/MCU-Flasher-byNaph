@@ -117,6 +117,17 @@ def attiny_core() -> Path | None:
                 None) if data else None
 
 
+def microbit_core() -> Path | None:
+    """The micro:bit's board core, which setup puts next to the Uno's compiler. It counts once its own compiler is there."""
+    data = avr_data() if arm_gcc() else None
+    return next((path.parent for path in sorted(data.glob("packages/sandeepmistry/hardware/nRF5/*/platform.txt"), reverse=True)),
+                None) if data else None
+
+
+def arm_gcc() -> Path | None:
+    return private_tool("arm-gcc", "bin", "arm-none-eabi-g++")
+
+
 def esp_arduino_data() -> Path | None:
     default = Path(os.environ["LOCALAPPDATA"]) / "Arduino15" if WINDOWS else Path.home() / ".arduino15"
     for folder in dict.fromkeys((ESP_RUNTIME / "data", *(base / "arduino-cli" / "data" for base in _TOOL_ROOTS), default)):

@@ -1,6 +1,6 @@
 ---
 name: simulator-sketches
-description: How MCU Simulator builds and runs Arduino code. Covers Play, Pause, Stop, Reset, Compile and Upload, stored builds, Arduino CLI, the Uno processor, the ESP32 emulator and its limits, and serial. Read before changing how code is compiled, loaded or run.
+description: How MCU Simulator builds and runs Arduino code. Covers Play, Pause, Stop, Reset, Compile and Upload, stored builds, Arduino CLI, the processors of the Uno and the micro:bit, the ESP32 emulator and its limits, and serial. Read before changing how code is compiled, loaded or run.
 ---
 
 # Sketches and running
@@ -33,7 +33,8 @@ description: How MCU Simulator builds and runs Arduino code. Covers Play, Pause,
 - `sim/host.py::arduino_cli` finds the CLI in the Simulator's private folder, in MCU Flasher, or on PATH, in that order. `gui/uno_sketch.py::_shared_arduino_inputs` finds MCU Flasher's boards and libraries.
 - `bootstrap.py` installs board cores from the bundled indexes without waiting for a fresh signature. It installs Servo from a pinned zip.
 - An ATtiny is built with ATTinyCore, `sim/host.py::attiny_core`, on the Uno compiler's avr-gcc. Its own Wire, SPI, Servo and EEPROM are named one by one with `--library`, because Arduino CLI would take an installed library of the same name, which does not know the chip.
-- `windows_compile.py` starts the compiler on Windows.
+- A micro:bit is built with Arduino's nRF5 core, `sim/host.py::microbit_core`, and a compiler of its own, `sim/host.py::arm_gcc`. That one is in a short folder, because its headers are nested deeply and Windows stops at 260 characters. `gui/uno_sketch.py::MICROBIT_LINK` leaves out one warning that the core asks for at every build.
+- `windows_compile.py` starts the compiler on Windows. There Arduino CLI sometimes looks into a library before it has made the folder for what it finds, and then fails on a file that ends in libsdetect.d. `gui/uno_sketch.py::ArduinoSketchPanel._finished` compiles once more then.
 
 ## Programming an ATtiny
 
@@ -60,6 +61,14 @@ description: How MCU Simulator builds and runs Arduino code. Covers Play, Pause,
 - Full speed is 16 MHz in real time. `sim/engine.py::EngineThread` keeps the pace and leaves room for the window. Behind real time it still rests after every `sim/engine.py::EngineThread.WORK`. Keep that rest: Python lets only one thread run at a time, and without it Windows draws less than half as often as soon as a sketch drives servos.
 - `delay()` and `micros()` read timer 0 all the time, so these reads decide how fast almost every sketch runs. The core answers them itself while the counter only counts up. `sim/avr/peripherals.py::AVRTimer._share` tells it from when to when, and a change of the timer's registers ends that. The other reads go through `sim/avr/peripherals.py::AVRTimer.sync`. Measure before and after a change there, and keep `selftest/test_cpu.py::test_timer0_reads`, which compares both ways.
 - `sim/tools/__init__.py::AvrAssembler` writes small test programs, so the processor tests need no compiler.
+
+## The micro:bit
+
+- `sim/arm/core.py::ARMCPU` is its Cortex-M0, with the cycles of ARM's manual, and `sim/arm/nrf51.py::MicroBit` the nRF51822 and the board around it: pins, interrupts, timers, RTCs, serial, I2C, SPI, ADC, PPI, GPIOTE, flash, watchdog, temperature and random numbers. It has the names of `sim/avr/machine.py::AVRMachine`, so the engine treats it as it does an Uno.
+- Like the Uno's, the processor has a plain and a fast build. `build_avr.py` makes both and `sim/native.py::prefer_fast` loads them. Run it after an edit to `sim/arm/core.py` or its .pxd file. In C a shift of a byte or a half word is only 32 bits wide, so put it into a local of the .pxd file first. `selftest/test_microbit.py::check_processor` finds such a slip.
+- Its Serial goes over USB, at any speed. The accelerometer (0x1D) and the compass (0x0E) on its I2C lines answer as if it lay flat.
+- `analogWrite` of its core switches pins in an interrupt, so the nets see every edge and `sim/light.py::LightOutput` shows the average.
+- Not there: its radio and Bluetooth, sound, and version 2 of the board. Libraries for AVR chips only, such as Servo, EEPROM and SoftwareSerial, do not compile for it, as with a real one.
 
 ## ESP32 boards
 

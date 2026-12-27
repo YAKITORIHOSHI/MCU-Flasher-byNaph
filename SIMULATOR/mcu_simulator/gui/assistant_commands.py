@@ -873,36 +873,40 @@ class Commands:
         yield from self._until(lambda: True, min(rest, LONGEST - (time.monotonic() - started)))
         return self.do_status()
 
-    def _button(self, uid):
-        if (part := self._part(uid)).KIND != "button":
-            raise Refused(f"{uid} is a {part.LABEL}, not a button.")
-        return part
+    def _button(self, name, push):
+        """What moves a button of the map, with ``push``, or one on a board, such as mcu.A on a micro:bit."""
+        uid, _, own = name.partition(".")
+        if own and own in getattr(board := self._item(uid), "buttons", ()):
+            if self.scene.editable:
+                raise Refused("The buttons on a board work while the circuit runs. Use `sim play` first.")
+            return lambda down: self.scene.hold_board_button(board, own, down)
+        if (part := self._part(name)).KIND != "button":
+            raise Refused(f"{name} is a {part.LABEL}, not a button.")
+        return lambda down: push(name, down)
 
     def do_press(self, button, seconds="0.2"):
         """press ID [SECONDS]
-        Push a button and let it go."""
-        self._button(button)
+        Push a button and let it go. The buttons of a micro:bit are BOARD.A and BOARD.B."""
+        push = self._button(button, self.window._interact)
         length = _number(seconds, .02, LONGEST, "time")
-        self.window._interact(button, True)
+        push(True)
         try:
             yield
             yield from self._until(lambda: True, length)
         finally:
-            self.window._interact(button, False)
+            push(False)
         return f"{button} was pressed for {length:g} s."
 
     def do_hold(self, button):
         """hold ID
         Keep a button down until `sim release`."""
-        self._button(button)
-        self.window.engine.hold(button, True)
+        self._button(button, self.window.engine.hold)(True)
         return f"{button} is held down."
 
     def do_release(self, button):
         """release ID
         Let a held button come up."""
-        self._button(button)
-        self.window.engine.hold(button, False)
+        self._button(button, self.window.engine.hold)(False)
         return f"{button} is released."
 
     def do_phone(self, phone, action="", *words):
