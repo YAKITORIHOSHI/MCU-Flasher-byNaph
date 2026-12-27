@@ -1322,7 +1322,7 @@ class MainWindow(QMainWindow):
             self._history_timer.start(0)
             self._refresh_schematic()
         elif self.scene.plugged(source):
-            editor.message.emit("This pin stands in a breadboard. Move its part on the Circuit tab.")
+            editor.message.emit("This pin is joined without a wire. Move its part on the Circuit tab.")
         else:
             editor.message.emit("Those two pins are already joined by this wire.")
 

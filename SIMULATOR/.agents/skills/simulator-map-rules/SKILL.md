@@ -128,6 +128,13 @@ This is a part of `simulator-user-rules`. The same goes here: only the owner can
 - **Guard:** `selftest/test_wiring.py::check_breadboard_pitch` for the pins, and `selftest/test_wiring.py::check_older_sizes` for old projects.
 - **Ours:** the OLED is the common module of 0.96 inch with GND, VCC, SCL and SDA in a row. Its pins were elsewhere before, so `gui/schematic.py::_replace_old_pins` gives an older project wires to the holes that its OLED stood in.
 
+### Pins that touch are joined without a wire
+
+- **Asked:** 2026-12-27, with a picture of a resistor's leg on an LED's leg: "when the pin of a component touch to another then do please connected already without the wire".
+- **Where:** `gui/circuit_canvas.py::CircuitScene._find_contacts` finds them from the positions, and `gui/circuit_canvas.py::CircuitScene._pins_beside` pulls a part that is dropped close by onto the pins of its neighbor.
+- **Guard:** `selftest/test_wiring.py::check_touching_pins`.
+- **Ours:** a silver dot shows the contact. It works with the pins of a board too. Moving the part away takes the two apart.
+
 ### A pin is where its drawn leg ends
 
 - **Asked:** 2026-12-26, with a picture of a wire that ended inside the hex display: "Why does the connecting pin of the hex display were actually inside?"

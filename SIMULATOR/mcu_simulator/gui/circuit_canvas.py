@@ -44,6 +44,7 @@ SEEN_AMPS = 1e-6
 
 SUPPLY_TERMINALS = frozenset((UNO_VCC, UNO_3V3, UNO_VIN, "VCC", "V+", "V~", "VCCB"))
 MAX_BOARDS = 8
+MAGNET = 1.5 * WIRE_GRID  # a pin this close to another part's pin goes onto it
 MAP_REACH = 1_000_000  # how far the open map goes each way, over 500 screens at full size
 
 
@@ -172,7 +173,8 @@ class CircuitScene(QGraphicsScene):
         self.wire_signatures: dict[str, tuple] = {}
         self._routes = {}
         self._manual_routes = {}
-        self._joints = ()  # the pins that stand in a breadboard's holes: ((part, pin), (breadboard, hole)), ...
+        self._joints = ()  # what is joined without a wire: ((part, pin), (breadboard, hole)), and two pins that touch
+        self._contacts = ()  # where pins of two parts touch
         self._junctions = {}
         self._junction_counter = 0
         self._flow_wires = {}
@@ -541,14 +543,31 @@ class CircuitScene(QGraphicsScene):
         return net_roots(chain(self._engine_ends(chain(self.wire_signatures.values(), self._joints)), links))
 
     def plugged(self, engine_pin) -> bool:
-        """Whether this pin stands in a breadboard."""
-        return any(self._to_engine(pin) == engine_pin for pin, _ in self._joints)
+        """Whether this pin stands in a breadboard or touches another one."""
+        return any(self._to_engine(pin) == engine_pin for joint in self._joints for pin in joint)
+
+    def in_holes(self) -> tuple:
+        """The joints between a pin and a breadboard."""
+        return tuple(joint for joint in self._joints if isinstance(self.part_items.get(joint[1][0]), BreadboardItem))
 
     def _find_joints(self) -> tuple:
-        if not (breadboards := self.breadboards()):
-            return ()
-        return tuple(((uid, pad.name), hole) for uid, item in chain(self.boards.items(), self.part_items.items()) if item.fits_holes()
-                     for pad in item.pads() if (hole := self.hole_under(item.mapToScene(pad.pos), breadboards)) is not None)
+        breadboards = self.breadboards()
+        holes = tuple(((uid, pad.name), hole) for uid, item in chain(self.boards.items(), self.part_items.items()) if item.fits_holes()
+                      for pad in item.pads() if (hole := self.hole_under(item.mapToScene(pad.pos), breadboards)) is not None
+                      ) if breadboards else ()
+        return holes + self._find_contacts({pin for pin, _ in holes})
+
+    def _find_contacts(self, plugged) -> tuple:
+        """Pins of two parts, or of a part and a board, that lie on each other. They conduct as if they were soldered."""
+        spots = defaultdict(list)
+        for uid, item in chain(self.boards.items(), self.part_items.items()):
+            if not isinstance(item, BreadboardItem):
+                for pad in item.pads():
+                    x, y = item.mapToScene(pad.pos).toTuple()
+                    spots[round(x), round(y)].append((uid, pad.name))
+        touching = {spot: pins for spot, pins in spots.items() if len({uid for uid, _ in pins}) > 1 and plugged.isdisjoint(pins)}
+        self._contacts = tuple(touching)
+        return tuple((pin, pins[0]) for pins in touching.values() for pin in pins[1:])
 
     def breadboards(self) -> list[tuple[str, BreadboardItem]]:
         return [(uid, item) for uid, item in self.part_items.items() if isinstance(item, BreadboardItem)]
@@ -940,6 +959,11 @@ class CircuitScene(QGraphicsScene):
         wires = [item for item in items if isinstance(item, WireItem)]
         for wire in wires:
             wire.paint_bridges(painter)
+        painter.setPen(QPen(QColor("#6f7a82"), 1))
+        painter.setBrush(QColor("#d3dade"))
+        for x, y in self._contacts:
+            if rect.contains(QPointF(x, y)):
+                painter.drawEllipse(QPointF(x, y), 2.9, 2.9)
         if not self.still:
             self.paint_charges(painter, rect)
         for wire in wires:
@@ -1148,7 +1172,7 @@ class CircuitScene(QGraphicsScene):
         return pos
 
     def _onto_holes(self, item, pos: QPointF) -> QPointF:
-        """The place next to ``pos`` where most pins of a part meet a hole of the breadboard under it."""
+        """The place next to ``pos`` where most pins of a part meet a hole of the breadboard under it, or the pins beside it."""
         shifts = Counter()
         for board in self.part_items.values() if item.fits_holes() else ():
             if isinstance(board, BreadboardItem):
@@ -1158,14 +1182,34 @@ class CircuitScene(QGraphicsScene):
                         shift = board.mapToScene(hole.pos) - point
                         shifts[round(shift.x(), 3), round(shift.y(), 3)] += 1
         if not shifts:
+            shifts = self._pins_beside(item, pos)
+        if not shifts:
             return pos
         return self.snap(pos + QPointF(*max(shifts, key=lambda shift: (shifts[shift], -abs(shift[0]) - abs(shift[1])))))
+
+    def _pins_beside(self, item, pos: QPointF) -> Counter:
+        """How far to move a part so that its pins lie on those of its neighbors, which joins them."""
+        shifts = Counter()
+        if isinstance(item, BreadboardItem):
+            return shifts
+        near = item.sceneBoundingRect().translated(pos - item.pos()).adjusted(-MAGNET, -MAGNET, MAGNET, MAGNET)
+        own = [(item.mapToScene(pad.pos) - item.pos() + pos).toTuple() for pad in item.pads()]
+        for other in chain(self.boards.values(), self.part_items.values()):
+            if other is item or other.isSelected() and item.isSelected() or isinstance(other, BreadboardItem) or not near.intersects(
+                    other.sceneBoundingRect()):
+                continue
+            for pad in other.pads():
+                x, y = other.mapToScene(pad.pos).toTuple()
+                for px, py in own:
+                    if max(abs(x - px), abs(y - py)) <= MAGNET:
+                        shifts[round(x - px, 3), round(y - py, 3)] += 1
+        return shifts
 
     def _carry(self, board, shift: QPointF) -> None:
         """Take along what is plugged into a breadboard that a person drags."""
         # shortcut: turning a breadboard leaves its parts where they are, turn them with it if anybody asks
         first = {}
-        for (uid, _), (breadboard, _) in self._joints:
+        for (uid, _), (breadboard, _) in self.in_holes():
             first.setdefault(uid, breadboard)
         for uid, breadboard in first.items():
             rider = self._pad_item((uid, ""))

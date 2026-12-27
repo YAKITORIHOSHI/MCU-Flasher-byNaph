@@ -95,7 +95,7 @@ class Arranger:
 
     def __init__(self, scene, uids=()):
         self.scene, self.items = scene, _items(scene)
-        plugged = {pin[0] for pin, _ in scene._joints}
+        plugged = {pin[0] for joint in scene._joints for pin in joint}  # in a breadboard, or touching another part
         wired = {end[0] for ends in scene.wire_signatures.values() for end in ends}
         self.loose = [uid for uid, item in scene.part_items.items()
                       if uid in wired and uid not in plugged and not isinstance(item, BreadboardItem) and (not uids or uid in uids)]

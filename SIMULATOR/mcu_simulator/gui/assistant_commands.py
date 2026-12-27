@@ -176,12 +176,14 @@ class Commands:
             " (placed by hand)" if uid in self.scene._manual_routes else "")
 
     def _plugged(self, uid=None):
-        """What stands in which breadboard: "led003 in bre001: A in E5, K in E6"."""
-        rows = {}
-        for pin, hole in self.scene._joints:
+        """What stands in which breadboard: "led003 in bre001: A in E5, K in E6". And the pins that touch each other."""
+        rows, holes = {}, self.scene.in_holes()
+        for pin, hole in holes:
             if uid in (None, pin[0], hole[0]):
                 rows.setdefault((pin[0], hole[0]), []).append(f"{pin[1]} in {hole[1]}")
-        return [f"plugged {part} into {board}: {', '.join(pins)}" for (part, board), pins in rows.items()]
+        return [f"plugged {part} into {board}: {', '.join(pins)}" for (part, board), pins in rows.items()] + [
+            f"{self._wire_end(a)} touches {self._wire_end(b)}, which joins them without a wire"
+            for a, b in self.scene._joints if (a, b) not in holes and uid in (None, a[0], b[0])]
 
     def _where(self, uid):
         """A part's place after a change, with its pins and the holes that they are in."""
@@ -191,7 +193,7 @@ class Commands:
             lines.append("pins " + ", ".join("{} at {:g},{:g}".format(pad.name, *item.mapToScene(pad.pos).toTuple())
                                              for pad in item.pads()))
         lines += self._plugged(uid)
-        held = sum(pin[0] == uid for pin, _ in self.scene._joints)
+        held = sum(pin[0] == uid for pin, _ in self.scene.in_holes())
         if 0 < held < len(item.pads()):
             lines.append(f"{len(item.pads()) - held} of its pins are not in a hole.")
         return "\n".join(lines)
@@ -288,7 +290,7 @@ class Commands:
                 for pad in other.pads():
                     if (net := nets.get(self.scene._to_engine((uid, pad.name)))) is not None:
                         together.setdefault(net, []).append(f"{uid}.{pad.name}")
-        used = {hole: self._wire_end(pin) for pin, hole in self.scene._joints}
+        used = {hole: self._wire_end(pin) for pin, hole in self.scene.in_holes()}
         used |= {end: "a wire" for ends in self.scene.wire_signatures.values() for end in ends}
         lines = []
         for pad in placed.pads():
@@ -623,7 +625,7 @@ class Commands:
             target = self._schematic_pin(words[1].partition(".")[0], self._pin(words[1])[1])
             window._schematic_arranged(diagram)  # the other wires stay where they are
             if not self.scene.rewire(source, target):
-                raise Refused("This pin stands in a breadboard. Use `sim plug` or `sim move`." if self.scene.plugged(source)
+                raise Refused("This pin is joined without a wire. Use `sim plug` or `sim move`." if self.scene.plugged(source)
                               else "These two pins are joined already.")
             window._history_timer.start(0)
             window._refresh_schematic()

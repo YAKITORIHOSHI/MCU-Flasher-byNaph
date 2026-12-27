@@ -396,6 +396,11 @@ _OLD_PINS = {
 }
 
 
+def _in_holes(scene: CircuitScene) -> list:
+    boards = {uid for uid, _ in scene.breadboards()}
+    return [joint for joint in scene._find_joints() if joint[1][0] in boards]
+
+
 def _replace_old_pins(scene: CircuitScene, drawings: int) -> None:
     """Some parts had their pins elsewhere before they were drawn anew. One that stood in a breadboard comes off it, and
     keeps its connections through wires to the holes that it stood in."""
@@ -410,7 +415,7 @@ def _replace_old_pins(scene: CircuitScene, drawings: int) -> None:
         turn = QTransform(turn.m11(), turn.m12(), turn.m21(), turn.m22(), 0, 0)
         holes = {name: scene.hole_under(center + turn.map(QPointF(*spot) - middle), breadboards) for name, spot in pins.items()}
         item.setPos(center - item.transformOriginPoint())
-        if any(owner == uid for (owner, _pin), _hole in scene._find_joints()):
+        if any(owner == uid for (owner, _pin), _hole in _in_holes(scene)):
             item.moveBy(5, 5)
         for name, hole in holes.items():
             if hole is not None:
@@ -452,7 +457,7 @@ def restore_circuit(data: dict, *, limit=False) -> CircuitScene:
     _read_parts(scene, data.get("parts"))
     drawings = drawings if type(drawings := data.get("drawings", 0)) is int else 0
     if old:  # parts were never in a breadboard's holes before, so none may slip into them now
-        for uid in {pin[0] for pin, _hole in scene._find_joints()}:
+        for uid in {pin[0] for pin, _hole in _in_holes(scene)}:
             (scene.part_items.get(uid) or scene.boards[uid]).moveBy(5, 5)
     else:
         _replace_old_pins(scene, drawings)

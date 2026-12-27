@@ -3214,6 +3214,61 @@ def check_plugged_parts(app) -> None:
         close_fixture(window)
 
 
+def check_touching_pins(app) -> None:
+    """Two parts whose pins lie on each other are joined without a wire, and a part that is dropped close by goes there."""
+    window = ghost_window()
+    try:
+        scene, view, hub = window.scene, window.view, window.engine.hub
+        led, resistor = window._add_part("led", QPointF(900, 200)), window._add_part("resistor", QPointF(1000, 400))
+        window.show()
+        view.frame_board()
+        app.processEvents()
+
+        def place(uid, pin):
+            item = scene.part_items[uid]
+            return item.mapToScene(item.pad_named(pin).pos)
+
+        def drag(uid, shift):
+            item = scene.part_items[uid]
+            start = item.mapToScene(item.wire_body().center())
+            points = [view.mapFromScene(start + shift * step / 6) for step in range(7)]
+            QTest.mousePress(view.viewport(), Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier, points[0])
+            for point in points[1:]:
+                move = QMouseEvent(QEvent.Type.MouseMove, QPointF(point), QPointF(view.viewport().mapToGlobal(point)),
+                                   Qt.MouseButton.NoButton, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier)
+                app.sendEvent(view.viewport(), move)
+            QTest.mouseRelease(view.viewport(), Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier, points[-1])
+            QTest.qWait(60)
+
+        assert not scene._joints
+        drag(resistor, place(led, "K") - place(resistor, "1") + QPointF(4, 3))
+        assert place(resistor, "1") == place(led, "K") and set(scene._joints) == {((resistor, "1"), (led, "K"))}, (scene._joints, place(resistor, "1"), place(led, "K"))
+        assert not scene.wire_items and hub.term_net[(led, "K")] == hub.term_net[(resistor, "1")], "Touching pins must conduct"
+        assert scene.nets()[(led, "K")] == scene.nets()[(resistor, "1")] and scene.wired_to(led) == [resistor]
+        assert place(led, "A") != place(resistor, "2") and scene.plugged((led, "K")) and not scene.in_holes()
+        window._canvas_tabs.setCurrentWidget(window._schematic_tab)
+        app.processEvents()
+        assert len(window._schematic_canvas.viewport.scene.nets) == 1, "The schematic must show it too"
+        window._canvas_tabs.setCurrentWidget(window.view)
+        again = schematic.restore_circuit(window._circuit_snapshot())
+        assert again._joints == scene._joints
+        drag(resistor, QPointF(60, 45))
+        assert not scene._joints and hub.term_net.get((led, "K")) is None or (
+            hub.term_net[(led, "K")] != hub.term_net[(resistor, "1")]), "Taken apart they are not joined"
+
+        # A part can stand right on a board's pins.
+        board = scene.board
+        item = scene.part_items[led]
+        for pin, other in (("13", "GND1"), ("5V", None)):
+            spot = board.mapToScene(board.pad_named(pin).pos)
+            item.setPos(scene.snap(item.pos() + spot - place(led, "A")))
+            scene._route_wires()
+            assert ((led, "A"), (MCU, pin)) in scene._joints
+            assert hub.term_net[(led, "A")] == hub.term_net[(MCU, board.pad_named(pin).terminal)]
+    finally:
+        close_fixture(window)
+
+
 def check_slanted_parts(app) -> None:
     """R turns a part by 45°. Its pins stay on the wiring grid, its leads reach a breadboard's holes, and it is saved so."""
     window = ghost_window()
@@ -3976,7 +4031,7 @@ CHECKS = (
     check_wire_colors,
     check_whole_pictures,
     check_breadboard_pitch,
-    check_plugged_parts,
+    check_plugged_parts, check_touching_pins,
     check_slanted_parts,
     check_button_flow,
     check_flow_direction,
