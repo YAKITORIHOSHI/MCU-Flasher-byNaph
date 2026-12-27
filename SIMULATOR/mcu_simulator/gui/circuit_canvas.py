@@ -2020,6 +2020,7 @@ class CircuitView(QGraphicsView):
     def __init__(self, scene: CircuitScene, parent=None):
         super().__init__(parent)
         self.picture = QImage()  # the map without its charges, kept from frame to frame
+        self._spare = QImage()  # where the kept picture goes when the map moves
         self._pictured = None  # the view that it belongs to
         self._stale = []  # the areas of the scene that changed since then
         self._surface = None  # the graphics card's own drawing area over the viewport, while it draws the map
@@ -2045,7 +2046,7 @@ class CircuitView(QGraphicsView):
         self._framed = False
         self.engine_lock = nullcontext()
         self.frame_seconds = 0.0  # how long the last frame took to draw
-        self._pan_at = None
+        self._pan_at, self._pan_rest = None, QPoint()
         self._pan_button = Qt.MouseButton.NoButton
         self._right_panned = False  # Windows asks for the menu when the right button is released
         self._grid_tile = None
@@ -2127,32 +2128,71 @@ class CircuitView(QGraphicsView):
 
     def scrollContentsBy(self, dx: int, dy: int) -> None:
         super().scrollContentsBy(dx, dy)
-        if self._surface is not None:
-            self._surface.update()
+        self.redraw()
 
     def _to_pixels(self, area: QRectF) -> QRect:
         return self.mapFromScene(area).boundingRect().adjusted(-2, -2, 2, 2)
 
     def draw_picture(self) -> list[QRect]:
-        """Bring the kept picture up to date, and say where it changed. That is everything after a zoom or a move."""
+        """Bring the kept picture up to date, and say where it changed. That is everything after a zoom or a move.
+
+        A map that only moved keeps what still shows of it, and draws the strips that came into view."""
         viewport, scene = self.viewport(), self.scene()
         QCoreApplication.sendPostedEvents(scene, QEvent.Type.MetaCall)  # what Qt still wants to report as changed
         whole, ratio = viewport.rect(), viewport.devicePixelRatioF()
         pictured = whole.size(), ratio, self.viewportTransform(), theme.Theme.active_theme
-        if pictured != self._pictured:
+        region = QRegion()
+        if pictured != self._pictured and (fresh := self._moved_picture(pictured)) is None:
             if self._pictured is None or pictured[:2] != self._pictured[:2]:
                 # Without an alpha channel it goes to the screen as it is. A graphics card wants red first.
                 self.picture = QImage(whole.size() * ratio, QImage.Format.Format_RGB32 if self._surface is None else QImage.Format.Format_RGBX8888)
                 self.picture.setDevicePixelRatio(ratio)
             self._pictured, areas = pictured, [whole]
         else:
-            region = QRegion()
+            moved, self._pictured = pictured != self._pictured, pictured
+            if moved:
+                region += fresh
             for area in self._stale:
                 region += self._to_pixels(area) & whole
             areas = [region.boundingRect()] if region.rectCount() > self.MOST_PIECES else list(region)
+            if moved:
+                self._draw_areas(areas)
+                self._stale.clear()
+                return [whole]
         self._stale.clear()
-        if not areas:
-            return areas
+        if areas:
+            self._draw_areas(areas)
+        return areas
+
+    def _moved_picture(self, pictured) -> QRegion | None:
+        """Shift the kept picture to where the map is now, and say what is missing. None when it has to be drawn anew."""
+        if (before := self._pictured) is None or (before[0], before[1], before[3]) != (pictured[0], pictured[1], pictured[3]):
+            return None
+        size, ratio, now, _ = pictured
+        old = before[2]
+        if (old.m11(), old.m12(), old.m21(), old.m22()) != (now.m11(), now.m12(), now.m21(), now.m22()):
+            return None
+        right, down = (now.dx() - old.dx()) * ratio, (now.dy() - old.dy()) * ratio
+        if max(abs(right - round(right)), abs(down - round(down))) > 1e-3:
+            return None  # between two pixels of the screen
+        whole = QRect(QPoint(), size)
+        step = QPoint(round(right / ratio), round(down / ratio))
+        kept = whole & whole.translated(step)
+        if kept.width() * kept.height() < whole.width() * whole.height() / 2:
+            return None
+        if self._spare.size() != self.picture.size() or self._spare.format() != self.picture.format():
+            self._spare = QImage(self.picture.size(), self.picture.format())
+        self._spare.setDevicePixelRatio(1)
+        self.picture.setDevicePixelRatio(1)
+        with QPainter(self._spare) as painter:
+            painter.setCompositionMode(QPainter.CompositionMode.CompositionMode_Source)
+            painter.drawImage(QPoint(round(right), round(down)), self.picture)
+        self.picture, self._spare = self._spare, self.picture
+        self.picture.setDevicePixelRatio(ratio)
+        return QRegion(whole) - QRegion(kept.adjusted(1, 1, -1, -1))  # the smoothing at the old edge had nothing beyond it
+
+    def _draw_areas(self, areas) -> None:
+        scene = self.scene()
         scene.still = True
         try:
             with QPainter(self.picture) as painter:
@@ -2162,7 +2202,6 @@ class CircuitView(QGraphicsView):
                     self.render(painter, QRectF(area), area)
         finally:
             scene.still = False
-        return areas
 
     def showEvent(self, event):
         super().showEvent(event)
@@ -2227,6 +2266,17 @@ class CircuitView(QGraphicsView):
             said = "Picture copied. Paste it with Ctrl+V."
         QToolTip.showText(button.mapToGlobal(QPoint(0, -48)), said, button)
 
+    def _drag_by(self, delta: QPoint) -> None:
+        """Move the map after the pointer, by whole pixels of the screen, so that its picture can move along.
+
+        On a screen at 125 % that is 4 pixels of ours at a time. The rest follows with the next move or at the end.
+        """
+        ratio, self._pan_rest = self.viewport().devicePixelRatioF(), self._pan_rest + delta
+        whole = next((step for step in range(1, 9) if abs(step * ratio - round(step * ratio)) < 1e-3), 1)
+        step = QPoint(*(int(rest / whole) * whole for rest in self._pan_rest.toTuple()))
+        self._pan_rest -= step
+        self._pan_by(step)
+
     def _pan_by(self, delta: QPoint) -> None:
         for bar, step in ((self.horizontalScrollBar(), delta.x()), (self.verticalScrollBar(), delta.y())):
             bar.setValue(bar.value() - step)
@@ -2255,7 +2305,7 @@ class CircuitView(QGraphicsView):
             self.viewport().setCursor(Qt.CursorShape.ClosedHandCursor)
             self._right_panned = self._pan_button == Qt.MouseButton.RightButton
             point = event.position().toPoint()
-            self._pan_by(point - self._pan_at)
+            self._drag_by(point - self._pan_at)
             self._pan_at = point
             scene = self.scene()
             scene.move_placement(self.mapToScene(point))
@@ -2306,6 +2356,9 @@ class CircuitView(QGraphicsView):
     def _end_pan(self):
         if self._pan_at is not None:
             self._pan_at = None
+            rest, self._pan_rest = self._pan_rest, QPoint()
+            if not rest.isNull():
+                self._pan_by(rest)
             self.viewport().unsetCursor()
 
     def keyPressEvent(self, event):
