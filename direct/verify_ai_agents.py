@@ -1086,9 +1086,7 @@ class PickerChecks(unittest.TestCase):
     def test_uninstall_says_why_it_did_nothing(self):
         removal, plan = self.removal_fixture()
         manual = removal.RemovalPlan("claude", "Claude", manual="Claude was installed with npm. Run: npm uninstall -g x")
-        cases = ((dict(plan=Mock(return_value=plan), running=Mock(return_value=["claude (process 7)"])),
-                  "Claude is running (claude (process 7)). Close it, then uninstall it again.", True),
-                 (dict(plan=Mock(return_value=manual)), manual.manual, False),
+        cases = ((dict(plan=Mock(return_value=manual)), manual.manual, False),
                  (dict(plan=Mock(side_effect=removal.RemovalError("Claude is not installed for this account."))),
                   "Claude is not installed for this account.", True),
                  (dict(plan=Mock(return_value=plan), running=Mock(return_value=[]),

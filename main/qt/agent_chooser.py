@@ -31,7 +31,7 @@ from main.qt.theme import glass_tokens, liquid_button_sheet
 BUILTIN_TEXT = "(Built-in)"
 DOWNLOADED_TEXT = "(Downloaded)"
 NOTICE = ("These tools belong to their makers and use your own account with them. "
-          "They run with your normal permissions, never as administrator.")
+          "They run with your normal permissions. Only an uninstall or repair that needs administrator rights asks for them.")
 _GAP = 8            # Between a name and what follows it
 _LEAD = 12          # How far a lead stands out from the package
 _TRACE = 12         # The routed trace beyond it

@@ -30,7 +30,8 @@ class PipCleanupError(RuntimeError):
 
 class _WindowsJob:
     """Assign a suspended child before allowing it to create any descendants."""
-    def __init__(self):
+    def __init__(self, *, breakaway=False):
+        """``breakaway``: a process that asks for it may start one that outlives this job."""
         import ctypes
         from ctypes import wintypes
         self.ctypes, self.wintypes = ctypes, wintypes
@@ -64,7 +65,8 @@ class _WindowsJob:
         if not self.handle:
             raise ctypes.WinError(ctypes.get_last_error())
         limits = ExtendedLimits()
-        limits.basic.flags = 0x2000  # JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
+        # JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE, JOB_OBJECT_LIMIT_BREAKAWAY_OK
+        limits.basic.flags = 0x2000 | (0x800 if breakaway else 0)
         if not kernel.SetInformationJobObject(self.handle, 9, ctypes.byref(limits), ctypes.sizeof(limits)):
             error = ctypes.WinError(ctypes.get_last_error())
             self.close()

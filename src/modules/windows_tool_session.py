@@ -25,9 +25,9 @@ def _tool_storage():
     return _workspace_storage.name
 
 
-def spawn_windows_job(command, **options):
+def spawn_windows_job(command, *, breakaway=False, **options):
     """Contain the child before it can launch a Python relay or any other tool."""
-    job = _WindowsJob()
+    job = _WindowsJob(breakaway=True) if breakaway else _WindowsJob()
     process = None
     try:
         options["creationflags"] = options.get("creationflags", 0) | 0x4  # CREATE_SUSPENDED
@@ -59,6 +59,37 @@ def contain_current_process():
     return job
 
 
+# The view's own processes and Windows' console hosts, which end with the helper.
+_VIEW_PROGRAMS = ("msedgewebview2.exe", "conhost.exe", "openconsole.exe")
+
+
+def recent_job_processes(seconds=120) -> int:
+    """How many programs started lately in this helper's job still run, beside its own view."""
+    import ctypes
+    from ctypes import wintypes
+    import time
+
+    import psutil
+
+    class ProcessIdList(ctypes.Structure):
+        _fields_ = [("assigned", wintypes.DWORD), ("listed", wintypes.DWORD), ("ids", ctypes.c_size_t * 1024)]
+    kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel.QueryInformationJobObject.argtypes = (wintypes.HANDLE, ctypes.c_int, ctypes.c_void_p, wintypes.DWORD, ctypes.c_void_p)
+    listing = ProcessIdList()
+    # Without a handle Windows answers for the job of the calling process.
+    if not kernel.QueryInformationJobObject(None, 3, ctypes.byref(listing), ctypes.sizeof(listing), None):
+        return 0
+    count, since = 0, time.time() - seconds
+    for pid in listing.ids[:min(listing.listed, 1024)]:
+        try:
+            process = psutil.Process(int(pid))
+            count += (pid != os.getpid() and process.create_time() >= since
+                      and process.name().lower() not in _VIEW_PROGRAMS)
+        except psutil.Error:
+            pass
+    return count
+
+
 def owned_tool_window(process, title):
     """Look up a responsive native window belonging to the launched helper."""
     import ctypes
@@ -82,7 +113,8 @@ def owned_tool_window(process, title):
 class WindowsToolSession:
     """Graceful EOF request with a job to retire any remaining processes."""
 
-    def __init__(self):
+    def __init__(self, *, breakaway=False):
+        self._breakaway = breakaway
         self._storage = tempfile.TemporaryDirectory(prefix="mcu-tool-", dir=_tool_storage(),
                                                     ignore_cleanup_errors=True)
         self.directory = Path(self._storage.name)
@@ -102,7 +134,7 @@ class WindowsToolSession:
             self.process, self.job = spawn_windows_job(
                 command, cwd=cwd, env=environment, stdin=subprocess.PIPE,
                 stdout=output, stderr=subprocess.STDOUT, creationflags=flags,
-                startupinfo=startup,
+                startupinfo=startup, **({"breakaway": True} if self._breakaway else {}),
             )
         return self.process
 

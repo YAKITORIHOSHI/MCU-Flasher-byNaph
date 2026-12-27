@@ -2,8 +2,8 @@
 
 These are the owner's own Windows and Linux repair steps. The configuration and auth.json are
 copied to ~/opencode-backup-<date> first; sessions and the rest of OpenCode's data are wiped.
-Steps that need an administrator (a system package, /usr/local/bin) are never run from the app:
-they are returned as notes for the person to run. The app-owned Linux copy that Bootstrap
+A step that needs an administrator (a system package, /usr/local/bin) asks for those rights through
+the system's own prompt (elevation.py); declined, it is returned as a note. The app-owned Linux copy that Bootstrap
 certifies is left alone; Bootstrap checks it on its own.
 """
 from __future__ import annotations
@@ -69,10 +69,10 @@ def wiped_folders(home: Path, environ=None, windows: bool | None = None) -> list
 def _remove(path: Path, removed: list[str], on_line) -> None:
     if not (path.exists() or path.is_symlink()):
         return
-    if path.is_dir() and not path.is_symlink():
-        shutil.rmtree(path)
-    else:
-        path.unlink()
+    from src.modules.agent_removal import clear
+    left = clear(path)
+    if left:
+        raise left[0][1]
     removed.append(str(path))
     on_line(f"Removed {path}")
 
@@ -107,6 +107,16 @@ def strip_path_lines(text: str) -> str:
     return "".join(kept)
 
 
+def _elevated(command, on_line, message, timeout=900) -> bool:
+    """One step again with administrator rights; False when it still failed or the person said no."""
+    from src.modules import elevation
+    on_line(message)
+    try:
+        return elevation.run(command, timeout=timeout) == 0
+    except elevation.ElevationError:
+        return False
+
+
 def _stop(windows: bool, run, on_line, cancelled) -> None:
     on_line("Closing OpenCode…")
     if windows:
@@ -128,7 +138,8 @@ def _npm_uninstall(which, run, on_line, cancelled, notes) -> None:
             continue
         on_line(f"Removing npm package {package}…")
         code, lines = run([npm, "uninstall", "-g", package], on_line, cancelled, 600)
-        if code != 0:
+        if code != 0 and not _elevated([npm, "uninstall", "-g", package], on_line,
+                                       f"Removing npm package {package} as administrator…"):
             notes.append(f"npm could not remove {package}; run: sudo npm uninstall -g {package}")
 
 
@@ -144,7 +155,8 @@ def _windows(home, environ, which, run, on_line, cancelled, result) -> None:
         run([scoop, "uninstall", "opencode"], on_line, cancelled, 600)
     if choco:
         code, _lines = run([choco, "uninstall", "opencode", "-y"], on_line, cancelled, 600)
-        if code not in (0, 1605):     # 1605: not installed
+        if code not in (0, 1605) and not _elevated([choco, "uninstall", "opencode", "-y"], on_line,     # 1605: not installed
+                                                   "Uninstalling opencode with Chocolatey as administrator…"):
             result.notes.append("Chocolatey could not remove opencode; run as administrator: choco uninstall opencode -y")
     for folder in wiped_folders(home, environ, windows=True):
         _remove(folder, result.removed, on_line)
@@ -170,12 +182,14 @@ def _linux(home, environ, which, run, on_line, cancelled, result) -> None:
     if which("dpkg-query"):
         code, lines = run(["dpkg-query", "-W", "-f=${Package}\\n"], lambda _line: None, cancelled, 120)
         packages = [line.strip() for line in lines if re.match(r"(?i)^opencode", line.strip())]
-        if packages:
+        if packages and not _elevated(["/usr/bin/apt-get", "purge", "-y", *packages], on_line,
+                                      "Removing the OpenCode desktop package as administrator…"):
             result.notes.append(f"Remove the OpenCode desktop package: sudo apt-get purge -y {' '.join(packages)}")
     elif which("rpm"):
         code, lines = run(["rpm", "-qa", "--qf", "%{NAME}\\n"], lambda _line: None, cancelled, 120)
         packages = [line.strip() for line in lines if re.match(r"(?i)^opencode", line.strip())]
-        if packages:
+        if packages and not _elevated(["/usr/bin/dnf", "remove", "-y", *packages], on_line,
+                                      "Removing the OpenCode desktop package as administrator…"):
             result.notes.append(f"Remove the OpenCode desktop package: sudo dnf remove -y {' '.join(packages)}")
     try:
         images = [path for depth in ("*", "*/*", "*/*/*") for path in home.glob(depth)
@@ -191,7 +205,10 @@ def _linux(home, environ, which, run, on_line, cancelled, result) -> None:
         try:
             _remove(system, result.removed, on_line)
         except OSError:
-            result.notes.append("Remove the old system copy: sudo rm -f /usr/local/bin/opencode")
+            if _elevated(["/usr/bin/rm", "-f", str(system)], on_line, "Removing the old system copy as administrator…"):
+                result.removed.append(str(system))
+            else:
+                result.notes.append("Remove the old system copy: sudo rm -f /usr/local/bin/opencode")
     for name in _RC_FILES:
         rc = home / name
         if not rc.is_file():

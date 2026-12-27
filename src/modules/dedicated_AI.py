@@ -726,7 +726,7 @@ class TerminalServer:
         """Start the CLI in the CMD supervisor's project directory.
 
         A normal exit, or any after /exit, ends the terminal, and the workspace offers its
-        assistants again. Stop after three consecutive failures. The Codex-specific watch
+        assistants again, or starts this one again after it updated itself. Stop after three consecutive failures. The Codex-specific watch
         handles its own retry.
         """
         invocation = '"%MCU_ASSISTANT_EXE%"'
@@ -752,7 +752,9 @@ class TerminalServer:
         return (
             'cls && '
             # The @ stops cmd.exe echoing this supervisor line before each session.
-            f'for /L %i in (0,0,1) do @( {session} )\r\n'
+            # Enter is one carriage return. A line feed after it would stay in the console's input,
+            # and the assistant would find it there as the first line of its prompt.
+            f'for /L %i in (0,0,1) do @( {session} )\r'
         )
 
     def _write_view_state(self, phase, reason=""):
@@ -1114,13 +1116,32 @@ class TerminalServer:
                         deadline = time.monotonic() + 1  # Its status can come a moment after its last output.
                         while isinstance(err, EOFError) and pty.isalive() and time.monotonic() < deadline:
                             time.sleep(.025)
-                        if self.owner is not None and isinstance(err, EOFError) and pty.exitstatus == 0:
+                        if isinstance(err, EOFError) and ended_to_update(tail[0]):
+                            self._write_view_state("updated")  # The workspace starts it again.
+                        elif self.owner is not None and isinstance(err, EOFError) and pty.exitstatus == 0:
                             self._write_view_state("left")  # The workspace offers its assistants again.
                         else:
                             from src.modules.opencode_repair import stopped_message
                             self.publish_error(stopped_message(self.agent_name, err, tail[0], repaired))
                         self.stop()
                     return
+
+        from main.core.agent_updates import UpdateWatch
+        update_watch = UpdateWatch(self.command)
+
+        def ended_to_update(output):
+            """Whether the assistant left to update itself; its updater is waited for, not cut short."""
+            if self.owner is None or (self.owner / "left").exists():
+                return False
+            from src.modules.windows_tool_session import recent_job_processes
+
+            def leftovers():
+                try:
+                    return recent_job_processes()
+                except Exception:
+                    return 0
+            return update_watch.ended(output, leftovers=leftovers, running=lambda: self.is_running,
+                                      on_wait=lambda: self._write_view_state("updating"))
 
         def ready_monitor():
             """Publish readiness only when the OpenCode TUI has settled.

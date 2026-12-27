@@ -683,6 +683,11 @@ class WindowsServerChecks(unittest.TestCase):
         self.assertNotIn("%MCU_TERMINAL_PROJECT%", command)
         self.assertNotIn(str(self.root), command)
 
+    def test_the_supervisor_line_leaves_nothing_in_the_assistants_prompt(self):
+        command = self.server._supervised_opencode_command()
+        self.assertTrue(command.endswith("\r"))
+        self.assertNotIn("\n", command, "a line feed would become the first line of the assistant's prompt")
+
     def test_three_failed_starts_end_the_supervisor(self):
         command = self.server._supervised_opencode_command()
         self.assertEqual(command.count('"%MCU_ASSISTANT_EXE%"'), 3,
@@ -882,6 +887,22 @@ class WindowsServerChecks(unittest.TestCase):
                 self.assertEqual((self.root / "error.txt").exists(), phase is None)
                 if phase:
                     self.assertEqual(json.loads((self.root / "view.json").read_text())["phase"], phase)
+
+
+    def test_an_update_is_told_from_an_exit(self):
+        for said, left, phase in (("Update ran successfully! Please restart Codex.", False, "updated"),
+                                  ("Update ran successfully! Please restart Codex.", True, "left"), ("Goodbye", False, "left")):
+            with self.subTest(said=said, left=left), patch("src.modules.windows_tool_session.recent_job_processes", return_value=0):
+                self.server = self.scope["TerminalServer"](target_dir=str(self.root), command="fixture-opencode", owner=self.root)
+                (self.root / "embedded").write_text("[600, 360]", encoding="utf-8")
+                (self.root / "left").unlink(missing_ok=True)
+                if left:
+                    (self.root / "left").touch()
+                self.server.command = sys.executable
+                self.pty.read = Mock(side_effect=[said, EOFError("Pty is closed")])
+                self.pty.isalive, self.pty.exitstatus = Mock(return_value=False), 0
+                self.run_socket(dict(type="page_ready"), dict(type="client_ready", readiness=True), read_output=True)
+                self.assertEqual(json.loads((self.root / "view.json").read_text())["phase"], phase)
 
 
 class WindowsPanelChecks(unittest.TestCase):
@@ -1167,6 +1188,26 @@ class WindowsPanelChecks(unittest.TestCase):
         self.assertIs(panel._stack.currentWidget(), panel._chooser)
         self.assertFalse(panel._is_active or panel._ready_poll_timer.isActive())
         self.assertIsNone(panel._tool_session)
+
+    def test_an_updated_assistant_starts_again_by_itself_but_not_forever(self):
+        panel = self.panel
+        self.owned_panel()
+        panel._proc = SimpleNamespace(poll=lambda: None)
+        panel._session_project = str(self.root)
+        self.report_phase("updating")
+        panel._poll_for_ai_readiness()
+        self.assertIs(panel._stack.currentWidget(), panel._loader_card)
+        self.assertIn("is updating", panel._loader_card.status.text())
+        self.report_phase("updated")
+        with patch.object(panel, "_start_ai") as start:
+            panel._poll_for_ai_readiness()
+        start.assert_called_once_with(str(self.root), check_network=False)
+        self.owned_panel()
+        self.report_phase("updated")
+        with patch.object(panel, "_start_ai") as start:
+            panel._poll_for_ai_readiness()
+        start.assert_not_called()
+        self.assertIs(panel._stack.currentWidget(), panel._chooser)
 
     def test_exit_before_embedding_shows_the_helper_diagnostic(self):
         panel = self.panel
