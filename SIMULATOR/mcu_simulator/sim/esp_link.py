@@ -431,15 +431,17 @@ class Air:
         served = self._served.get(uid, ())
         return next((port for port in (80, *self.ports.get(uid, ()), 8080) if port in served), 0) if self._place_of(radio) else 0
 
-    @staticmethod
-    def _place_of(radio) -> tuple | None:
+    def _place_of(self, radio) -> tuple | None:
         """Where this computer reaches a board: its host in the board's network, and the board's address."""
+        return next(self._places_of(radio), None)
+
+    @staticmethod
+    def _places_of(radio):
         for network, mac in ((radio.network, radio.mac), (radio.access_point, radio.ap_mac)) if radio else ():
             if network and network.host:
                 for address, owner in network.host.known.items():
                     if owner == mac:
-                        return network.host, address
-        return None
+                        yield network.host, address
 
     def _address(self, radio) -> str | None:
         """The address at which this computer reaches a board."""
@@ -508,10 +510,54 @@ class Air:
             self.loop.call(self.loop.watch, server, lambda: self._enter(server, uid, port))
         return self._doors[uid, port].getsockname()[1]
 
+    def proxy(self, uid: str) -> int:
+        """A port of 127.0.0.1 with a SOCKS proxy that knows one board only, at its own addresses. A browser behind it
+        shows the board's page as if it was in the network, with every port that the page asks for."""
+        return self.door(uid, 0)
+
+    def _greet(self, sock, uid, heard: bytes = b"", greeted: bool = False) -> None:
+        def read():
+            nonlocal heard, greeted
+            try:
+                data = sock.recv(512)
+            except BlockingIOError:
+                return
+            except OSError:
+                data = b""
+            heard += data
+            if not data or heard[0] != 5 or len(heard) > 600:
+                self.loop.drop(sock)
+                return
+            if not greeted and len(heard) >= 2 and len(heard) >= 2 + heard[1]:
+                heard, greeted = heard[2 + heard[1]:], True
+                sock.send(b"\5\0")
+            # The address comes as four numbers or, from Chromium, as the text of it with its length before.
+            end = 4 + (4 if len(heard) < 5 or heard[3] == 1 else 1 + heard[4])
+            if not greeted or len(heard) < end + 2:
+                return
+            port = int.from_bytes(heard[end:end + 2], "big")
+            try:
+                wanted = heard[4:8] if heard[3] == 1 else socket.inet_aton(heard[5:end].decode("ascii"))
+            except (OSError, UnicodeError):
+                wanted = b""
+            radio = self.radios.get(uid)
+            places = self._places_of(radio) if heard[1] == 1 else ()
+            host = next((host for host, address in places if address == wanted), None)
+            sock.send(bytes((5, 0 if host else 4, 0, 1)) + bytes(6))
+            self.loop.watch(sock)
+            if host:
+                host.connect(sock, wanted, port)
+            else:
+                sock.close()
+
+        self.loop.watch(sock, read)
+
     def _enter(self, server, uid, port) -> None:
         sock, _ = server.accept()
         sock.setblocking(False)
-        if place := self._place_of(self.radios.get(uid)):
+        if not port:
+            self._greet(sock, uid)
+        elif place := self._place_of(self.radios.get(uid)):
             place[0].connect(sock, place[1], port)
         else:
             sock.close()

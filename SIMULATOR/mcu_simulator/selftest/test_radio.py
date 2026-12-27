@@ -201,6 +201,17 @@ def test_wifi(air):
     tcp(501, request[0] + len(request[3]), network.ACK | network.PSH, b"Hello", target=router, ports=(80, far))
     wait(lambda: answers == [b"Hello"])
 
+    # The browser on the board's Web page comes through a proxy, and types the board's own address.
+    for name, taken in ((mine, True), (b"\x0a\x0a\0\x63", False)):
+        with socket.create_connection(("127.0.0.1", air.proxy("a")), timeout=5) as page:
+            page.sendall(b"\5\1\0")
+            assert page.recv(2) == b"\5\0"
+            text = socket.inet_ntoa(name).encode()
+            page.sendall(b"\5\1\0" + (b"\1" + name if not taken else b"\3" + bytes([len(text)]) + text) + (8080).to_bytes(2, "big"))
+            assert (page.recv(10)[1] == 0) == taken
+            if taken:
+                assert board.heard(6, 8080), "Any port of the board, and no other place"
+
     host = network.Host(air.loop, "10.10.0.1", b"\2" * 6, None, router=True, internet=True)
     for closed in ("127.0.0.1", "169.254.169.254", "10.10.0.1", "10.10.0.77", "224.0.0.251", "0.0.0.0"):
         assert host._outside(socket.inet_aton(closed)) is None, f"{closed} is only for this computer"

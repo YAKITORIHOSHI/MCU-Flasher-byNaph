@@ -24,6 +24,7 @@ from gui.board_tabs import BoardTabs
 from gui.build_cache import Firmware, Workspace
 from gui.code_editor import CodeEditor
 from gui.sketch_project import ENTRY_EXTENSIONS, BoardSketch, Sketch, is_web_bundle_file
+from gui.web_bundle import add_web_bundle
 from main.core import secret_keys
 from main.core.file_utils import ORGANIZED_FOLDERS, WEB_FOLDER, get_sketch_files_fast, is_app_instruction_note
 from main.core.sketch_project import duplicate_main_message
@@ -644,6 +645,8 @@ class ArduinoSketchPanel(QWidget):
                 fqbn = "esp32:esp32:" + self.board.machine
                 if self.board.machine != "esp32":
                     fqbn += ":CDCOnBoot=default"
+                else:  # with four data lines, the emulator loses the first byte of everything that a sketch reads from flash
+                    fqbn += ":FlashMode=dio"
                 core_source = env.value("ARDUINO_DIRECTORIES_DATA")
                 platforms = Path(core_source).glob("packages/esp32/hardware/esp32/*")
             elif tiny:
@@ -674,6 +677,7 @@ class ArduinoSketchPanel(QWidget):
             image = root / self._firmware_name()
             if (report := self._stored.restore(image)) is not None:
                 self._append(f"{report.strip()}\n\nThis sketch was already compiled, so that build is used.\n")
+                self._add_web_bundle(image)
                 self.firmware_ready.emit(str(image))
                 self._release()
                 return
@@ -745,6 +749,11 @@ class ArduinoSketchPanel(QWidget):
             program = sys.executable
         self._process.start(program, arguments)
 
+    def _add_web_bundle(self, firmware: Path) -> None:
+        if self.board:
+            folder = self.files.folder or self.files.origin
+            self._append(add_web_bundle(firmware, self._compile_source.all(), folder.root if folder is not None else None))
+
     def _firmware_name(self) -> str:
         return f"{self._compile_source.name}.{'merged.bin' if self.board else 'hex'}"
 
@@ -798,6 +807,7 @@ class ArduinoSketchPanel(QWidget):
                     if self._workspace is not None:
                         # The next build reuses this folder, so the board gets its own copy.
                         firmware = Path(shutil.copy(firmware, self._scratch.name))
+                    self._add_web_bundle(firmware)
                     self.firmware_ready.emit(str(firmware))
                 else:
                     self._append(f"\nArduino CLI returned no {self._firmware_name()} for {self.board_name}.\n")

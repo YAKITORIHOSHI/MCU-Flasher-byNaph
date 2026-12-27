@@ -40,6 +40,7 @@ from gui.schematic_view import CircuitSchematic
 from gui.sketch_project import BoardSketch, GhostFolder, ProjectFolder, Sketch
 from gui.top_bar import ThemeToggle, TopBar, dock_icon
 from gui.uno_sketch import ArduinoSketchPanel, BuiltSketch, empty_sketch
+from gui.web_page import WebPage, is_web_app, server_ports
 from gui.wire_routes import PITCH
 from gui.wireless import open_board_page
 from main.core.constants import MONITOR_BAUD_RATES
@@ -81,6 +82,7 @@ class _BoardProgram:
     baud: float | None = None  # of an Uno's serial port. An ESP32 keeps its own in esp.rates
     tx_light: DataLight = field(default_factory=DataLight)
     rx_light: DataLight = field(default_factory=DataLight)
+    web: WebPage | None = None  # while its sketch is a web app
 
 
 class EngineBridge(QObject):
@@ -433,6 +435,7 @@ class MainWindow(QMainWindow):
         self._sketch_pages.addWidget(self._no_sketch)
         self._build_pages = QStackedWidget()
         self._build_pages.addWidget(self._no_sketch.build_page)
+        self._web_pages = QStackedWidget()
         self.pins_panel = PinsPanel()
         self._chip_page = ChipPage()
         self._chip_page.isp_wanted.connect(lambda: put_isp_sketch(self, self._active_board))
@@ -443,10 +446,16 @@ class MainWindow(QMainWindow):
         self._board_panel.own_changed.connect(lambda ma: self._set_own_current(self._active_board, ma))
         self._board_panel.page.clicked.connect(lambda: open_board_page(self.engine.air, self._active_board))
         for page, name in ((self._chip_page, "Program"), (self._sketch_pages, "Sketch"), (self._build_pages, "Build"), (self._serial_pages, "Serial"),
-                           (self.pins_panel, "Pins")):
+                           (self.pins_panel, "Pins"), (self._web_pages, "Web")):
             self._board_pages.addTab(page, name)
         self._board_pages.setTabToolTip(self._board_pages.indexOf(self._build_pages), "Build Console of this board")
+        self._board_pages.setTabToolTip(self._board_pages.indexOf(self._web_pages), "HTML Viewer: the sketch's page, and the one that the board serves")
         self._board_pages.setTabVisible(0, False)
+        self._board_pages.setTabVisible(self._board_pages.indexOf(self._web_pages), False)
+        self._web_timer = QTimer(self)  # a sketch that changes is looked at when the typing pauses
+        self._web_timer.setSingleShot(True)
+        self._web_timer.setInterval(350)
+        self._web_timer.timeout.connect(self._look_for_web_apps)
         self._board_pages.currentChanged.connect(lambda _index: self._refresh_live())
         self._board_pages.currentChanged.connect(lambda _index: self._show_targets())
 
@@ -575,6 +584,8 @@ class MainWindow(QMainWindow):
         self._build_pages.removeWidget(program.sketch.build_page)
         program.sketch.build_page.deleteLater()
         self._serial_pages.removeWidget(program.serial)
+        self._drop_web_page(program)
+        self.engine.air.ports.pop(uid, None)
         program.sketch.deleteLater()
         program.serial.deleteLater()
 
@@ -597,6 +608,8 @@ class MainWindow(QMainWindow):
             sketch.set_sketch(source.sketch, source.folder, source.origin)
             sketch.sketch_button.menu().aboutToShow.connect(lambda uid=uid: board_sketches.fill_menu(self, uid))
             sketch.files.secret_keys_requested.connect(self._open_secret_keys)
+            if board.esp:
+                sketch.files.edited.connect(self._web_timer.start)
             sketch.upload_requested.connect(lambda uid=uid: self._request_run((uid,), upload=True))
             sketch.compiling.connect(lambda busy, uid=uid: self._compile_changed(uid, busy))
             sketch.firmware_ready.connect(lambda path, uid=uid: self._start_compiled_firmware(uid, path))
@@ -632,6 +645,7 @@ class MainWindow(QMainWindow):
                 self._board_tabs.setTabToolTip(index, board.title)
                 if uid == active:
                     self._board_tabs.setCurrentIndex(index)
+        self._look_for_web_apps()
         self._board_row.setVisible(bool(self._programs))
         self._board_pages.setVisible(bool(self._programs))
         self._no_board.setVisible(not self._programs)
@@ -651,6 +665,7 @@ class MainWindow(QMainWindow):
         page = pages.currentWidget()
         for widget in (self._chip_page, self._sketch_pages, self._build_pages, self._serial_pages):
             pages.setTabVisible(pages.indexOf(widget), (widget is self._chip_page) == chip)
+        self._show_web_page()
         if page is not self.pins_panel and not pages.isTabVisible(pages.indexOf(page)):
             pages.setCurrentWidget(self._chip_page if chip else self._sketch_pages)
         self._show_targets()
@@ -668,6 +683,42 @@ class MainWindow(QMainWindow):
         elif edit and not self.assistant.working:  # its commands leave the person on the page that is open
             self._open_page(self._sketch_pages)
             self.sketch_panel.editor.setFocus()
+
+    def _look_for_web_apps(self) -> None:
+        """Give each ESP32 whose sketch is a web app its Web page, and take it away again when the sketch is none."""
+        for uid, program in self._programs.items():
+            if program.esp is None:
+                continue
+            sketch = program.sketch.current_sketch()
+            self.engine.air.ports[uid] = server_ports(sketch)
+            if not is_web_app(sketch):
+                self._drop_web_page(program)
+                continue
+            if program.web is None:
+                program.web = WebPage(self.engine.air, uid)
+                self._web_pages.addWidget(program.web)
+            program.web.set_sketch(sketch)
+        self._show_web_page()
+
+    def _drop_web_page(self, program) -> None:
+        if program.web is not None:
+            program.web.retire()
+            self._web_pages.removeWidget(program.web)
+            program.web.deleteLater()
+            program.web = None
+
+    def _show_web_page(self) -> None:
+        program, pages = self._programs.get(self._active_board), self._board_pages
+        web, index = program.web if program is not None else None, pages.indexOf(self._web_pages)
+        if web is not None:
+            self._web_pages.setCurrentWidget(web)
+        elif pages.currentWidget() is self._web_pages:
+            pages.setCurrentWidget(self._sketch_pages)
+        pages.setTabVisible(index, web is not None)
+        if pages.property("web") != (web is not None):  # it has a color of its own, so that nobody misses it
+            pages.setProperty("web", web is not None)
+            pages.tabBar().style().unpolish(pages.tabBar())
+            pages.tabBar().style().polish(pages.tabBar())
 
     def _show_targets(self) -> None:
         """The row above an Uno's sketch: the Uno itself, and every ATtiny on the map."""
@@ -1037,6 +1088,7 @@ class MainWindow(QMainWindow):
         if uid == self._sketch_board:
             self._select_board(self._active_board)
         self._sync_links()
+        self._web_timer.start()
         self._update_window_title()
 
     def rename_board_sketch(self, uid, name) -> str:
@@ -1835,6 +1887,8 @@ class MainWindow(QMainWindow):
                 self._set_status("Theme save failed", "The simulator could not write your theme preference.")
         for program in self._programs.values():
             program.sketch.refresh_theme()
+            if program.web is not None:
+                program.web.apply_theme()
         self.palette.refresh()
         self._schematic_canvas.viewport.set_colors(drawing_theme(mode))
         self._refresh_schematic()
@@ -2223,6 +2277,10 @@ class MainWindow(QMainWindow):
                 self._part_card.refresh(self._can_edit_properties(self._part_card.part), self._controls_live())
         finally:
             lock.release()
+
+        for uid, program in self._programs.items():
+            if program.web is not None:
+                program.web.refresh(program.web.isVisibleTo(self) and self.isVisible(), self.engine.air.status.get(uid))
 
         now = time.monotonic()
         elapsed = now - self._perf["t"]

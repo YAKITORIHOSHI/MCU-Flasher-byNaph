@@ -103,7 +103,7 @@ class BoardPanel(QWidget):
         self._form = form
         self.page = QPushButton("Open the board's web page", self._box)
         self.page.setProperty("look", "quiet")
-        self.page.setToolTip("Open what its web server shows on port 80 in your browser")
+        self.page.setToolTip("Open what its web server shows in your browser")
         form.addRow(self.page)
         form.setRowVisible(self.page, False)
         layout.addWidget(self._box)
