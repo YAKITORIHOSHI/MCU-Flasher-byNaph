@@ -44,6 +44,7 @@ class Part:
     LEADS = ()  # the properties that bring others along, see follow()
     LIVE = ()  # the properties that a person changes on the map or in the Inspector while the circuit runs
     HUNGRY = False  # a coil or a filament, which can take more than a pin of a board gives
+    CALM = False  # a motor, a coil or its heat, which needs no look more often than once in a millisecond
     WATCHES = False  # acts at the moment when a charging net gets to one of its thresholds()
 
     def __init__(self, pid: str, props: dict | None = None):

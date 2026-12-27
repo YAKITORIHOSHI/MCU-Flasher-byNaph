@@ -21,7 +21,7 @@ from __future__ import annotations
 from collections import defaultdict, deque
 from itertools import chain, product
 
-from .circuit import LED_DROP, solve
+from .circuit import LED_DROP, on_grid, solve
 from .transient import SHORT_PHASE, Charging
 from .waves import Wave
 
@@ -207,6 +207,18 @@ class Branch:
         return max((reading(volts, amps) for flow in self.flows for share, volts, amps in flow if share > 0), default=0.0)
 
 
+class Island:
+    """The nets and paths that are solved together, with what stays the same about them until a net gains or loses its drive."""
+
+    __slots__ = ("nets", "branches", "held", "stores", "group")
+
+    def __init__(self, nets, branches):
+        self.nets, self.branches = nets, branches
+        self.held = [net for net in {net: None for branch in branches for net in (branch.a, branch.b)} if net.source is not None]
+        self.stores = [branch for branch in branches if branch.store is not None]
+        self.group = None  # the `Charging` that it is with a capacitor
+
+
 def controls_of(branches) -> dict:
     """The transistors among these paths, as `sim/circuit.py::solve` takes them."""
     return {index: (branches.index(branch.control[0]), *branch.control[1:])
@@ -250,6 +262,9 @@ class PinHub:
         self.draws = {}  # (supply terminal, ground terminal): the path that stands for what a module or board takes in
         self.fed = {}  # the same: the steady voltage there, while it comes through other parts
         self._steady = {}  # the same before rounding
+        self._layout = 0  # counts up whenever a net gains or loses its drive, or the wiring changes
+        self._plans = {}  # net: what to work out after a change there, until then
+        self._across_plan = None  # the same for `_settle_across`
         self._output_nets, self._turned = set(), {}  # what the parts answered: outputs, and transistors that switched
         self._settling_outputs = False
         self._waves = {}  # AC supply: the cycle that it goes through
@@ -353,6 +368,7 @@ class PinHub:
 
     def _wire_branches(self) -> None:
         """List what conducts between two nets, such as a resistor or an LED."""
+        self._forget_layout()
         for group in set(self._charging.values()):
             group.advance(self._now(), exact=True)
         self._charging, self._charging_nets, self._groups, self._waves = {}, {}, {}, {}
@@ -402,6 +418,7 @@ class PinHub:
 
     def _find_references(self) -> None:
         """Name the ground of every board and part. Without a common ground no current returns between two of them."""
+        self._forget_layout()
         boards = {key[0] if isinstance(key, tuple) else MCU for key in self.mcu}
         grounds = {uid: self.term_net.get((MCU, board_pin(uid, "GND"))) for uid in boards}
         shared = {grounds[uid] for uid in self.usb_boards if uid in grounds}
@@ -668,11 +685,13 @@ class PinHub:
         net.pull_down = pull_down
         previous = net.source, net.high, net.ref, net.phase
         net.source, net.high, net.ref, net.phase, net.nominal = volts, high, ref, phase, nominal
+        if ref != previous[2] or (volts is None) != (previous[0] is None):
+            self._forget_layout()
         behind = net.nid in self._branches
         if volts is None:
             if behind:
                 if settle:
-                    self._settle(net, set())
+                    self._settle_at(net)
                 return
             level = 1 if pull_up else 0 if pull_down else None
         loose = (0.0, AIR_VOLTS) if volts is None and level is None else None
@@ -680,7 +699,7 @@ class PinHub:
         if changed:
             self._propagate(net)
         if settle and behind and (changed or previous != (net.source, net.high, net.ref, net.phase)):
-            self._settle(net, set())
+            self._settle_at(net)
 
     def _set(self, net, level, pwm, analog, rail_voltage=None, strength=1.0, shorted=False, passive=False,
              loose=None) -> bool:
@@ -704,6 +723,55 @@ class PinHub:
 
     def _pull_volts(self, net: Net) -> float:
         return max((self._board_volts(key) for kind, key in net.ends if kind == MCU), default=RAIL_VOLTS["5V"])
+
+    def _forget_layout(self) -> None:
+        self._layout += 1
+        self._plans.clear()
+        self._across_plan = None
+
+    def _plan(self, net) -> tuple:
+        """What `_settle` does after a change of this net alone: (paths that a supply feeds directly, islands, whether to go on
+        with `_settle_across`). Which nets belong together takes longer to find than to solve, and seldom changes."""
+        fed, islands, done, starts, across = [], [], set(), [], net in self._across
+        if net.source is None:
+            starts.append(net)
+        else:
+            for branch in self._branches.get(net.nid, ()):
+                undriven = [end for path in branch.mates for end in (path.a, path.b) if end.source is None]
+                if undriven:
+                    starts += undriven
+                elif branch.part is None:
+                    fed.append(branch)
+                elif branch not in done:
+                    if self._between_grounds(branch.mates):
+                        across = True
+                    else:
+                        done.update(branch.mates)
+                        islands.append(Island([], list(branch.mates)))
+        for start in starts:
+            if start not in done:
+                nets, branches = self._joined(start, done)
+                if self._between_grounds(branches):
+                    across = True
+                else:
+                    islands.append(Island(nets, branches))
+        return fed, islands, across, self._across
+
+    def _settle_at(self, net: Net) -> None:
+        """`_settle` for one net, which an AC supply or a sketch may ask for thousands of times in a second."""
+        layout, plan = self._layout, self._plans.get(net)
+        if plan is None or plan[3] is not self._across:
+            plan = self._plans[net] = self._plan(net)
+        fed, islands, across, _ = plan
+        for branch in fed:
+            branch.flows = ()
+        for number, island in enumerate(islands, 1):
+            self._work_out(island.nets, island.branches, island)
+            if self._layout != layout:  # a part answered by driving another net, so the rest is found again
+                self._settle(net, {place for one in islands[:number] for place in (*one.nets, *(() if one.nets else one.branches))})
+                return
+        if across:
+            self._settle_across({"across"})
 
     def _settle(self, net: Net, done: set) -> None:
         """Work out the undriven nets around a net, and the parts that lie between two driven ones."""
@@ -760,6 +828,12 @@ class PinHub:
         What flows out through one of them returns through another, as in a rectifier behind an AC supply whose minus is a
         board's ground. So only all of them together tell the voltage between the two grounds.
         """
+        if (plan := self._across_plan) is not None and plan[1] is self._across:
+            island = plan[0]
+            done.update(island.nets)
+            if island.branches:
+                self._work_out(island.nets, island.branches, island)
+            return
         nets, branches, seen = [], {}, set()
         for branch in chain.from_iterable(self.part_branches.values()):
             start = next((end for path in branch.mates for end in (path.a, path.b) if end.source is None), None)
@@ -774,22 +848,25 @@ class PinHub:
                     branches.update(dict.fromkeys(paths))
         before, self._across = self._across, frozenset(net for branch in branches for net in (branch.a, branch.b))
         done.update(nets)
+        island = Island(nets, list(branches))
+        self._across_plan = island, self._across
         if branches:
-            self._work_out(nets, list(branches))
+            self._work_out(nets, island.branches, island)
         for net in before - self._across:
             if self.nets.get(net.nid) is net:
                 self._settle(net, done)
 
-    def _work_out(self, nets, branches) -> None:
+    def _work_out(self, nets, branches, island=None) -> None:
         """Give one group of joined nets its voltages and its parts their currents."""
         for wave in self._waves.values():
             if wave.works is not None:
                 wave.works.append((nets, branches))
             elif not wave.branches.isdisjoint(branches):
                 wave.disturb()
-        held = [net for net in {net: None for branch in branches for net in (branch.a, branch.b)} if net.source is not None]
-        if self.live and (stores := [branch for branch in branches if branch.store is not None]):
-            self._charge(nets, branches, held, stores)
+        island = island or Island(nets, branches)
+        held = island.held
+        if self.live and island.stores:
+            self._charge(island)
             return
         for net in nets:
             self._charging_nets.pop(net, None)
@@ -814,18 +891,20 @@ class PinHub:
         if self._turned:
             self._answer()
 
-    def _charge(self, nets, branches, held, stores) -> None:
+    def _charge(self, island) -> None:
         """The same for a group with a capacitor. Its charge moved until now, by what drove the group so far."""
-        now = self._now()
+        now, nets, stores = self._now(), island.nets, island.stores
         active = {self._charging[branch] for branch in stores if branch in self._charging}
         for before in active:
             before.advance(now, exact=True)
-        key = frozenset(branches), frozenset(nets)
-        if (group := self._groups.get(key)) is None:
-            if len(self._groups) > 64:
-                self._groups.clear()
-            group = self._groups[key] = Charging(nets, branches)
-        elif group not in active:
+        if (group := island.group) is None:
+            key = frozenset(island.branches), frozenset(nets)
+            if (group := self._groups.get(key)) is None:
+                if len(self._groups) > 64:
+                    self._groups.clear()
+                group = self._groups[key] = Charging(nets, island.branches)
+            island.group = group
+        if group.nodes and group not in active:
             group.wake()
         for before in active - {group}:  # it no longer answers for its nets, or a reading would move the charge once more
             for net in before.nets:
@@ -833,7 +912,7 @@ class PinHub:
                     del self._charging_nets[net]
         self._charging.update(dict.fromkeys(stores, group))
         self._charging_nets.update(dict.fromkeys(nets, group))
-        group.follow(self, held, now)
+        group.follow(self, island.held, now)
         group.look()
         self._show_charge(group, now)
         self._watch(group)
@@ -1211,10 +1290,10 @@ class PinHub:
         branch = self.draws[ends]
         if abs(siemens - branch.siemens) <= .02 * branch.siemens:
             return False
-        branch.siemens = siemens
+        branch.siemens = on_grid(siemens)
         if branch.a.source is None:
             self.forget_solved()
-            self._settle(branch.a, set())
+            self._settle_at(branch.a)
         return True
 
     def behind_supply(self, pin, ground) -> bool:

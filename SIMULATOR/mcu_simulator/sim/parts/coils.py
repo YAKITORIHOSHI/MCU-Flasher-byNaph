@@ -31,7 +31,7 @@ class BareRelayPart(Part):
     """A coil that moves a contact. It needs a transistor, because a pin of a board cannot feed it."""
     KIND, LABEL = "relay-spdt", "Relay SPDT 5 V"
     SIZE = (165, 115)
-    HUNGRY = True
+    HUNGRY = CALM = True
     COIL_OHMS, PULLS_AT, LETS_GO_AT = 69.0, 3.75, .5
     WARN_VOLTS, MOST_VOLTS = 6.5, 9.0
     MOST_AMPS = 3.0  # through a contact
@@ -147,7 +147,7 @@ class StepperPart(Part):
     """28BYJ-48: four coils on one common wire. A pin of a board cannot feed them, so it needs its driver board."""
     KIND, LABEL = "stepper", "Stepper motor 28BYJ-48"
     SIZE = (150, 200)
-    HUNGRY = True
+    HUNGRY = CALM = True
     COILS = {"BLUE": "1 (blue)", "PINK": "2 (pink)", "YELLOW": "3 (yellow)", "ORANGE": "4 (orange)"}
     COIL_OHMS, MOVES_AT = 50.0, 3.0
 
@@ -258,6 +258,7 @@ class StepperSetPart(StepperDriverPart):
     """The motor with its plug already in the driver board."""
     KIND, LABEL = "stepper-set", "Stepper motor with driver"
     SIZE = (330, 190)
+    CALM = True
     SUPPLY_WARNS = 7.0
 
     def __init__(self, pid, props=None):

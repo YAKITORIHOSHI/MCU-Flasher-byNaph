@@ -4,9 +4,16 @@ Resistors, LEDs and potentiometers conduct between nets. `sim/pinhub.py` asks fo
 drives directly, such as a pull-up, a divider or the lead between a resistor and an LED.
 """
 
+from math import exp, log
+
 LED_DROP = 2.0
 LED_OHMS = 10.0
 LEAK_SIEMENS = 1e-12  # keeps a node that nothing holds solvable
+
+
+def on_grid(value: float, step: float = .02) -> float:
+    """The nearest of the values that lie this far apart. Loads that come back then find what was solved for them before."""
+    return value and exp(round(log(value) / step) * step)
 
 
 def turned(state, volts, siemens, drop, limit) -> int:
@@ -21,14 +28,15 @@ def turned(state, volts, siemens, drop, limit) -> int:
     return 2 if siemens * (volts - drop) > limit * (1 + 1e-9) else 1
 
 
-def solve(size, branches, loads=(), controls=None, *, leak=LEAK_SIEMENS):
+def solve(size, branches, loads=(), controls=None, *, leak=LEAK_SIEMENS, conducting=None):
     """Solve ``size`` unknown nodes. Returns their voltages, and the voltage and current of every branch.
 
     A branch is (row, volts, other row, other volts, siemens, drop). Each end lies ``volts`` above the unknown node
     ``row``, or above ground when the row is None. A drop makes it a diode that conducts from the first end to the
     second, and a drop below zero is a battery, which always conducts. A load is (row, siemens, volts), a resistor to a
     fixed voltage. ``controls`` names the paths of transistors: {branch: (other branch, siemens, volts)} lets at most
-    siemens · (voltage of the other branch - volts) through.
+    siemens · (voltage of the other branch - volts) through. ``conducting`` is a list for which branches are on. What it
+    holds is tried first, so whoever solves nearly the same circuit again keeps it, and it holds the answer afterwards.
     """
     controls = controls or {}
     # shortcut: a diode is a fixed drop and a slope, use SPICE models for part-specific curves.
@@ -39,7 +47,8 @@ def solve(size, branches, loads=(), controls=None, *, leak=LEAK_SIEMENS):
     # The nodes around a transistor's control go last and in their own order. Everything before them only has resistors.
     last = {row for index, (other, *_) in controls.items() for branch in (branches[index], branches[other])
             for row in (branch[0], branch[2]) if row is not None}
-    conducting = [0 if index in controls else drop <= 0 for index, (*_, drop) in enumerate(branches)]
+    kept = conducting
+    conducting = list(kept) if kept else [0 if index in controls else drop <= 0 for index, (*_, drop) in enumerate(branches)]
     for attempt in range(80):
         matrix, pushed = [row.copy() for row in base], rest[:]
         for index, ((a, volts_a, b, volts_b, siemens, drop), on) in enumerate(zip(branches, conducting)):
@@ -80,6 +89,8 @@ def solve(size, branches, loads=(), controls=None, *, leak=LEAK_SIEMENS):
         else:  # diodes that wait for each other settle when they switch one at a time
             turn = next(index for index, on in enumerate(wanted) if on != conducting[index])
             conducting[turn] = wanted[turn]
+    if kept is not None:
+        kept[:] = conducting
     amps = [siemens * (volts - drop) if on else 0.0
             for (*_, siemens, drop), volts, on in zip(branches, across, conducting)]
     for index, (other, siemens, volts) in controls.items():
@@ -112,7 +123,12 @@ def decompose(rows, last=()) -> list:
     ends = sorted(last, reverse=True)
     while waiting or ends:
         if waiting:
-            pivot = min(waiting, key=lambda row: len(rows[row]))
+            pivot, fewest = 0, len(rows) + 1
+            for row in waiting:
+                if (count := len(rows[row])) < fewest:
+                    pivot, fewest = row, count
+                    if count <= 2:  # an end, with itself and one neighbor
+                        break
             waiting.remove(pivot)
         else:
             pivot = ends.pop()

@@ -7,6 +7,9 @@ from math import inf, sqrt
 from .circuit import solve
 
 
+MOST_KNOWN = 64  # circuits that a supply remembers
+
+
 class DCLoad:
     def __init__(self, supply, parts, nets, *, rail=None, behind=()):
         positive, ground = rail or (nets.get((supply, "V+")), nets.get((supply, "GND")))
@@ -41,6 +44,7 @@ class DCLoad:
         self.branches = tuple(branch for branch in branches if ground in reachable and branch[0] in reachable)
         self.nodes = {node: row for row, node in enumerate(sorted(reachable - {positive, ground}))}
         self._samples = {}
+        self._conducting = []
 
     @cached_property
     def _linear(self):
@@ -50,14 +54,23 @@ class DCLoad:
     def _amps_at(self, volts):
         if volts not in self._samples:
             end = lambda node: (self.nodes.get(node), volts if node == self.positive else 0.0)
-            _, _, amps = solve(len(self.nodes), [(*end(a), *end(b), siemens, drop) for a, b, siemens, drop in self.branches])
+            _, _, amps = solve(len(self.nodes), [(*end(a), *end(b), siemens, drop) for a, b, siemens, drop in self.branches],
+                               conducting=self._conducting)
             self._samples[volts] = max(0.0, sum(((a == self.positive) - (b == self.positive)) * flow
                                                 for (a, b, *_), flow in zip(self.branches, amps)))
         return self._samples[volts]
 
-    def same_as(self, other) -> bool:
-        """Whether this is the same circuit, so that what the other one worked out still holds."""
-        return (self.positive, self.ground, self.branches) == (other.positive, other.ground, other.branches)
+    def among(self, known: dict) -> "DCLoad":
+        """This circuit, or the same one from before with what it worked out. Loads come and go, so a few are kept."""
+        key = self.positive, self.ground, self.branches
+        if (found := known.get(key)) is None:
+            last = next(reversed(known.values()), None)
+            if last is not None and [branch[::3] for branch in last.branches] == [branch[::3] for branch in self.branches]:
+                self._conducting = last._conducting[:]  # other resistances seldom turn a diode around
+            if len(known) >= MOST_KNOWN:
+                del known[next(iter(known))]
+            found = known[key] = self
+        return found
 
     def fits(self, volts, max_amps) -> bool:
         """Whether the circuit takes no more than this at any voltage up to here. A smaller voltage drives less."""

@@ -5,14 +5,16 @@ all of them only repeat the cycle before. `Wave` keeps what every step of a cycl
 alike, it puts the kept steps back on the nets, until anything else changes the same part of the circuit.
 """
 
+from operator import attrgetter
+
 from .transient import CLOCK_HZ, SHORT_PHASE
 
 ALIKE_VOLTS = 1e-3  # between a net and the same one in the kept cycle. Its steps can be one clock cycle longer
 ALIKE_CHARGE = 2e-5  # the same for a capacitor, in volts. It drifts for a long time when it is large
 ALIKE_CYCLES = 4  # in a row before the kept cycle goes on by itself. More of them notice a slower drift
 IDLE_AMPS = 1e-9
-_DRIVEN = ("source", "high", "ref", "phase", "nominal")
-_SEEN = ("level", "pwm", "analog", "rail_voltage", "strength", "shorted", "passive", "loose")
+_DRIVEN = attrgetter("source", "high", "ref", "phase", "nominal")
+_SEEN = attrgetter("level", "pwm", "analog", "rail_voltage", "strength", "shorted", "passive", "loose")
 
 
 class Wave:
@@ -58,8 +60,7 @@ class Wave:
         branches = frozenset(branch for _, branches in works for branch in branches)
         nets = dict.fromkeys((hub.nets[hub.term_net[supply.id, "V~"]], *(net for nets, _ in works for net in nets)))
         groups = {hub._charging[branch] for branch in branches if branch in hub._charging}
-        step = [(net, tuple(getattr(net, name) for name in _DRIVEN), tuple(getattr(net, name) for name in _SEEN))
-                for net in nets], [(group, group.state()) for group in groups]
+        step = [(net, _DRIVEN(net), _SEEN(net)) for net in nets], [(group, group.state()) for group in groups]
         if branches != self.branches:
             self.branches, self.alike = branches, 0
         steady = not hub._watching and not any(group.period for group in groups) and (

@@ -37,6 +37,7 @@ from .usb_rail import (ESP_RESTART_SECONDS, RESTART_SECONDS, STEP, USB_VOLTS, le
                        usb_rails)
 
 ESP_AHEAD = 1300  # bytes that an ESP32 gets in one answer from its SPI
+CALM_STEP = .001  # seconds between two ticks of what moves or warms up slowly
 DRIFT_STEP = 16_000  # cycles between two looks at loose wires, 1 ms
 TIMER_OUTPUT_PINS = {chip: {(pin.port, pin.bit): (num,) for num, pin in chip.PINS.items()} for chip in CHIP_BOARDS.values()}
 
@@ -121,7 +122,8 @@ class SimulatorEngine:
         self.parts: dict[str, object] = {}
         self.part_order: list[str] = []
         self.wires: list[tuple] = []
-        self._part_ticks = {}
+        self._part_ticks, self._calm_ticks = {}, {}
+        self._calm_seconds = 0.0  # since the calm parts ticked last
         self._spi_lines = []  # (SPI port, display, level shifters between them)
         self.inbox: deque = deque()
         self._line_ends, self._senders, self._readers = {}, {}, {}
@@ -635,7 +637,7 @@ class SimulatorEngine:
         self.parts[part.id] = part
         self.part_order.append(part.id)
         if getattr(type(part), "tick", Part.tick) is not Part.tick:
-            self._part_ticks[part.id] = part.tick
+            (self._calm_ticks if part.CALM else self._part_ticks)[part.id] = part.tick
         self.hub.register_part(part)
         self._wiring_dirty = True
         if hasattr(part, "on_attached"):
@@ -657,6 +659,7 @@ class SimulatorEngine:
             self.parts.clear()
             self.part_order.clear()
             self._part_ticks.clear()
+            self._calm_ticks.clear()
             if board_keys is not None:
                 self.configure_boards(board_keys)
         else:
@@ -676,6 +679,7 @@ class SimulatorEngine:
         if part_id in self.part_order:
             self.part_order.remove(part_id)
         self._part_ticks.pop(part_id, None)
+        self._calm_ticks.pop(part_id, None)
         self.stress_alerts.pop(part_id, None)
         self._stress_exposure.pop(part_id, None)
         self.wires = [w for w in self.wires
@@ -1433,9 +1437,14 @@ class SimulatorEngine:
             self._drifted = cycles
             self.hub.drift()
         dt = (cycles - previous) / self.freq
-        for tick in self._part_ticks.values() if dt > 0 else ():
+        ticks = [(tick, dt) for tick in self._part_ticks.values()] if dt > 0 else []
+        self._calm_seconds += max(0.0, dt)
+        if self._calm_ticks and self._calm_seconds >= CALM_STEP:
+            ticks += [(tick, self._calm_seconds) for tick in self._calm_ticks.values()]
+            self._calm_seconds = 0.0
+        for tick, passed in ticks:
             try:
-                tick(dt, cycles)
+                tick(passed, cycles)
             except Exception:
                 pass
         self.hub.charge()

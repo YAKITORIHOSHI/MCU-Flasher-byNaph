@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from math import copysign, exp
 
+from ..circuit import on_grid
 from ..pinhub import INPUT_HIGH_VOLTS
 from .base import CATALOG, Part, PoweredPart, PropDef
 
@@ -15,6 +16,7 @@ class MotorPart(Part):
     """Its speed makes a voltage of its own against the supply. So it takes much current as it starts, and little later."""
     KIND, LABEL = "dc-motor", "DC motor"
     SIZE = (130, 110)
+    CALM = True
     RPM_PER_VOLT = 2100.0
     WARN_VOLTS, MOST_VOLTS = 7.5, 12.0
     SPIN_UP, SPIN_DOWN = .03, .35  # seconds. The starting current is gone after about 100 ms
@@ -68,7 +70,7 @@ class MotorPart(Part):
             left = abs(volts) - copysign(1, volts) * self._own_volts
             ohms *= abs(volts) / max(left, 1e-3 * abs(volts))
         if abs(ohms - self._ohms) > .03 * self._ohms:
-            self._ohms = ohms
+            self._ohms = on_grid(ohms, .03) if ohms != self.OHMS else ohms
             if self.hub:
                 self.hub.resistance_changed(self.id)
 
@@ -107,6 +109,7 @@ class RelayPart(PoweredPart):
     """A relay module: a coil that takes 5 V moves the contact COM from NC to NO."""
     KIND, LABEL = "relay", "Relay module"
     SIZE = (200, 150)
+    CALM = True
     SUPPLY_MIN, SUPPLY_MAX = 4.0, 6.0
     MOST_AMPS = 10.0  # through a contact
     SWITCH_SECONDS = .006

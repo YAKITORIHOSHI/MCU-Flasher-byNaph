@@ -326,6 +326,7 @@ for model in ANALOG_MODELS:
 
 class Warms:
     """A regulator turns what it takes away into heat, and rests while it is too hot."""
+    CALM = True
     IDLE_AMPS = .005
     HOT, COOL = 150.0, 130.0  # °C at which it switches itself off and on again
     WARM_SECONDS = 3.0  # shortcut: a real one takes about a minute, which nobody waits for here

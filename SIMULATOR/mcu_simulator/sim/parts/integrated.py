@@ -15,6 +15,7 @@ OVERLOAD_SECONDS = 1.5  # keeps the warning readable, since a motor starts in a 
 
 class DCSupply(Part):
     KIND = "dc-supply"
+    CALM = True
     GIVES = True
     LABEL = "DC power supply"
     SIZE = (177, 180)
@@ -25,7 +26,7 @@ class DCSupply(Part):
 
     def __init__(self, pid, props=None):
         super().__init__(pid, props)
-        self._load = DCLoad(pid, (), {})
+        self._load, self._known = DCLoad(pid, (), {}), {}
         self._load_conductance = 0.0
         self.output_voltage = None
         self.on_clock_reset()
@@ -67,9 +68,7 @@ class DCSupply(Part):
         return None, None
 
     def refresh_load(self, parts):
-        load = DCLoad(self.id, parts, self.hub.term_net, behind=self.hub.loads_behind())
-        if not load.same_as(self._load):
-            self._load = load
+        self._load = DCLoad(self.id, parts, self.hub.term_net, behind=self.hub.loads_behind()).among(self._known)
         self.on_prop(None, None)
 
     def set_load_conductance(self, conductance):
@@ -131,7 +130,7 @@ class ACSupply(Part):
 
     def __init__(self, pid, props=None):
         super().__init__(pid, props)
-        self._loads = DCLoad(pid, (), {}), DCLoad(pid, (), {})
+        self._loads, self._known = (DCLoad(pid, (), {}), DCLoad(pid, (), {})), ({}, {})
         self._angle = 0.0  # cycles since the output was switched on
         self._swept = 0
         self.phase = 0
@@ -158,9 +157,8 @@ class ACSupply(Part):
     def refresh_load(self, parts):
         line, neutral = (self.hub.term_net.get((self.id, pin)) for pin in ("V~", "GND"))
         parts = tuple(parts)
-        loads = tuple(DCLoad(self.id, parts, self.hub.term_net, rail=rail, behind=self.hub.loads_behind())
-                      for rail in ((line, neutral), (neutral, line)))
-        self._loads = tuple(before if load.same_as(before) else load for load, before in zip(loads, self._loads))
+        self._loads = tuple(DCLoad(self.id, parts, self.hub.term_net, rail=rail, behind=self.hub.loads_behind()).among(known)
+                            for rail, known in zip(((line, neutral), (neutral, line)), self._known))
         self.on_prop(None, None)
 
     def on_prop(self, name, value):

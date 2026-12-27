@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from functools import cached_property
+
 from .base import CATALOG, Part, PropDef
 
 
@@ -22,11 +24,13 @@ class CapacitorPart(Part):
         super().__init__(pid, props)
         self.volts = self.amps = 0.0  # across it now, and into its first terminal
 
-    @property
+    @cached_property
     def farads(self) -> float:
         return max(1e-12, float(self.props["capacitance"]) * self.UNIT)
 
-    size = farads
+    @property
+    def size(self) -> float:
+        return self.farads
 
     def companion(self, seconds) -> tuple[float, float]:
         """What it is during a step: siemens, and the voltage behind them."""
@@ -59,6 +63,7 @@ class CapacitorPart(Part):
         return f"{value:g} {symbol}, {float(self.props['rating']):g} V"
 
     def on_prop(self, name, value):
+        self.__dict__.pop("farads", None)
         if name == "capacitance" and self.hub is not None:
             self.hub.conductors_changed()
 

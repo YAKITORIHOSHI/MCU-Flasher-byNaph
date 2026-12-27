@@ -19,6 +19,7 @@ MOST_STEPS = 200  # for one advance, however long it waited
 # Step its real edges if someone measures the ripple of fast PWM.
 SHORTEST_PERIOD = CLOCK_HZ // 2000
 SHORT_PHASE = 16_000  # cycles, 1 ms. Meters take a step of an AC cycle that is shorter as a whole, once it has passed
+MOST_SHAPES = 32  # sets of resistances whose solved steps are kept, because a load often goes back and forth
 STILL_VOLTS = 2e-6  # a PWM cycle that ends this close to where it began repeats itself
 
 
@@ -32,7 +33,7 @@ class Charging:
         self.period = 0  # of the slowest PWM output around it, 0 without one
         self.phase = None  # the step within the cycle of an AC supply
         self._shape = self._volts = None
-        self._matrices, self._rests = {}, {}
+        self._matrices, self._rests, self._shapes = {}, {}, {}  # the last holds both for the shapes met before
         self._controls = {index: (self.branches.index(branch.control[0]), *branch.control[1:])  # as in `sim/circuit.py::solve`
                           for index, branch in enumerate(branches) if branch.control is not None}
         self._conducting = tuple(0 if branch.control is not None else branch.drop <= 0 for branch in branches)
@@ -63,7 +64,12 @@ class Charging:
         if self._wave and self.phase is not None:
             self._record(self._wave)
         if shape != self._shape:
-            self._arrange(hub, held)
+            if (known := self._shapes.get(shape)) is None:
+                self._arrange(hub, held)
+                if len(self._shapes) >= MOST_SHAPES:
+                    del self._shapes[next(iter(self._shapes))]
+                known = self._shapes[shape] = self._size, self._matrices, self._rests, self._terms, self._base, self._rest, self._last
+            self._size, self._matrices, self._rests, self._terms, self._base, self._rest, self._last = known
         elif volts == self._volts:
             self.phase, self._wave = phase, []  # both steps at the top of a wave have the same voltage
             return
