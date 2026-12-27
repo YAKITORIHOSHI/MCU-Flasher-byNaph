@@ -26,7 +26,7 @@ description: How MCU Simulator builds and runs Arduino code. Covers Play, Pause,
 - `gui/main_window.py::MainWindow._request_run` first calls `gui/code_editor.py::CodeEditor.sync`, so a build has the last keystrokes. See The sketch editor in `simulator-interface`.
 - `gui/uno_sketch.py::ArduinoSketchPanel.compile_sketch` runs Arduino CLI in a folder of its own. It never changes the person's Arduino settings or their sketch folder.
 - `gui/build_cache.py::Firmware` keeps finished builds. The name covers the code, board, tools and libraries, and every file the compiler read is checked again before reuse. Anything new that affects a build must become part of that name, or an old program will run.
-- `gui/build_cache.py::Workspace` keeps ESP32 build folders, so a small edit does not rebuild the whole core.
+- `gui/build_cache.py::Workspace` keeps ESP32 build folders, so a small edit does not rebuild the whole core. The first build with WiFi and Bluetooth can take minutes, so an ESP32 build is stopped only after 15, and any other after 3.
 - Several boards build side by side, in `gui/main_window.py::MainWindow._request_run`.
 - Each board builds the sketch of its own folder, `gui/sketch_project.py::BoardSketch`. See `simulator-projects`.
 - `gui/sketch_project.py::Sketch` is one sketch with its companion files. It checks names, because they can come from someone else's project. `gui/sketch_project.py::Sketch.code` is the part that a compiler sees, so a changed note never makes a build out of date.

@@ -524,7 +524,6 @@ class ArduinoSketchPanel(QWidget):
         self._process.errorOccurred.connect(self._process_error)
         self._deadline = QTimer(self)
         self._deadline.setSingleShot(True)
-        self._deadline.setInterval(180_000)
         self._deadline.timeout.connect(self._timed_out)
 
     @property
@@ -716,7 +715,8 @@ class ArduinoSketchPanel(QWidget):
                 env.insert(name, self._scratch.name)
         self._process.setProcessEnvironment(env)
         self._process.setWorkingDirectory(str(sketch))
-        self._deadline.start()
+        # An ESP32's first build with WiFi and Bluetooth takes minutes on a slow computer.
+        self._deadline.start(900_000 if self.board else 180_000)
         arguments = ["compile", "--config-file", str(config), "--fqbn", fqbn,
                      "--jobs", str(jobs), "--no-color", "--build-path", str(root / "build")]
         if self._roomy:
