@@ -5,7 +5,7 @@ description: The owner's own decisions about current, power and damage in MCU Si
 
 # What the owner decided about the circuit
 
-This is a part of `simulator-user-rules`. The parts themselves are in `simulator-part-rules`. The map, the boards on it and the schematic are in `simulator-map-rules`. The same goes here: only the owner can change a rule, the newest word wins, and every rule has the same lines.
+This is a part of `simulator-user-rules`. The parts themselves are in `simulator-part-rules`. The map and the boards on it are in `simulator-map-rules`, wires and the schematic in `simulator-wire-rules`. The same goes here: only the owner can change a rule, the newest word wins, and every rule has the same lines.
 
 ### Too much voltage breaks the part and the simulation goes on
 

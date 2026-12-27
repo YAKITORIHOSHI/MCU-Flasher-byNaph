@@ -3269,6 +3269,100 @@ def check_touching_pins(app) -> None:
         close_fixture(window)
 
 
+def check_pin_tags(app) -> None:
+    """The name of a pin has a background of its own, lies in view and does not cover the pin, on every part and at every size."""
+    from gui import canvas_items
+
+    def contrast(a, b):
+        light = [.2126 * c.redF() ** 2.2 + .7152 * c.greenF() ** 2.2 + .0722 * c.blueF() ** 2.2 + .05 for c in (a, b)]
+        return max(light) / min(light)
+
+    scene = CircuitScene(board_key=None)
+    for mode in ("light", "dark"):
+        theme.apply_application_theme(app, mode)
+        assert contrast(QColor(theme.Theme.BG_DARKEST), QColor(theme.Theme.TEXT_BRIGHT)) > 7, mode
+        for kind in ("neopixel-strip-4", "led", "servo", "resistor", "breadboard-tiny", "tft-gmt130", "ic-74hc595"):
+            for angle, zoom in product((0, 90), (.4, 1, 5)):
+                item = canvas_items.make_part_item(create_part(kind, "part"))
+                scene.addItem(item)
+                item.setRotation(angle)
+                pad = item.pads()[0]
+                spot = item.mapToScene(pad.pos)
+                view = QRectF(0, 0, 800 / zoom, 600 / zoom)
+                view.moveCenter(spot)
+                image = QImage(800, 600, QImage.Format.Format_ARGB32_Premultiplied)
+                image.fill(QColor("#ffffff"))  # the worst ground there is for white text
+                boxes = []
+                rounded = QPainter.drawRoundedRect
+                with patch.object(QPainter, "drawRoundedRect", lambda painter, box, *rest: (
+                        boxes.append(painter.worldTransform().mapRect(box)), rounded(painter, box, *rest))[1]), QPainter(image) as painter:
+                    painter.scale(zoom, zoom)
+                    painter.translate(-view.topLeft())
+                    canvas_items.paint_pin_label(painter, item, pad, view)
+                box, = boxes
+                assert QRectF(0, 0, 800, 600).contains(box) and 15 < box.height() < 50, (kind, zoom, box)
+                assert not box.contains(QPointF(400, 300)), (kind, angle, zoom)
+                assert image.pixelColor(int(box.left() + 4), int(box.center().y())) == QColor(theme.Theme.BG_DARKEST)
+                scene.removeItem(item)
+    theme.apply_application_theme(app)
+
+
+def check_hops_under_parts() -> None:
+    """Wires pass under a part, and so do their hops and their charges."""
+    scene = CircuitScene(board_key=None)
+    scene.add_part(create_part("tft-gmt130", "tft"), QPointF(0, 0))
+    for index, spot in enumerate(((-200, 100), (300, 100), (40, -200), (40, 400))):
+        scene.add_part(create_part("resistor", f"r{index}"), QPointF(*spot))
+    middle = scene.part_items["tft"].wire_body().center()
+    x, y = (round(value / GRID) * GRID for value in middle.toTuple())
+    scene.wire(("r0", "2"), ("r1", "1"), waypoints=[(-100, y), (250, y)])
+    scene.wire(("r2", "1"), ("r3", "1"), waypoints=[(x, -150), (x, 350)])
+
+    def picture():
+        image = QImage(60, 60, QImage.Format.Format_ARGB32_Premultiplied)
+        image.fill(Qt.GlobalColor.transparent)
+        with QPainter(image) as painter:
+            scene.render(painter, QRectF(0, 0, 60, 60), QRectF(x - 15, y - 15, 30, 30))
+        return image
+
+    crossed = picture()
+    assert any(wire.has_bridges for wire in scene.wire_items.values())
+    for wire in scene.wire_items.values():
+        for elapsed in range(4):
+            wire.set_flow(("+", 1), elapsed / 6)
+            assert picture() == crossed, "A charge shows on top of a display"
+    for uid in list(scene.wire_items):
+        scene.remove_wire(uid)
+    assert picture() == crossed, "A hop shows on top of a display"
+
+
+def check_part_card(app) -> None:
+    """Everything on the card of a chosen part fits in its width, on a wide and on a narrow map."""
+    window = ghost_window()
+    try:
+        window.show()
+        card, view = window._part_card, window.view
+        for width in (1500, 900):
+            window.resize(width, 800)
+            app.processEvents()
+            for kind in CATALOG:
+                if kind.startswith("breadboard"):
+                    continue
+                part = create_part(kind, "part")
+                if kind in ("sd-card", "tft-touch"):
+                    part.set_prop("folder", "C:/Users/somebody/Documents/_MCUFlasherByNaph_src/Cloud/OS/.components/sd_card")
+                card.show_part(None)
+                card.show_part(part)
+                app.processEvents()
+                holder = card.panel._holder
+                assert holder.minimumSizeHint().width() <= card.width() <= view.viewport().width(), (
+                    kind, holder.minimumSizeHint().width(), card.width())
+                assert holder.width() <= card.panel.scroll.viewport().width(), kind
+        card.show_part(None)
+    finally:
+        close_fixture(window)
+
+
 def check_slanted_parts(app) -> None:
     """R turns a part by 45°. Its pins stay on the wiring grid, its leads reach a breadboard's holes, and it is saved so."""
     window = ghost_window()
@@ -4031,7 +4125,7 @@ CHECKS = (
     check_wire_colors,
     check_whole_pictures,
     check_breadboard_pitch,
-    check_plugged_parts, check_touching_pins,
+    check_plugged_parts, check_touching_pins, check_pin_tags, check_hops_under_parts, check_part_card,
     check_slanted_parts,
     check_button_flow,
     check_flow_direction,

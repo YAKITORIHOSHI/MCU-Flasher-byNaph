@@ -182,6 +182,7 @@ class SteadyLabel(QLabel):
     def __init__(self, text="", parent=None):
         super().__init__(text, parent)
         self.setWordWrap(True)
+        self.setMinimumWidth(1)  # a long word never makes its panel wider than there is room
 
     def setText(self, text) -> None:
         if text != self.text():
@@ -756,6 +757,11 @@ class FolderField(QLineEdit):
         browse = self.addAction(icon("project", theme.muted_color(), size=16), QLineEdit.ActionPosition.TrailingPosition)
         browse.setToolTip("Choose a drive or folder")
         browse.triggered.connect(self._browse)
+
+    def resizeEvent(self, event) -> None:
+        super().resizeEvent(event)
+        # The end of a long path says more than its start.
+        self.setPlaceholderText(self.fontMetrics().elidedText(str(default_folder()), Qt.TextElideMode.ElideLeft, self.width() - 44))
 
     def _browse(self) -> None:
         start = self.text().strip() or str(default_folder().parent)

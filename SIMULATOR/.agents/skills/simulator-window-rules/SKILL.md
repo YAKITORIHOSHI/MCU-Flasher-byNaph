@@ -21,6 +21,12 @@ This is a part of `simulator-user-rules`. The same goes here: only the owner can
 - **Guard:** `selftest/test_wiring.py::check_panel_tabs`.
 - **Ours:** the card floats at the top right of the map with the part's readings, controls and properties, and takes the left corner when the part lies under it. An Inspector that is open already scrolls to the part. Play clears the selection, so the card closes until the next click.
 
+### The card of a chosen part shows everything on it
+
+- **Asked:** 2026-12-27, with a picture of the SD card's card, whose fields, path and current were cut off at its right edge: "Not Optimized, work on responsiveness for this."
+- **Where:** `gui/part_card.py::PartCard._room` gives it a share of the map's width, `gui/panels.py::SteadyLabel` never asks for more, and `gui/readouts.py::_path` lets a long path go on in the next line.
+- **Guard:** `selftest/test_wiring.py::check_part_card`, with every kind of part.
+
 ### The Inspector follows the chosen board and shows its parts
 
 - **Asked:** 2026-12-22, about the part Inspector under the library: "Why does the inspector on Components TAB?" Since 2026-12-25 it is a tab of its own.

@@ -1,6 +1,6 @@
 ---
 name: simulator-map-rules
-description: The owner's own decisions about the map, the boards on it, wires and the schematic in MCU Simulator, each with their words, the code and the test that holds it. Read before any change to what is drawn or dragged, and add new decisions about it here.
+description: The owner's own decisions about the map and the boards on it in MCU Simulator, each with their words, the code and the test that holds it. Wires, joints and the schematic are in simulator-wire-rules. Read before any change to what is drawn or dragged, and add new decisions about it here.
 ---
 
 # What the owner decided about the map
@@ -109,12 +109,6 @@ This is a part of `simulator-user-rules`. The same goes here: only the owner can
 - **Where:** `gui/circuit_canvas.py::CircuitScene.pin_at` answers both the hover and the click.
 - **Guard:** `selftest/test_wiring.py::check_terminal_hover`.
 
-### No loose piece of wire
-
-- **Asked:** 2026-12-23, with a picture of a short line beside pin 13 that led nowhere: "There was this floating wire."
-- **Where:** `gui/canvas_items.py::WireItem` draws the whole wire. A board draws none of it.
-- **Guard:** `selftest/test_wiring.py::check_whole_wires`.
-
 ### Wires end on the pin holes of every board
 
 - **Asked:** 2026-12-22, "CRITICAL: Please work on the BOARDS svg's, UNO were perfectly fine but other boards were not".
@@ -128,13 +122,6 @@ This is a part of `simulator-user-rules`. The same goes here: only the owner can
 - **Guard:** `selftest/test_wiring.py::check_breadboard_pitch` for the pins, and `selftest/test_wiring.py::check_older_sizes` for old projects.
 - **Ours:** the OLED is the common module of 0.96 inch with GND, VCC, SCL and SDA in a row. Its pins were elsewhere before, so `gui/schematic.py::_replace_old_pins` gives an older project wires to the holes that its OLED stood in.
 
-### Pins that touch are joined without a wire
-
-- **Asked:** 2026-12-27, with a picture of a resistor's leg on an LED's leg: "when the pin of a component touch to another then do please connected already without the wire".
-- **Where:** `gui/circuit_canvas.py::CircuitScene._find_contacts` finds them from the positions, and `gui/circuit_canvas.py::CircuitScene._pins_beside` pulls a part that is dropped close by onto the pins of its neighbor.
-- **Guard:** `selftest/test_wiring.py::check_touching_pins`.
-- **Ours:** a silver dot shows the contact. It works with the pins of a board too. Moving the part away takes the two apart.
-
 ### A pin is where its drawn leg ends
 
 - **Asked:** 2026-12-26, with a picture of a wire that ended inside the hex display: "Why does the connecting pin of the hex display were actually inside?"
@@ -142,75 +129,12 @@ This is a part of `simulator-user-rules`. The same goes here: only the owner can
 - **Guard:** `selftest/test_uno_sketch.py::check_legs_reach_pins`.
 - **Ours:** the display became longer for it. One that stood in a breadboard of an older project gets wires to the holes that it stood in, by `gui/schematic.py::_replace_old_pins`.
 
-### A wire has no outline
-
-- **Asked:** 2026-12-26, "We already agreed there will be no outline on wires unless if it was a connection end-point or joint".
-- **Where:** `gui/canvas_items.py::WireItem._paint_trace`. Only its ends and joints have a rim, `gui/canvas_items.py::WireItem._contact_rim`.
-- **Guard:** `selftest/test_wiring.py::check_wire_colors`.
-
-### A chosen wire is highlighted as a whole
-
-- **Asked:** 2026-12-26, "Have the highlight of the whole wire when selected only."
-- **Where:** `gui/canvas_items.py::WireItem.paint`, a band in the accent color from one end to the other.
-- **Guard:** `selftest/test_wiring.py::check_round_bends`.
-- **Ours:** hovering a wire highlights nothing.
-
-### Every bend of a wire is round
-
-- **Asked:** 2026-12-26, with a picture of a sharp red corner beside a round black one: "Always use curve/rounded on turning/angle for wires".
-- **Where:** `gui/wire_routes.py::wire_paths` and `gui/wire_routes.py::CORNER`.
-- **Guard:** `selftest/test_wiring.py::check_round_bends`.
-- **Ours:** a bend right beside a hop gets a smaller curve, and a wire also bends round under a joint. The schematic keeps its square corners.
-
-### Wires do not lie on each other, and a crossing has a hop
-
-- **Asked:** 2026-12-24, with a picture of a circuit that the AI wired, "Optimize AI wirings! don't make them overlap each other and where is the hop when wires looks like intersect?"
-- **Where:** `gui/wire_routes.py::route_wire` finds a way beside other wires, and `gui/wire_routes.py::_crossing_jumps` draws the hop where two wires cross without a connection, also when both belong to one net. `gui/circuit_canvas.py::CircuitScene._lay_wires` tells it which wires share a pin.
-- **Guard:** `selftest/test_wiring.py::check_no_wire_on_another` and `selftest/test_wiring.py::check_flat_crossings`.
-- **Ours:** wires that start at the same pin may share its way out. The search has a limit, so on a very crowded map some wires can still share a piece.
-
-### A double-click on a wire starts another wire there
-
-- **Asked:** 2026-12-25, "When user double click on a certain point a wire create a joint connection and let them connect the other end where they want it."
-- **Where:** `gui/circuit_canvas.py::CircuitScene.mouseDoubleClickEvent` and `gui/circuit_canvas.py::CircuitScene._begin_wire`.
-- **Guard:** `selftest/test_wiring.py::check_joints`.
-- **Ours:** the joint is made together with the new wire, so Escape leaves nothing behind. A double-click on a joint starts one more wire from it.
-
-### A joint slides along its wire
-
-- **Asked:** 2026-12-25, with a picture of a joint on a wire, "let the user move this joint connection across the line of the wire."
-- **Where:** `gui/circuit_canvas.py::CircuitScene._slide_joint`, with `gui/wire_routes.py::slide_along` and `gui/wire_routes.py::follow_joint`.
-- **Guard:** `selftest/test_wiring.py::check_joints`.
-- **Ours:** the wire keeps its line, the branch follows, and the joint stops before the next pin or joint. A ring under the pointer shows that it can be taken.
-
 ### A part turns by 45°
 
 - **Asked:** 2026-12-25, "The components can ratate diagonally now; Example: 45-Degrees tilt."
 - **Where:** `gui/canvas_items.py::PartItem._bend_legs`, `gui/canvas_items.py::PartItem.fits_holes` and `gui/circuit_canvas.py::CircuitScene._rotate_part`.
 - **Guard:** `selftest/test_wiring.py::check_slanted_parts` and `selftest/test_wiring.py::check_terminal_alignment`.
 - **Ours:** wires stay square, so the pins of a slanted part bend to the grid. A part with two leads can stand slanted in a breadboard, and a stiff row of pins cannot, as in real life. A breadboard turns by 90°, boards do not turn, and the symbols of the schematic keep to 90°.
-
-### The schematic always flows from left to right
-
-- **Asked:** 2026-12-27, with a picture of 31 parts in one tall column: "Rework the schematic, it should always flow landscape and not vertically." And: "Auto Arrange on Schematic was messed up."
-- **Where:** `gui/schematic_layout.py::Layout` finds the places: supplies and regulators left of the board, its loads right of it, several boards beside each other. `gui/schematic_layout.py::LANDSCAPE` is how much wider than tall a drawing is at least.
-- **Guard:** `selftest/test_wiring.py::check_schematic_landscape`.
-- **Ours:** power and ground go by wire to a pin that is near and by a mark elsewhere, a ground sign or a tag such as 5V, because their wires hid the signals. See `gui/schematic_view.py::CircuitSchematic._extend`. The Uno has its power pins on the left. An arrangement from before that is taller than wide is laid out anew once, when its project opens. What a person arranges by hand after that stays.
-
-### The schematic can be rearranged and rewired, and nothing in it can be deleted
-
-- **Asked:** 2026-12-22, drag wires and components and rotate them, "Without them deleting the component or wire, only movable and rewiring".
-- **Where:** `gui/schematic_editor.py::SchematicViewport`, `gui/schematic_view.py::CircuitSchematic` and `gui/main_window.py::MainWindow._rewire_schematic`.
-- **Guard:** `selftest/test_wiring.py::check_schematic_editing`.
-- **Ours:** rewiring needs a stopped simulation, moving does not. Undo works, and the arrangement is saved with the project.
-
-### The AI can see and rearrange the schematic and the map
-
-- **Asked:** 2026-12-25, "Add skills and authority for AI to rework the schematic wiring part, they should be able to see it and re-arrange the wirings and the components placement or alignment."
-- **Where:** `gui/assistant_commands.py::Commands.do_schematic`, `gui/assistant_commands.py::Commands.do_route`, `gui/assistant_commands.py::Commands.do_align` and the assistant's own skill in `assistant/skills/simulator-schematic`.
-- **Guard:** `selftest/test_assistant.py::check_session`.
-- **Ours:** it reads the drawing as text, with every overlap and crossing named, and looks at a picture. It cannot delete anything in the schematic either.
-- **Also:** 2026-12-26, with a picture of many crossing wires: "Improve AI Skills again for wiring and placements, AI can rearrange the components for neat wiring planning." So `assistant/skills/simulator-circuit` starts with a plan for the places, `gui/assistant_commands.py::Commands.do_layout` names every crossing of the map, and `gui/assistant_commands.py::Commands.do_arrange` finds better places for the loose parts. `gui/map_layout.py::Arranger` tries some ways, lets the router draw each, and keeps the one that crosses least. Held by `selftest/test_wiring.py::check_map_layout`.
 
 ### The ATtiny is a component of its own
 
@@ -232,3 +156,10 @@ This is a part of `simulator-user-rules`. The same goes here: only the owner can
 - **Where:** `sim/isp.py::ChipLoader` and `sim/isp.py::Upload`, `sim/engine.py::SimulatorEngine.program_chip`, `gui/chip_programming.py::ChipPage` and `gui/chip_programming.py::ChipUploads`.
 - **Guard:** `selftest/test_attiny.py::check_programming` and `selftest/test_uno_sketch.py::check_attiny`.
 - **Ours:** the Uno runs Arduino's own ArduinoISP sketch, and the bytes really go over the wires, so wrong wiring fails as on a bench. The chip has a Program page with the steps, and its sketch is written at the Uno, under "Upload to". It keeps its program in the project. An ATtiny in an older project gets its sketch on Play once more, as it did then. Fuses are set to 16 MHz already.
+
+### Every pin name can be read
+
+- **Asked:** 2026-12-27, with a picture of white text over the white lights of a NeoPixel strip: "This is one of the major bugs, what is the purpose of the if it cannot be read."
+- **Where:** `gui/canvas_items.py::paint_pin_label` draws the name on a tag with its own background.
+- **Guard:** `selftest/test_wiring.py::check_pin_tags`.
+- **Ours:** the tag stands beside the part, on the side of the pin, keeps its size at every zoom and never covers the pin.

@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import re
+
 from sim.parts.coils import BARE_RELAYS
 from sim.parts.meter import amount
 from sim.parts.neopixels import NEOPIXELS
@@ -67,6 +69,11 @@ def _cable(part):
     return f"{amount(part.state()['volts'], 'V')} at {amount(part.amps, 'A')}"
 
 
+def _path(file) -> str:
+    """A path that can go on in the next line after each folder and each part of a long name."""
+    return re.sub(r"([\\/_.\-])", "\\1\u200b", str(file))
+
+
 def _slot(part, state) -> str:
     """One line on the card in a slot, or on why there is none."""
     if state["problem"]:
@@ -75,7 +82,7 @@ def _slot(part, state) -> str:
         return f"{part.props['card']} · {part.props['capacity']} GB, FAT32"
     used = f"{state['reads']:,} sectors read, {state['writes']:,} written" if state["reads"] or state["writes"] else "Waits for the sketch"
     full = "\nThe drive is almost full, so the card takes nothing more." if state["full"] else ""
-    return f"{used}\n{state['bytes'] / 1e6:.1f} MB on this computer: {state['file']}{full}"
+    return f"{used}\n{state['bytes'] / 1e6:.1f} MB on this computer: {_path(state['file'])}{full}"
 
 
 def _card_module(part):

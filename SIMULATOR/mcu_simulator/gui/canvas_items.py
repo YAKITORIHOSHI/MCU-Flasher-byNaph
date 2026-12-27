@@ -15,7 +15,7 @@ import time
 from pathlib import Path
 from xml.etree import ElementTree
 
-from PySide6.QtCore import QPointF, QRectF, Qt, QTimer
+from PySide6.QtCore import QPointF, QRectF, QSizeF, Qt, QTimer
 from PySide6.QtGui import (QBitmap, QBrush, QColor, QFont, QFontMetricsF, QLinearGradient,
                            QPainter, QPainterPath, QPainterPathStroker, QPen, QPixmap, QImage, QPolygonF,
                            QRadialGradient, QRegion, QTransform)
@@ -145,6 +145,42 @@ def _terminal_focus(painter: QPainter, point: QPointF) -> None:
     painter.setPen(QPen(QColor(theme.accent()), 1.4))
     painter.setBrush(Qt.BrushStyle.NoBrush)
     painter.drawRoundedRect(QRectF(point.x() - 5, point.y() - 5, 10, 10), 2, 2)
+
+
+def paint_pin_label(painter: QPainter, item, pad, visible: QRectF) -> None:
+    """The name of the pin under the pointer, on a tag beside its part, in the coordinates of the map.
+
+    A tag has its own background, so the name can be read over any picture and any wire. It keeps its size on the screen."""
+    if not (label := pad.label or pad.name):
+        return
+    zoom = painter_scale(painter) / painter.device().devicePixelRatioF()
+    scale = min(max(zoom, 1.0), 1.4) / zoom
+    font = QFont()
+    font.setPointSizeF(9)
+    font.setWeight(QFont.Weight.DemiBold)
+    metrics = QFontMetricsF(font)
+    width, height = (metrics.horizontalAdvance(label) + 14) * scale, (metrics.height() + 6) * scale
+    spot = item.mapToScene(pad.pos)
+    gap = max(10, 9 * scale)
+    # On the side where the pin leaves its part, then wherever the whole tag is in view.
+    above, below = QPointF(-width / 2, -gap - height), QPointF(-width / 2, gap)
+    left, right = QPointF(-gap - width, -height / 2), QPointF(gap, -height / 2)
+    body = item.mapRectToScene(item.wire_body())
+    sides = sorted(((spot.y() - body.top(), above), (body.bottom() - spot.y(), below),
+                    (spot.x() - body.left() + 4, left), (body.right() - spot.x() + 4, right)), key=lambda side: side[0])
+    tags = [QRectF(spot + corner, QSizeF(width, height)) for _, corner in sides]
+    tag = next((tag for tag in tags if visible.contains(tag)), tags[0])
+    painter.save()
+    painter.translate(tag.topLeft())
+    painter.scale(scale, scale)
+    box = QRectF(0, 0, width / scale, height / scale)
+    painter.setPen(QPen(QColor(theme.accent()), 1.2))
+    painter.setBrush(QColor(theme.Theme.BG_DARKEST))
+    painter.drawRoundedRect(box, 5, 5)
+    painter.setFont(font)
+    painter.setPen(QColor(theme.Theme.TEXT_BRIGHT))
+    painter.drawText(box, Qt.AlignmentFlag.AlignCenter, label)
+    painter.restore()
 
 
 def _trace_color(style, color=None) -> QColor:
@@ -455,12 +491,6 @@ class PartItem(StressMarks, QGraphicsObject):
             x = 2 * self.transformOriginPoint().x()
             self.setTransform(QTransform(-1, 0, 0, 1, x, 0) if mirrored else QTransform())
 
-    def _pad_label_origin(self, pad: Pad, width: float) -> QPointF:
-        w, h = self.part.SIZE
-        x = min(max(pad.pos.x() - width / 2, 0), w - width)
-        y = pad.pos.y() - 12 if pad.pos.y() > h / 2 else pad.pos.y() + 10
-        return QPointF(x, y)
-
     def paint(self, painter: QPainter, option, widget=None) -> None:
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
         w, h = self.part.SIZE
@@ -474,16 +504,6 @@ class PartItem(StressMarks, QGraphicsObject):
 
     def paint_pin_focus(self, painter: QPainter, pad: Pad) -> None:
         _terminal_focus(painter, pad.pos)
-        painter.setPen(QColor("#343432" if isinstance(self.part, BreadboardPart) else theme.Theme.TEXT_BRIGHT))
-        font = QFont()
-        font.setPointSizeF(7.6)
-        font.setWeight(QFont.Weight.DemiBold)
-        painter.setFont(font)
-        label = pad.label or pad.name
-        metrics = QFontMetricsF(font)
-        width = metrics.horizontalAdvance(label)
-        origin = self._pad_label_origin(pad, width)
-        self._draw_label(painter, QRectF(origin.x(), origin.y() - metrics.ascent(), width + 2, metrics.height()), label)
 
     def stress_area(self) -> QRectF:
         return self.wire_body()
@@ -557,10 +577,6 @@ class LedItem(PartItem):
         for pad in self._pads:
             reach.addRect(self._lead(pad))
         return reach
-
-    def _pad_label_origin(self, pad: Pad, width: float) -> QPointF:
-        offset = -width - 7 if pad.pos.x() < self.wire_body().center().x() else 7
-        return pad.pos + QPointF(offset, 3)
 
     def body_bounds(self) -> QRectF:
         return super().body_bounds().adjusted(-12, -27, 12, 0)
@@ -743,9 +759,6 @@ class BreadboardItem(PartItem):
     def _pin_reach(self):
         return QPainterPath()  # its holes are all on the board itself
 
-    def _pad_label_origin(self, pad, width):
-        return pad.pos + QPointF(-width / 2, -7)
-
     def paint_strip(self, painter, name, color):
         painter.setPen(QPen(color, 1.3))
         painter.setBrush(Qt.BrushStyle.NoBrush)
@@ -882,9 +895,6 @@ class ServoItem(PartItem):
     def pad_at(self, local: QPointF, radius: float = 9) -> Pad | None:
         return super().pad_at(local, radius) or next((pad for pad in self._pads
             if 0 <= local.x() - pad.pos.x() <= 24 and abs(local.y() - pad.pos.y()) <= 4), None)
-
-    def _pad_label_origin(self, pad: Pad, width: float) -> QPointF:
-        return pad.pos + QPointF(-width - 8, -5)
 
     def draw_body(self, painter, rect):
         state = self._last_state or self.part.state()
@@ -2204,6 +2214,7 @@ class WireItem(QGraphicsItem):
         self._hit_shape = QPainterPath()
         self._path_length = 0.0
         self._pieces = None
+        self._hidden = []
         self._flow = None
         self._bounds = QRectF()
         self._junctions = ()
@@ -2299,6 +2310,24 @@ class WireItem(QGraphicsItem):
         moved, self._flow = flow != self._flow, flow
         return moved
 
+    def lie_under(self, parts) -> None:
+        """Remember which pieces of the wire run under a part, where its charges cannot be seen either."""
+        self._hidden, line = [], self._bounds.adjusted(self.MARKER_PADDING, self.MARKER_PADDING, -self.MARKER_PADDING, -self.MARKER_PADDING)
+        over = [(area, to_part) for box, area, to_part in parts if box.intersects(line.adjusted(-1, -1, 1, 1))]
+        if not over:
+            return
+        for end, start, x, y, along_x, along_y in self._straight_pieces():
+            steps = max(1, round((end - start) / 5))
+            for step in range(steps):
+                far = (end - start) * (step + .5) / steps
+                spot = QPointF(x + far * along_x, y + far * along_y)
+                if any(area.contains(to_part.map(spot)) for area, to_part in over):
+                    first, last = start + (end - start) * step / steps, start + (end - start) * (step + 1) / steps
+                    if self._hidden and first - self._hidden[-1][1] < 1e-6:
+                        self._hidden[-1] = self._hidden[-1][0], last
+                    else:
+                        self._hidden.append((first, last))
+
     def paint_flow(self, painter: QPainter, visible: QRectF, scale: float = 1.0) -> None:
         room = self._path_length - 2 * self.MARKER_MARGIN
         if self._flow is None or room <= 0:
@@ -2323,7 +2352,8 @@ class WireItem(QGraphicsItem):
                 if bits is not None:
                     badge = badges[bits.sign(math.floor(number * spacing / self.MARKER_SPACING))]
                     number += step
-                if left <= at_x <= right and top <= at_y <= bottom:
+                if left <= at_x <= right and top <= at_y <= bottom and not any(
+                        first < distance - spacing < last for first, last in self._hidden):
                     painter.drawPixmap(QPointF(at_x - half_width, at_y - 6), badge)
 
     def _paint_trace(self, painter: QPainter, path: QPainterPath, color: QColor, width: float = 2.6):
@@ -2334,6 +2364,10 @@ class WireItem(QGraphicsItem):
         painter.setBrush(Qt.BrushStyle.NoBrush)
         painter.setPen(pen)
         painter.drawPath(path)
+
+    @property
+    def has_bridges(self) -> bool:
+        return self._bridges is not None
 
     def paint_bridges(self, painter: QPainter) -> None:
         if self._bridges is not None:
@@ -2350,6 +2384,35 @@ class WireItem(QGraphicsItem):
         painter.setBrush(color)
         for x, y in self._junctions:
             painter.drawEllipse(QPointF(x, y), 4, 4)
+
+
+class BridgeLayer(QGraphicsItem):
+    """The hops of all wires. They lie over every wire, and under the parts like the wires themselves."""
+
+    def __init__(self):
+        super().__init__()
+        self.setZValue(4.6)
+        self.setAcceptedMouseButtons(Qt.MouseButton.NoButton)
+        self.setFlag(QGraphicsItem.GraphicsItemFlag.ItemUsesExtendedStyleOption)
+        self._wires, self._bounds = (), QRectF()
+
+    def show_bridges(self, wires) -> None:
+        self.prepareGeometryChange()
+        self._wires = tuple(wire for wire in wires if wire.has_bridges)
+        self._bounds = QRectF()
+        for wire in self._wires:
+            self._bounds = self._bounds.united(wire.boundingRect())
+
+    def boundingRect(self) -> QRectF:
+        return self._bounds
+
+    def shape(self) -> QPainterPath:
+        return QPainterPath()  # a hop belongs to its wire
+
+    def paint(self, painter: QPainter, option, widget=None) -> None:
+        for wire in self._wires:
+            if wire.boundingRect().intersects(option.exposedRect):
+                wire.paint_bridges(painter)
 
 
 from gui import coil_items, light_items, part_items, probe_items, storage_items  # noqa: E402,F401  they add their parts to PART_ITEM_CLASSES

@@ -1,19 +1,20 @@
 """The card on the map that shows the chosen part: what it does now, and its values to change."""
 
 from PySide6.QtCore import QEvent, QRectF, QSize, Qt, Signal
-from PySide6.QtWidgets import QComboBox, QFormLayout, QLineEdit, QPushButton, QToolButton, QVBoxLayout, QWidget
+from PySide6.QtWidgets import QComboBox, QFormLayout, QLabel, QLineEdit, QPushButton, QToolButton, QVBoxLayout, QWidget
 
 from gui import theme
 from gui.build_status import _Sheet, _ink
 from gui.panels import PartsPanel, property_editor, property_value
 from main.qt.icons import icon
+from sim.card_image import default_folder
 from sim.parts.base import choice_text
 from sim.parts.wireless import WIRELESS
 
 # The Inspector's card has a control for these already.
 HAVE_CONTROLS = {"pressed", "percent", "lux", "temperature", "humidity", "distance", "mode",
                  "bend", "force", "ppm", "tilt", "celsius", "moisture", "show_control"}
-WIDTH, EDGE = 300, 8
+WIDTH, SHARE, EDGE = (280, 380), .3, 8  # it takes this share of the map, within these limits
 
 
 class PartCard(_Sheet, QWidget):
@@ -61,6 +62,7 @@ class PartCard(_Sheet, QWidget):
                 continue
             editor = property_editor(info, part.props.get(name, info.default))
             editor.setAccessibleName(info.label)
+            editor.setMinimumWidth(90)  # a long choice or path is cut in its field, not at the edge of the card
             self._editors[name] = info, editor
             change = lambda *_, name=name: self._changed(name)
             if isinstance(editor, QComboBox):
@@ -70,7 +72,9 @@ class PartCard(_Sheet, QWidget):
             else:
                 editor.setKeyboardTracking(False)  # a number counts when it is complete
                 editor.valueChanged.connect(change)
-            form.addRow(info.label, editor)
+            label = QLabel(info.label)
+            label.setWordWrap(True)
+            form.addRow(label, editor)
         card = self.panel.cards[part.id]
         card.layout().insertLayout(0, form)
         for button in card.findChildren(QPushButton):
@@ -91,7 +95,8 @@ class PartCard(_Sheet, QWidget):
         for name, (info, editor) in self._editors.items():
             changeable = editable or live and name in self.part.LIVE
             editor.setEnabled(changeable)
-            editor.setToolTip("" if changeable else "Stop the simulation to change this")
+            whole = editor.text() or str(default_folder()) if info.ptype == "folder" else ""
+            editor.setToolTip(whole if changeable else "Stop the simulation to change this")
             value = self.part.props.get(name, info.default)
             if property_value(info, editor) != value and not editor.hasFocus():
                 editor.blockSignals(True)
@@ -108,7 +113,8 @@ class PartCard(_Sheet, QWidget):
 
     def _room(self) -> QSize:
         area = self._view.viewport().size() - QSize(2 * EDGE, 2 * EDGE)
-        return self.panel.content_size(min(WIDTH, area.width())).boundedTo(area)
+        width = round(min(max(WIDTH[0], area.width() * SHARE), WIDTH[1], area.width()))
+        return self.panel.content_size(width).boundedTo(area)
 
     def _place(self) -> None:
         if self.part is None:

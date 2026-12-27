@@ -18,8 +18,8 @@ from PySide6.QtWidgets import (QApplication, QFrame, QGraphicsItem, QGraphicsPat
                                QWidget)
 
 from gui import look, theme, wire_colors
-from gui.canvas_items import (BreadboardItem, BoardItem, DCSupplyItem, DialItem, LedItem, MultimeterItem, OledItem, PartItem,
-                              ResistorItem, RgbLedItem, ServoItem, TftItem, WireItem, make_part_item)
+from gui.canvas_items import (BreadboardItem, BoardItem, BridgeLayer, DCSupplyItem, DialItem, LedItem, MultimeterItem, OledItem, PartItem,
+                              ResistorItem, RgbLedItem, ServoItem, TftItem, WireItem, make_part_item, paint_pin_label)
 from gui.part_items import GearmotorItem, MotorItem, PotItem, SegmentItem, Trimmed
 from gui.canvas_items import DATA_HOLD_SECONDS, PWM_HOLD_SECONDS, BitTrain, painter_scale, pwm_label
 from gui.wire_routes import (GRID as WIRE_GRID, SEARCH_STEPS, follow_joint, join_routes, move_segment, project_on_segment,
@@ -173,6 +173,8 @@ class CircuitScene(QGraphicsScene):
         self.wire_signatures: dict[str, tuple] = {}
         self._routes = {}
         self._manual_routes = {}
+        self._bridge_layer = BridgeLayer()
+        self.addItem(self._bridge_layer)
         self._joints = ()  # what is joined without a wire: ((part, pin), (breadboard, hole)), and two pins that touch
         self._contacts = ()  # where pins of two parts touch
         self._junctions = {}
@@ -957,8 +959,6 @@ class CircuitScene(QGraphicsScene):
             part_id, hole = self._draft_pad
             self.part_items[part_id].paint_strip(painter, hole, QColor(theme.ok_color()))
         wires = [item for item in items if isinstance(item, WireItem)]
-        for wire in wires:
-            wire.paint_bridges(painter)
         painter.setPen(QPen(QColor("#6f7a82"), 1))
         painter.setBrush(QColor("#d3dade"))
         for x, y in self._contacts:
@@ -971,6 +971,9 @@ class CircuitScene(QGraphicsScene):
         if self._hover_pin is not None:
             item, pad = self._hover_pin
             self._paint_on(painter, item, item.paint_pin_focus, pad)
+            if isinstance(item, PartItem):  # a board has its names printed beside the pins
+                view = next(iter(self.views()), None)
+                paint_pin_label(painter, item, pad, view.mapToScene(view.viewport().rect()).boundingRect() if view else rect)
         for item in items:
             if getattr(item, "control_shown", False) and not theme.is_paper():
                 self._paint_on(painter, item, item.paint_control)
@@ -1031,6 +1034,7 @@ class CircuitScene(QGraphicsScene):
         self._junctions = {end: point for end, point in self._junctions.items() if end in used}
         if not self.wire_items:
             self._routes = {}
+            self._bridge_layer.show_bridges(())
             return
         routes = {uid: points for uid, points in (fixed or {}).items() if uid in self.wire_items}
         for uid, saved in self._manual_routes.items():
@@ -1058,6 +1062,11 @@ class CircuitScene(QGraphicsScene):
         paths, junctions, bridges = wire_paths(routes, self.wire_signatures, self._junctions)
         for uid, wire in self.wire_items.items():
             wire.set_trace(paths[uid], junctions.get(uid, ()), bridges.get(uid))
+        self._bridge_layer.show_bridges(self.wire_items.values())
+        parts = [(item.mapRectToScene(item.wire_body()), item.body()[0], item.sceneTransform().inverted()[0])
+                 for item in self.part_items.values() if not isinstance(item, BreadboardItem)]
+        for wire in self.wire_items.values():
+            wire.lie_under(parts)
 
     def _collapse_junctions(self, routes) -> None:
         if not self._junctions:

@@ -43,7 +43,7 @@ What a person can count on:
 One place decides what the pointer is on, so that the picture and the click agree:
 
 - `gui/circuit_canvas.py::CircuitScene.pin_at` finds the pin. Right on a pin, the pin wins. Beside it, a wire does. Never let an item find its own pin under the pointer: Qt tells only the topmost item, and none while a wire is drawn.
-- `gui/circuit_canvas.py::CircuitScene.drawForeground` draws the pin box, bridges and charge markers above everything else, through `gui/canvas_items.py::PartItem.paint_pin_focus`. A PWM wire has a square wave, and the two sides of an AC supply trade + and −.
+- `gui/circuit_canvas.py::CircuitScene.drawForeground` draws the pin box, the pin's name and the charge markers above everything else. The bridges are in `gui/canvas_items.py::BridgeLayer`, over the wires and under the parts, and a charge under a part is left out. A PWM wire has a square wave, and the two sides of an AC supply trade + and −.
 - Projects from before can hold the place of a name. `gui/schematic.py` reads it and drops it.
 - Wires lie over the boards and under the parts. A wire draws all of itself from pin to pin, so nothing else may draw a piece of one.
 

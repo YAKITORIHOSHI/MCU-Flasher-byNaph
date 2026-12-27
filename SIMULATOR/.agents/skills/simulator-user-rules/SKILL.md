@@ -19,7 +19,8 @@ To add a rule, copy that shape. `selftest/test_skills.py` checks the Asked, Wher
 Here are the rules about building, running and projects. The others have their own skills:
 
 - `simulator-window-rules`: the tabs, the Inspector, the serial monitor, the editor, the AI tab and the look
-- `simulator-map-rules`: the map, boards, wires and the schematic
+- `simulator-map-rules`: the map and boards
+- `simulator-wire-rules`: wires, joints and the schematic
 - `simulator-circuit-rules`: current, power and damage
 - `simulator-part-rules`: the parts themselves
 - `simulator-device-rules`: displays, WiFi and Bluetooth
