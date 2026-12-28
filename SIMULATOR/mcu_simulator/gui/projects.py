@@ -5,7 +5,7 @@ from dataclasses import dataclass
 from functools import cache
 from pathlib import Path
 
-from PySide6.QtCore import QPoint, Qt, QTimer, Signal
+from PySide6.QtCore import QPoint, QStandardPaths, Qt, QTimer, Signal
 from PySide6.QtWidgets import QApplication, QFileDialog, QFormLayout, QLabel, QListWidgetItem, QTabBar
 
 from gui import look, schematic, theme
@@ -200,11 +200,10 @@ def _sections(parent, changed) -> QTabBar:
 
 
 def default_parent(*, sketch=False) -> str:
-    """Where new projects go: beside the newest one. Sketches are in the Arduino folder."""
-    documents = Path.home() / "Documents"
-    first = documents / "Arduino" if sketch else next((Path(path).parent for path in recent_projects()
-                                                       if project_circuit(Path(path))), documents)
-    return str(next((place for place in (first, documents) if place.is_dir()), Path.home()))
+    """The Documents folder, where every project starts to be saved. Sketches are in its Arduino folder."""
+    documents = Path(QStandardPaths.writableLocation(QStandardPaths.StandardLocation.DocumentsLocation) or Path.home())
+    places = (documents / "Arduino", documents) if sketch else (documents,)
+    return str(next((place for place in places if place.is_dir()), Path.home()))
 
 
 class SaveProject(GhostSaveDialog):

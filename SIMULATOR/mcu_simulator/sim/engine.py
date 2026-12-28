@@ -24,6 +24,7 @@ from .metering import Currents
 from .parts import Part
 from .parts.analog import Regulator
 from .parts.integrated import SUPPLIES, DCSupply, LogicIC
+from .part_files import PartFiles
 from .parts.neopixels import NeoPixelPart
 from .pinhub import IDLE_SIEMENS, PinHub, I2CBus, MCU, board_pin, native_pin
 from .isp import BAUD, MISO, MOSI, SCK, ChipLoader, Upload
@@ -84,6 +85,7 @@ class SimulatorEngine:
         self.listeners: dict[str, list] = {}
         self.live = True
         self.air = None  # the radio of the boards (sim/esp_link.py), which the window sets
+        self.files = PartFiles()  # and where its parts keep files
         self._empty_circuit()
 
     def _empty_circuit(self) -> None:
@@ -632,6 +634,7 @@ class SimulatorEngine:
     def _register_part(self, part) -> None:
         part.hub = self.hub
         part.emit = self.emit
+        part.files = self.files
         self.parts[part.id] = part
         self.part_order.append(part.id)
         if getattr(type(part), "tick", Part.tick) is not Part.tick:

@@ -51,10 +51,12 @@ from sim.engine import EngineThread, SimulatorEngine
 from sim.esp_link import Air
 from sim.firmware import FirmwareError
 from sim.light import DataLight
+from sim.part_files import PartFiles
 from sim.parts import create_part
 from sim.parts.basic import ResistorPart
 from sim.parts.integrated import SUPPLIES
 from sim.parts.meter import MultimeterPart
+from sim.parts.storage import CardSlot
 from sim.parts.wireless import WIRELESS
 from sim.pinhub import MCU, board_pin
 from sim.power import BoardPower
@@ -147,6 +149,7 @@ class MainWindow(QMainWindow):
 
         self.engine = SimulatorEngine(usb_power=False)
         self.engine.air = Air(self._locked(self.engine.esp_i2c), self._locked(self.engine.esp_spi), self._locked(self.engine.esp_spi_readers))
+        self.engine.files = PartFiles(lambda: self._saved_folder.root if self._saved_folder is not None else None)
         self.engine.set_live(False)  # nothing has power until Play
         self.bridge = EngineBridge(self.engine, self)
         self.engine_thread = EngineThread(self.engine,
@@ -1159,6 +1162,8 @@ class MainWindow(QMainWindow):
     def rename_project(self, name) -> dict:
         if self._project_action_busy() or not self._choose_save_project():
             return {"success": False, "error": "Save the project before renaming it."}
+        if any(part.slot.image is not None for part in self.engine.parts.values() if isinstance(part, CardSlot)):
+            return {"success": False, "error": "Stop the simulation before renaming the project: it uses an SD card in there."}
         folders = [files.folder for files in self._sketch_files()]
         self._drop_links()  # an open connection keeps a folder from being renamed on Windows
         self.assistant.leave(wait=True)  # and so does an assistant that works in it

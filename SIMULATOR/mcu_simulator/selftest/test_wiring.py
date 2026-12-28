@@ -3531,7 +3531,7 @@ def check_added_parts(app) -> None:
             assert tft.part.touched is None
             window.engine.set_live(False)
             window._update_circuit_editing(editable=True)
-        field = property_editor(tft.part.prop_defs()["folder"], "")
+        field = property_editor(tft.part.prop_defs()["folder"], "", tft.part)
         assert field.placeholderText() == str(default_folder()) and field.actions(), "It names the usual folder and has a button to choose another"
 
         # Every one of them can be placed, has a card with words, and is drawn again while it moves.

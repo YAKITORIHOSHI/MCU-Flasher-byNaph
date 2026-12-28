@@ -26,14 +26,15 @@ class CardProblem(Exception):
     """Why a card cannot be used, in words for the person."""
 
 
-# Beside the drawings of the module, as the owner wants it. Git and the app's updates leave the cards in it alone.
+KIND = "sd_card"  # the folder in a project's .components
+# The reserve for projects without a folder. Git and the app's updates leave the cards in it alone.
 STORAGE = Path(__file__).resolve().parents[3] / "src" / "assets" / "simulator_models" / "COMPONENTS" / "SD-CARD-MODULE" / "storage"
 
 
 @cache
 def default_folder() -> Path:
-    """Where cards are kept until somebody chooses another place. An app in a folder that this account cannot write to
-    uses the Documents folder."""
+    """Where the cards of an unsaved project are, and where every card was before projects held their own. An app in a
+    folder that this account cannot write to uses the Documents folder."""
     try:
         STORAGE.mkdir(exist_ok=True)
         with tempfile.TemporaryFile(dir=STORAGE):
@@ -88,13 +89,12 @@ def _lock(file) -> None:
 class CardImage:
     """An open card. Reading beyond what was written gives zeros."""
 
-    def __init__(self, folder: Path, name: str, gigabytes: int):
+    def __init__(self, folder: Path, name: str, gigabytes: int, *, make=False):
         self.sectors = layout(gigabytes)["total"]
         self.path = folder / file_name(name, gigabytes)
         self.full = False  # the drive has no room left for what the sketch wrote
-        if not folder.is_dir():
-            if folder != default_folder():
-                raise CardProblem(f"The folder {folder} is not there. Choose another one.")
+        if not (make or folder.is_dir()):
+            raise CardProblem(f"The folder {folder} is not there. Choose another one.")
         self._checked = 0  # the length up to which the drive had room
         try:
             folder.mkdir(parents=True, exist_ok=True)
