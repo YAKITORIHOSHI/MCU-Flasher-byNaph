@@ -7,6 +7,8 @@ import sys
 import time
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from types import SimpleNamespace
+from unittest.mock import patch
 
 if sys.platform != "win32" and "MCU_SIM_HIDDEN_SCREEN" not in os.environ:
     if not shutil.which("xvfb-run"):
@@ -23,12 +25,12 @@ os.environ["MCU_SIM_EDITOR"] = "plain"
 os.environ["MCU_SIM_GPU"] = "any"  # software counts as a graphics card here
 sys.path[:0] = [str(Path(__file__).resolve().parent), str(Path(__file__).resolve().parents[1])]
 
-from PySide6.QtCore import QEventLoop, QPoint, QPointF, QSettings, Qt, QTimer
-from PySide6.QtGui import QImage
+from PySide6.QtCore import QByteArray, QEventLoop, QPoint, QPointF, QSettings, Qt, QTimer
+from PySide6.QtGui import QImage, QRhiDriverInfo
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication
 
-from gui import theme
+from gui import map_surface, theme
 from gui.main_window import MainWindow
 from gui.map_surface import SHADERS, MapSurface
 from gui.projects import new_project
@@ -75,7 +77,26 @@ def compare(window, step) -> None:
     assert share < .001, (step, share)
 
 
+def check_choice() -> None:
+    """"I can't check the GPU on windows": a virtual screen in front of the real card does not hide it."""
+    kinds = QRhiDriverInfo.DeviceType
+
+    def chosen(*cards):
+        with patch.dict(os.environ):
+            os.environ.pop("QT_D3D_ADAPTER_INDEX", None)
+            map_surface._choose_card([SimpleNamespace(info=lambda name=name, kind=kind: SimpleNamespace(deviceName=QByteArray(name), deviceType=kind))
+                                      for name, kind in cards])
+            return os.environ.get("QT_D3D_ADAPTER_INDEX")
+
+    basic, inner = (b"Microsoft Basic Render Driver", kinds.CpuDevice), (b"Intel(R) UHD Graphics", kinds.IntegratedDevice)
+    real, unknown = (b"NVIDIA GeForce RTX 2060 SUPER", kinds.DiscreteDevice), (b"NVIDIA GeForce RTX 2060 SUPER", kinds.UnknownDevice)
+    assert chosen(real) is chosen(inner, real) is chosen(basic) is chosen() is None, "Windows' own choice stays when it is a real card"
+    assert chosen(basic, real) == chosen(basic, unknown) == "1" and chosen(basic, inner, real) == "2"
+    print("The real graphics card is chosen behind one that only pretends")
+
+
 def main() -> int:
+    check_choice()
     assert (SHADERS / "map.vert.qsb").is_file() and (SHADERS / "map.frag.qsb").is_file()
     folder = TemporaryDirectory()
     QSettings.setPath(QSettings.Format.IniFormat, QSettings.Scope.UserScope, folder.name)

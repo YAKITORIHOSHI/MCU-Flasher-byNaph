@@ -67,7 +67,10 @@ def find_card() -> str:
     """
     if sys.platform == "win32":
         kind, setup = QRhi.Implementation.D3D11, QtGui.QRhiD3D11InitParams()
-        _choose_card(QRhi.enumerateAdapters(kind, setup))
+        try:
+            _choose_card(QRhi.enumerateAdapters(kind, setup))
+        except (AttributeError, TypeError, RuntimeError):
+            pass  # then Windows' own choice has to do
         card = QRhi.create(kind, setup)
     else:
         setup = QtGui.QRhiGles2InitParams()
