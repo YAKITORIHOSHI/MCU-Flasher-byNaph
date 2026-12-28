@@ -87,6 +87,7 @@ class Channel(QObject):
         self._commands = Commands(window, self._folder)
         self._jobs = []  # [name, words, steps, when it came]
         self.busy = False
+        self.answered = 0.0  # when the last command was done
         self._timer = QTimer(self)
         self._timer.setInterval(50)
         self._timer.timeout.connect(self._work)
@@ -163,6 +164,7 @@ class Channel(QObject):
     def _answer(self, job, ok, text) -> None:
         if job in self._jobs:
             self._jobs.remove(job)
+        self.answered = time.monotonic()
         path = self._folder / "outbox" / job[0]
         try:
             path.with_suffix(".tmp").write_text(json.dumps({"ok": ok, "text": text}), encoding="utf-8")
@@ -211,6 +213,11 @@ class AssistantPage(QWidget):
     def working(self) -> bool:
         """Whether a command of the assistant is running."""
         return self._channel is not None and bool(self._channel._jobs)
+
+    @property
+    def busy_lately(self) -> bool:
+        """The same, or whether one just ended, so that the next is probably on its way."""
+        return self.working or self._channel is not None and time.monotonic() - self._channel.answered < 2
 
     def _say(self, text) -> None:
         self._message.setText(text)

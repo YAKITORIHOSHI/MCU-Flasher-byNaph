@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import time
 from collections import Counter, defaultdict, deque
-from contextlib import nullcontext
+from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass
 from heapq import heappop, heappush
 from itertools import chain, combinations, count
@@ -44,6 +44,7 @@ SEEN_AMPS = 1e-6
 
 SUPPLY_TERMINALS = frozenset((UNO_VCC, UNO_3V3, UNO_VIN, "VCC", "V+", "V~", "VCCB"))
 MAX_BOARDS = 8
+LONGEST_WAIT = .05  # seconds that a frame waits for the engine
 MAP_REACH = 1_000_000  # how far the open map goes each way, over 500 screens at full size
 
 
@@ -171,6 +172,7 @@ class CircuitScene(QGraphicsScene):
         self.wire_items: dict[str, WireItem] = {}
         self.wire_signatures: dict[str, tuple] = {}
         self._routes = {}
+        self._laid = None  # what the present routes were worked out from
         self._manual_routes = {}
         self._joints = ()  # the pins that stand in a breadboard's holes: ((part, pin), (breadboard, hole)), ...
         self._junctions = {}
@@ -1003,6 +1005,7 @@ class CircuitScene(QGraphicsScene):
     def _lay_wires(self, fixed, prune_junctions: bool) -> None:
         self._route_timer.stop()
         self._preview_key = None
+        laid, self._laid = self._laid, None
         used = {end for pair in self.wire_signatures.values() for end in pair}
         self._junctions = {end: point for end, point in self._junctions.items() if end in used}
         if not self.wire_items:
@@ -1019,16 +1022,23 @@ class CircuitScene(QGraphicsScene):
                 a, b = self._anchor(start), self._anchor(finish)
                 pending.append((abs(a[-1][0] - b[-1][0]) + abs(a[-1][1] - b[-1][1]), uid, a, b))
         # Short connections claim the direct lanes; long ones detour around them.
+        layout = None
         if pending:
             obstacles, steps = self._wire_obstacles(), iter(range(SEARCH_STEPS))
             pins = [self._terminal_point((uid, pad.name)) for uid, item in self.part_items.items()
                     if not isinstance(item, BreadboardItem) for pad in item.pads()]
+            # One edit asks for the layout several times, from the part, the wires and the assistant. The answer stays the same.
+            layout = (tuple(self.wire_signatures.items()), tuple(self._junctions.items()), tuple(pending), tuple(obstacles), tuple(pins),
+                      tuple((uid, tuple(route)) for uid, route in routes.items()))
+            if not prune_junctions and layout == laid:
+                self._laid = laid
+                return
             for _distance, uid, a, b in sorted(pending, key=lambda entry: entry[0]):
                 ends, earlier, own = set(self.wire_signatures[uid]), [], []
                 for other, route in routes.items():
                     (earlier if ends.isdisjoint(self.wire_signatures[other]) else own).extend(zip(route, route[1:]))
                 routes[uid] = route_wire(a, b, obstacles, earlier, own=own, pins=pins, steps=steps)
-        self._routes = routes
+        self._routes, self._laid = routes, None if prune_junctions else layout
         if prune_junctions:
             self._collapse_junctions(routes)
         paths, junctions, bridges = wire_paths(routes, self.wire_signatures, self._junctions)
@@ -2078,9 +2088,10 @@ class CircuitView(QGraphicsView):
         # until the engine gives it up, which made a frame of a large circuit take eight times as long.
         if self._surface is not None:
             return
-        with self.engine_lock:
+        with self.engine_rests() as rests:
             began = time.perf_counter()
-            self.draw_picture()
+            if rests:
+                self.draw_picture()
             with QPainter(self.viewport()) as painter:
                 area = event.rect()
                 painter.drawImage(0, 0, self.picture)
@@ -2090,6 +2101,20 @@ class CircuitView(QGraphicsView):
                 painter.resetTransform()
                 look.paint_well(painter, QRectF(self.viewport().rect()))
             self.frame_seconds = time.perf_counter() - began
+
+    @contextmanager
+    def engine_rests(self):
+        """Hold the engine while the map is drawn. Tells False when it did not stop in time, because one step of a very large
+        circuit can take long. The map then shows its last picture once more, so that the window always answers."""
+        fits = self.picture.size() == self.viewport().size() * self.viewport().devicePixelRatioF()
+        rests = not hasattr(self.engine_lock, "acquire") or self.engine_lock.acquire(timeout=LONGEST_WAIT if fits else -1)
+        try:
+            yield rests
+        finally:
+            if not rests:
+                QTimer.singleShot(0, self, self.redraw)
+            elif hasattr(self.engine_lock, "release"):
+                self.engine_lock.release()
 
     def setScene(self, scene) -> None:
         super().setScene(scene)

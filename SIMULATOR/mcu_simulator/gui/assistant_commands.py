@@ -339,6 +339,25 @@ class Commands:
                   if not ids or uid in ids]
         return "\n".join(lines) or "The map is empty."
 
+    def do_batch(self, *commands):
+        """batch "COMMAND" "COMMAND"...
+        Do several commands in one call, each in quotes, in order. It stops at the first one that cannot be done."""
+        answers, started = [], time.monotonic()
+        for number, line in enumerate(commands, 1):
+            words = line.split()
+            try:
+                if not words or words[0].lower() == "batch":
+                    raise Refused("Give each command in quotes, such as sim batch \"move led003 120 40\" \"wire led003.A mcu.13\".")
+                if time.monotonic() - started > LONGEST / 2:
+                    raise Refused("These commands took too long together. Send the rest in another call.")
+                answer = self.run(words)
+                answers.append(f"[{line}]\n{(yield from answer) if hasattr(answer, 'send') else answer}")
+            except Refused as why:
+                raise Refused("\n".join([*answers, f"[{line}] was not done: {why}",
+                                         f"{number - 1} of {len(commands)} commands were done."])) from None
+            yield  # the window draws and answers between two of them
+        return "\n".join(answers)
+
     # ── the circuit ──────────────────────────────────────────────────────────
     def do_add(self, kind, *place):
         """add KIND [X Y] [turn=90] [NAME=VALUE...]
@@ -381,7 +400,6 @@ class Commands:
         if isinstance(item, BreadboardItem):
             scene._carry(item, scene.snap(position) - item.pos())
         item.setPos(scene._onto_holes(item, scene.snap(position)))
-        self._changed()
 
     def do_move(self, item, x, y, *more):
         """move ID X Y [ID X Y...]
@@ -394,6 +412,7 @@ class Commands:
                  for uid, left, top in zip(words[::3], words[1::3], words[2::3])]
         for part, position in moves:
             self._put(part, position)
+        self._changed()
         return "\n".join(map(self._where, words[::3]))
 
     def do_plug(self, pin, hole):
@@ -404,6 +423,7 @@ class Commands:
         if not isinstance(board, BreadboardItem) or isinstance(item, BreadboardItem):
             raise Refused("Plug a part into a breadboard: sim plug led003.A bre001.E5")
         self._put(item, item.pos() + board.mapToScene(spot.pos) - item.mapToScene(pad.pos))
+        self._changed()
         return self._where(pin.partition(".")[0])
 
     def do_turn(self, item, degrees="90"):
@@ -485,6 +505,7 @@ class Commands:
         for uid in others:
             away = target - middle(self._item(uid))
             self._put(self._item(uid), self._item(uid).pos() + (QPointF(0, away.y()) if line == "row" else QPointF(away.x(), 0)))
+        self._changed()
         return "\n".join(self._where(uid) for uid in (first, *others))
 
     def do_layout(self):

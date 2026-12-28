@@ -15,7 +15,7 @@ from PySide6.QtCore import (QEvent, QObject, QPoint, QPointF, QRect, QSize, Qt, 
                             Signal)
 from PySide6.QtGui import QAction, QIcon, QKeySequence, QShortcut
 from PySide6.QtWidgets import (QApplication, QCheckBox, QComboBox, QHBoxLayout, QLabel, QMainWindow, QMessageBox,
-                               QPushButton, QSizePolicy, QSplitter, QStackedWidget, QTabWidget, QVBoxLayout, QWidget)
+                               QPushButton, QSizePolicy, QSplitter, QStackedWidget, QTabWidget, QToolTip, QVBoxLayout, QWidget)
 
 from gui import board_sketches, schematic, theme
 from gui.assistant import AssistantPage
@@ -184,6 +184,10 @@ class MainWindow(QMainWindow):
         self._history_timer = QTimer(self)
         self._history_timer.setSingleShot(True)
         self._history_timer.timeout.connect(self._record_edit)
+        self._schematic_timer = QTimer(self)
+        self._schematic_timer.setSingleShot(True)
+        self._schematic_timer.setInterval(400)
+        self._schematic_timer.timeout.connect(self._refresh_schematic)
         self._power_timer = QTimer(self)
         self._power_timer.setSingleShot(True)
         self._power_timer.timeout.connect(self._sync_board_power)
@@ -1276,7 +1280,11 @@ class MainWindow(QMainWindow):
             if any("board" in frame for frame in self._history):
                 retained.add(MCU)
             self._retired_sketches = {uid: sketch for uid, sketch in self._retired_sketches.items() if uid in retained}
-            self._refresh_schematic()
+            # An assistant makes many small changes in a row, and drawing a large schematic after each one takes most of the time.
+            if self.assistant.busy_lately:
+                self._schematic_timer.start()
+            else:
+                self._refresh_schematic()
 
     def _canvas_tab_changed(self, _index: int) -> None:
         page = self._canvas_tabs.currentWidget()
@@ -1803,6 +1811,7 @@ class MainWindow(QMainWindow):
         settings = theme.saved_settings()
         settings.setValue("graphics_card", "starting" if wanted else "off")
         settings.sync()
+        self._card_check.setText("GPU")
         self._card_check.setToolTip("Let the graphics card draw the map")
         surface = None
         if wanted:
@@ -1810,6 +1819,9 @@ class MainWindow(QMainWindow):
                 find_card()
             except RuntimeError as error:
                 self._card_fails(str(error))
+                if self._card_check.isVisible():  # somebody just clicked it, and it did not stay on
+                    QToolTip.showText(self._card_check.mapToGlobal(QPoint(0, self._card_check.height())), self._card_check.toolTip(),
+                                      self._card_check)
                 return
             surface = MapSurface(self.view)
             surface.works.connect(self._card_works)
@@ -1826,6 +1838,7 @@ class MainWindow(QMainWindow):
         self._card_check.blockSignals(True)
         self._card_check.setChecked(False)
         self._card_check.blockSignals(False)
+        self._card_check.setText("No GPU")
         self._card_check.setToolTip(f"The processor draws the map. {why}")
 
     def _theme_chosen(self, mode: str) -> None:

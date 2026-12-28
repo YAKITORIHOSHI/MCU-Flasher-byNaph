@@ -33,16 +33,31 @@ QUAD = 32  # bytes: the place and the piece of a rectangle, four numbers each
 _Use = QRhiShaderResourceBinding.StageFlag
 
 
+def _described(about) -> tuple[str, bool]:
+    """The name of a graphics card, and whether it only pretends to be one."""
+    name = bytes(about.deviceName.data()).decode("utf-8", "replace").strip()
+    return name, (about.deviceType == QRhiDriverInfo.DeviceType.CpuDevice
+                  or any(pretender in name.casefold() for pretender in PRETENDERS))
+
+
 def _name_of(card) -> str:
     """The graphics card's name, or an error when it only pretends to be one."""
-    about = card.driverInfo()
-    name = about.deviceName
-    name = bytes(name.data()).decode("utf-8", "replace").strip() or card.backendName()
-    pretends = (about.deviceType == QRhiDriverInfo.DeviceType.CpuDevice
-                or any(pretender in name.casefold() for pretender in PRETENDERS))
+    name, pretends = _described(card.driverInfo())
+    name = name or card.backendName()
     if pretends and os.environ.get("MCU_SIM_GPU") != "any":
         raise RuntimeError(f"This computer has no graphics card that helps here ({name}).")
     return name
+
+
+def _choose_card(cards) -> None:
+    """Let Windows use the best of several graphics cards. Its first one can be a virtual screen or remote access, which only
+    pretends, and then the real one behind it was never asked. Qt reads the choice wherever it opens a card."""
+    kinds = QRhiDriverInfo.DeviceType
+    better = {kinds.DiscreteDevice: 0, kinds.IntegratedDevice: 1, kinds.ExternalDevice: 1}
+    usable = [(better.get(card.info().deviceType, 2), number) for number, card in enumerate(cards) if not _described(card.info())[1]]
+    # Windows' own first choice stays when it is a real card: it is the one that the screen hangs on.
+    if usable and usable[0][1] and "QT_D3D_ADAPTER_INDEX" not in os.environ:
+        os.environ["QT_D3D_ADAPTER_INDEX"] = str(min(usable)[1])
 
 
 def find_card() -> str:
@@ -51,7 +66,9 @@ def find_card() -> str:
     A window that was once drawn through a pretender stays slow after that, so this comes before the first `MapSurface`.
     """
     if sys.platform == "win32":
-        card = QRhi.create(QRhi.Implementation.D3D11, QtGui.QRhiD3D11InitParams())
+        kind, setup = QRhi.Implementation.D3D11, QtGui.QRhiD3D11InitParams()
+        _choose_card(QRhi.enumerateAdapters(kind, setup))
+        card = QRhi.create(kind, setup)
     else:
         setup = QtGui.QRhiGles2InitParams()
         surface = QtGui.QRhiGles2InitParams.newFallbackSurface()  # it has to outlive the card
@@ -214,9 +231,10 @@ class MapSurface(QRhiWidget):
         view, card, target = self._view, self._card, self.renderTarget()
         size = target.pixelSize()
         updates = card.nextResourceUpdateBatch()
-        with view.engine_lock:
-            areas = view.draw_picture()
-            self._collect(view, size)
+        with view.engine_rests() as rests:
+            areas = view.draw_picture() if rests else []
+            if rests:
+                self._collect(view, size)
         picture = view.picture
         ratio = picture.devicePixelRatio()
         pieces = [QRect(QPoint(int(area.x() * ratio), int(area.y() * ratio)),
