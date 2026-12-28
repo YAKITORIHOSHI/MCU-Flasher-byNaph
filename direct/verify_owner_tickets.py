@@ -1116,7 +1116,8 @@ class PortalChecks(unittest.TestCase):
             APP.setStyleSheet(build_stylesheet(mode))
             self.dialog.apply_theme(mode)
             cloud.apply_theme(mode)
-            for size in ((590, 580), (380, 420), (360, 320)):
+            # The smallest size with room for the window's own title bar above it.
+            for size in ((590, 580), (380, 420), (360, 354)):
                 self.dialog.resize(*size)
                 cloud.resize(*size)
                 self.dialog.lbl_auth_error.setText("Sign-in could not finish. Your access key is unchanged. " * 4)

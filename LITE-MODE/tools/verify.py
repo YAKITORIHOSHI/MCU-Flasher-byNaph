@@ -415,6 +415,22 @@ def verify_wifi_board(check, worker, output, uno, esp32):
               "the Wi-Fi upload's questions reach the window without their callbacks")
         check(answers == [False, "ota-secret"], "each question takes one answer of its own kind, also during the upload")
 
+        from types import SimpleNamespace
+        ran = []
+        for code, said in ((0, "is now in the dialout group"), (126, "was not added to dialout")):
+            with (patch("src.modules.platform_runtime.serial_access_command", return_value=["allow", "dialout"]),
+                  patch("subprocess.run", side_effect=lambda command, **_: ran.append(command) or SimpleNamespace(returncode=code))):
+                worker.api.emit("serial_access:needed", {"port": "/dev/ttyUSB0", "group": "dialout"})
+                access = [data for event, data in output.events if event == "question"][-1]
+                check(access["accept"] == "Allow" and "/dev/ttyUSB0" in access["message"] and len(ran) == (code != 0),
+                      "a port this account may not open asks before anything runs")
+                worker.dispatch({"cmd": "answer", "id": access["id"], "value": True})
+                for thread in threading.enumerate():
+                    if thread.name == "LiteSerialAccess":
+                        thread.join(5)
+            check(ran[-1] == ["allow", "dialout"] and any(event == "console:log" and said in data["text"]
+                  for event, data in output.events), f"the system's answer {code} is reported")
+
         board = socket.create_server(("127.0.0.1", 0))
         received = []
 

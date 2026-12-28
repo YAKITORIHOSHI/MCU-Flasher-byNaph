@@ -445,7 +445,7 @@ fn scan_markdown(source: &str, inks: &Inks, add: &mut Add<'_>) {
     }
 }
 
-fn code_layout(source: &str, palette: Palette, language: Language) -> LayoutJob {
+pub(super) fn code_layout(source: &str, palette: Palette, language: Language) -> LayoutJob {
     let mut job = LayoutJob::default();
     scan(source, language, &Inks::new(palette), &mut |text, color| {
         // Adjacent pieces with the same ink share one section; whitespace and

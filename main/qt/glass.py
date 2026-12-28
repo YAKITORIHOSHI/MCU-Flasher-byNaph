@@ -68,7 +68,7 @@ def pane_gutters(width: int, height: int) -> tuple[int, int, int]:
     """Clear space around panes: (window side, half the gap between rows, splitter handle)."""
     if height < 500:
         return 2, 0 if height < 350 else 1, 4
-    side = 4 if width < 640 else 6 if height < 800 else 8
+    side = 4 if width < 660 else 6 if height < 800 else 8
     return (side, 2, 6) if height < 800 else (side, 3, 6)
 
 

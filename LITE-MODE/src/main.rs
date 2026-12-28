@@ -35,21 +35,31 @@ fn main() -> eframe::Result {
     } else {
         [left.width, left.height]
     };
-    let options = eframe::NativeOptions {
-        viewport: eframe::egui::ViewportBuilder::default()
-            .with_title("MCU Lite")
-            .with_app_id("dev.naph.mcuflasher.lite")
-            .with_inner_size(size)
-            .with_maximized(left.maximized)
-            .with_min_inner_size([360.0, 240.0])
-            .with_clamp_size_to_monitor_size(true)
-            .with_icon(ui::app_icon()),
-        renderer: eframe::Renderer::Glow,
-        ..Default::default()
+    // Round corners need a see-through window; a display without one still gets the window.
+    let open = |transparent: bool| {
+        let options = eframe::NativeOptions {
+            viewport: eframe::egui::ViewportBuilder::default()
+                .with_title("MCU Lite")
+                .with_app_id("dev.naph.mcuflasher.lite")
+                .with_inner_size(size)
+                .with_maximized(left.maximized)
+                .with_min_inner_size([360.0, 240.0])
+                .with_clamp_size_to_monitor_size(true)
+                .with_decorations(false)
+                .with_transparent(transparent)
+                .with_icon(ui::app_icon()),
+            renderer: eframe::Renderer::Glow,
+            ..Default::default()
+        };
+        let startup_error = startup_error.clone();
+        eframe::run_native(
+            "MCU Lite",
+            options,
+            Box::new(move |cc| Ok(Box::new(ui::LiteApp::new(cc, startup_error)))),
+        )
     };
-    eframe::run_native(
-        "MCU Lite",
-        options,
-        Box::new(move |cc| Ok(Box::new(ui::LiteApp::new(cc, startup_error)))),
-    )
+    match open(true) {
+        Err(eframe::Error::NoGlutinConfigs(..)) => open(false),
+        result => result,
+    }
 }

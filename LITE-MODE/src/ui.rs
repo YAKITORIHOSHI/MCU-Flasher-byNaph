@@ -14,6 +14,10 @@ use unicode_width::UnicodeWidthStr;
 mod code;
 #[path = "editor.rs"]
 mod editor;
+#[path = "frame.rs"]
+mod frame;
+#[path = "markdown.rs"]
+mod markdown;
 #[path = "resources.rs"]
 mod resource_browser;
 #[path = "terminal.rs"]
@@ -977,7 +981,7 @@ fn framed_picker_window(
     frame: egui::Frame,
     title_bar: f32,
 ) -> (egui::Window<'static>, Vec2, Vec2) {
-    let bounds = ctx.content_rect().shrink(8.0);
+    let bounds = frame::dialog_bounds(ctx);
     // Window sizes refer to its body. Reserve the frame, title bar and
     // separator before laying out the body, leaving the shadow in the inset.
     let chrome = frame.total_margin().sum() + egui::vec2(0.0, title_bar);
@@ -1119,6 +1123,9 @@ struct Question {
     title: String,
     #[serde(default)]
     message: String,
+    /// The accepting button's label; empty for an upload's own.
+    #[serde(default)]
+    accept: String,
     #[serde(default)]
     failed: bool,
 }
@@ -1603,6 +1610,7 @@ pub struct LiteApp {
     capture: Option<std::path::PathBuf>,
     frames: usize,
     logo_gesture: LogoGesture,
+    frame: frame::Frame,
     developer_open: bool,
     #[cfg(test)]
     monitor_geometry: Option<(egui::Rect, Vec2)>,
@@ -1891,6 +1899,7 @@ impl LiteApp {
                 .map(|args| args[1].clone().into()),
             frames: 0,
             logo_gesture: LogoGesture::default(),
+            frame: frame::Frame::default(),
             developer_open: false,
             #[cfg(test)]
             monitor_geometry: None,
@@ -1958,7 +1967,7 @@ impl LiteApp {
                 }
                 .into();
                 app.project_input = app.source.clone();
-                app.files = vec!["Blink.ino".into(), "pins.h".into()];
+                app.files = vec!["Blink.ino".into(), "pins.h".into(), "PINOUT.md".into()];
             }
             if std::env::args().any(|arg| arg == "--preview-dark") {
                 apply_theme(ctx, true);
@@ -1969,6 +1978,9 @@ impl LiteApp {
             if std::env::args().any(|arg| arg == "--preview-code") {
                 app.code_tab = true;
                 app.editor.preview(&app.source);
+                if std::env::args().any(|arg| arg == "--preview-page") {
+                    app.editor.preview_page();
+                }
             }
             if std::env::args().any(|arg| arg == "--preview-terminal") {
                 app.terminal.open = true;
@@ -2470,7 +2482,7 @@ impl LiteApp {
         ))
         .rect_filled(
             ctx.content_rect(),
-            0.0,
+            frame::round(ctx),
             Color32::from_black_alpha(if palette.dark { 120 } else { 45 }),
         );
         let layer = egui::LayerId::new(egui::Order::Foreground, egui::Id::new(top));
@@ -4998,13 +5010,21 @@ impl LiteApp {
             .frame(
                 egui::Frame::new()
                     .fill(palette.paper)
+                    .corner_radius(frame::corners(ctx, true))
                     .inner_margin(egui::Margin::symmetric(12, 8)),
             )
+            .show_separator_line(false)
             .show(ctx, |ui| {
-                let compact = ui.available_width() < 520.0;
+                self.window_handle(ui, ui.max_rect().expand2(egui::vec2(12.0, 8.0)));
+                let width = ui.available_width();
+                // Narrow windows give up the mode's label first, then the name beside the logo.
+                let (compact, narrow, bare) = (width < 600.0, width < 484.0, width < 424.0);
                 ui.horizontal(|ui| {
                     logo_button(ui, &mut self.logo_gesture, Instant::now());
                     ui.vertical(|ui| {
+                        if bare {
+                            return;
+                        }
                         ui.label(
                             RichText::new("MCU Lite")
                                 .size(if compact { 20.0 } else { 22.0 })
@@ -5021,9 +5041,12 @@ impl LiteApp {
                     ui.add_space(if compact { 6.0 } else { 14.0 });
                     self.flavour_menu(ui, compact);
                     ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
+                        self.window_buttons(ui);
                         if button(
                             ui,
-                            if compact && palette.dark {
+                            if narrow {
+                                ""
+                            } else if compact && palette.dark {
                                 "Dark"
                             } else if compact {
                                 "Light"
@@ -5034,7 +5057,16 @@ impl LiteApp {
                             },
                             if palette.dark { "moon" } else { "sun" },
                             Tone::Secondary,
-                            egui::vec2(if compact { 108.0 } else { 144.0 }, 38.0),
+                            egui::vec2(
+                                if narrow {
+                                    42.0
+                                } else if compact {
+                                    96.0
+                                } else {
+                                    140.0
+                                },
+                                38.0,
+                            ),
                         )
                         .on_hover_text(if palette.dark {
                             "Switch to Light mode"
@@ -5053,6 +5085,7 @@ impl LiteApp {
             .frame(
                 egui::Frame::new()
                     .fill(palette.paper)
+                    .corner_radius(frame::corners(ctx, false))
                     .inner_margin(egui::Margin::symmetric(12, 6)),
             )
             .show(ctx, |ui| {
@@ -5128,6 +5161,7 @@ impl LiteApp {
         if self.about_open {
             self.about_window(ctx);
         }
+        self.window_frame(ctx);
     }
 
     fn open_keys(&mut self) {
@@ -5323,7 +5357,7 @@ impl LiteApp {
         if let Some(size) = self.keys_size(ctx) {
             // egui positions the window before laying out this frame's size.
             let size = size.min(body);
-            let top_left = ctx.content_rect().center() - (size + chrome) / 2.0;
+            let top_left = frame::dialog_bounds(ctx).center() - (size + chrome) / 2.0;
             window = window.fixed_pos(top_left).fixed_size(size).constrain(false);
         }
         window.show(ctx, |ui| {
@@ -5984,7 +6018,11 @@ impl LiteApp {
                     ui.label(&question.message);
                 }
                 ui.add_space(10.0);
-                let accept = if password { "Upload" } else { "Upload anyway" };
+                let accept = match question.accept.as_str() {
+                    "" if password => "Upload",
+                    "" => "Upload anyway",
+                    label => label,
+                };
                 let spacing = ui.spacing().item_spacing.x;
                 let width = ((ui.available_width() - spacing) / 2.0).clamp(96.0, 150.0);
                 let stacked = ui.available_width() < 2.0 * 96.0 + spacing;
@@ -6102,6 +6140,15 @@ impl LiteApp {
 impl eframe::App for LiteApp {
     fn update(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
         self.update_ui(ctx, Some(frame));
+    }
+
+    /// The window's round corners show what lies behind it.
+    fn clear_color(&self, _: &egui::Visuals) -> [f32; 4] {
+        [0.0; 4]
+    }
+
+    fn raw_input_hook(&mut self, _: &egui::Context, input: &mut egui::RawInput) {
+        self.window_released(input);
     }
 
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
@@ -6974,7 +7021,7 @@ mod verification {
                 {
                     let center = frame.rect.center();
                     assert!(
-                        center.distance(egui::pos2(640.0, 400.0)) <= 2.0,
+                        center.distance(frame::dialog_bounds(&ctx).center()) <= 2.0,
                         "The painted window stays centered: {center:?} at {time}"
                     );
                     return true;

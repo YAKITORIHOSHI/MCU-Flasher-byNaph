@@ -788,7 +788,8 @@ class SecretKeysWindowChecks(unittest.TestCase):
             expanded_frame = window.size()
             self.assertGreater(expanded_frame.width(), gate.width())
             self.assertGreater(expanded_frame.height(), gate.height())
-            center = window.rect().center()
+            # The page grows in the room below the window's own title bar.
+            center = window.rect().adjusted(0, window.layout().menuBar().height(), 0, 0).center()
         for elapsed in (40, 100, 180):
             grow.setCurrentTime(elapsed)
             self.app.processEvents()
@@ -807,7 +808,8 @@ class SecretKeysWindowChecks(unittest.TestCase):
         self.assertIsNotNone(window._grow)
         self.grown()
         check_size(window.size(), gate)
-        locked_center = window.rect().center() if window._wayland else center
+        locked_center = (window.rect().adjusted(0, window.layout().menuBar().height(), 0, 0).center()
+                         if window._wayland else center)
         self.assertLessEqual((page().center() - locked_center).manhattanLength(), 2)
         window.hide()  # The next opening asks in the small window again.
         self.open()
