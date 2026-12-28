@@ -120,7 +120,7 @@ Every part that has a rating needs a reading here. If it has none, it can never 
 `sim/diagnostics.py::diagnose` finds what is wrong before Play. It builds the circuit once more beside the engine, gives everything its power, sets the pins of the boards HIGH and LOW in turn, and reads the same limits as `sim/stress.py::stress_readings`. So a new part with a supply range, a rating or conductors is checked without any code there.
 
 - An error burns something or shorts a supply. A warning is a part or a board that will not run.
-- It must be silent about a circuit that works. When it cannot tell, because a chip or a contact decides, it says nothing, see `sim/diagnostics.py::_Survey.knows`.
+- It must be silent about a circuit that works. When it cannot tell, because a chip or a contact decides, it says nothing, see `sim/diagnostics.py::_Survey.knows`. A changeover switch or relay leaves one side before it comes to the other, so it may choose between plus and minus, see `sim/diagnostics.py::_Survey.without`.
 - Loose inputs are no finding. See `simulator-circuit-rules`.
 - A finding names the part as the schematic does, and holds the wires that solve it or the wire that has to go.
 
