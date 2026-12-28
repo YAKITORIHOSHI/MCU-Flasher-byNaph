@@ -22,6 +22,10 @@ uses the same build tools, boards and libraries. To open and use it, see the
   (Ctrl+F) and Save (Ctrl+S). Compile and Upload save changed files first, closing
   Lite asks about unsaved ones, and a file changed by another program is never
   overwritten without asking. **View files** in the Sketch card opens it.
+  **Preview** beside Find shows a Markdown file as a page, with its tables, lists and
+  colored code; **Edit** goes back to its text.
+- **Its own window frame.** Drag the header to move the window, double-click it to
+  maximize, and resize the window at its edges. Minimize, Maximize and Close are at its right.
 - **Terminal.** The button at the monitor's bottom-right, or Ctrl+`, shows or hides
   a shell in the sketch's folder: your own shell on Linux, PowerShell or CMD on
   Windows, with colors, scrollback, copy and paste. It keeps running while hidden,

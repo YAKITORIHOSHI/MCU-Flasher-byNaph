@@ -134,6 +134,14 @@ dimmed backdrop, the board picker stays above
 Resources and Escape closes the top one. Dialog action rows use `action_row()`;
 a centered layout given a scrolling window's remaining height would spread its
 buttons across it. Use `picker_window` for the full frame and title-bar budget.
+The window has no system title bar, by the owner's wish: `src/frame.rs` makes the header its handle (drag, double click),
+draws its three buttons and its rim, and resizes it at the edges. The window is transparent for its round corners, with an
+opaque one as the fallback. Dialogs stand below the header (`dialog_bounds`) wherever the window is tall enough, and an
+area above the modal layer keeps the header's buttons and handle working while one is open. After StartDrag or
+BeginResize the window manager owns the pointer, so `raw_input_hook` sends egui the release it never sees.
+**Preview** in the Code editor shows a `.md` file as a page (`src/markdown.rs`, pulldown-cmark): only blocks in view are laid
+out, pictures and HTML are never loaded, a link opens a file of the sketch or the browser, and Find goes back to the text.
+A Linux port this account may not open asks through the `question` event and runs Main's `serial_access_command`.
 Open sketch looks like the setup windows, by the owner's wish: `frameless_picker_window` gives it no title bar and
 `FRAMELESS_RADIUS` corners, any empty part drags it, its edges resize it, and Close sits at its bottom right.
 Open sketch's Cloud tab (`python/cloud.py`) runs the main app's `CloudSketchService` on its

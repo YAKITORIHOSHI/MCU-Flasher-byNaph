@@ -28,7 +28,8 @@ and `verify_ai_agents` (files and fake installers; never a real download or sign
 `internet_available` is patched), plus `verify_bootstrap_recovery` (a disposable store under
 `temp/`: interrupted preparations, leftover children, staged board cores),
 `verify_chip_probe` (simulated Optiboot and STK500v2 loaders, never a real port),
-`verify_tooltips` and `verify_baud_rates`, `verify_agent_maintenance` (a fake HOME and agents
+`verify_window_frame` (title bars, message boxes, and no window left with the system's bar; the Windows frame itself needs a
+Windows desktop), `verify_tooltips` and `verify_baud_rates`, `verify_agent_maintenance` (a fake HOME and agents
 folder; uninstall plans and removal, never the real installs) and `verify_start_menu` (the
 child-process call everywhere; real shortcuts in a temporary folder on Windows only, never the
 account's Start menu). Settings fixtures patch every getter the

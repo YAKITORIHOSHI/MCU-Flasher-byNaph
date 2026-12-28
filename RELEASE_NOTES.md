@@ -22,6 +22,13 @@ them, see the [README](README.md).
   address are prepared like the built-in ones. Each chip in a package's menu, such
   as ATtiny25, 45 and 85, is a board of its own, and a board that PlatformIO lacks
   compiles with Arduino CLI and the package's own core.
+- **Its own windows.** MCU Flasher, MCU Lite and MCU Simulator draw their own title
+  bars in their own look, for their windows and dialogs. Drag a bar to move the
+  window, double-click it to maximize; snapping works as before.
+- **AI assistants that update and uninstall.** An assistant that updates itself starts
+  again by itself. **Uninstall** closes the assistant's own programs, removes
+  everything it can and asks for administrator rights only when a step needs them.
+  Hermes starts faster on Windows after its first start.
 - **Flavour: board options per sketch.** The **Flavour** menu in the title bar
   (it replaces View) lists the selected board's options as Arduino IDE's Tools
   menu has them, such as CPU Frequency, Core Debug Level, Flash Size, Partition

@@ -5021,23 +5021,21 @@ impl LiteApp {
                 let (compact, narrow, bare) = (width < 600.0, width < 484.0, width < 424.0);
                 ui.horizontal(|ui| {
                     logo_button(ui, &mut self.logo_gesture, Instant::now());
-                    ui.vertical(|ui| {
-                        if bare {
-                            return;
-                        }
-                        ui.label(
-                            RichText::new("MCU Lite")
-                                .size(if compact { 20.0 } else { 22.0 })
-                                .family(FontFamily::Name("bold".into())),
-                        );
-                        if self.offline_preview {
+                    let name = RichText::new("MCU Lite")
+                        .size(if compact { 20.0 } else { 22.0 })
+                        .family(FontFamily::Name("bold".into()));
+                    if self.offline_preview && !bare {
+                        ui.vertical(|ui| {
+                            ui.label(name);
                             ui.label(
                                 RichText::new("Visual preview")
                                     .size(11.0)
                                     .color(palette.muted),
                             );
-                        }
-                    });
+                        });
+                    } else if !bare {
+                        ui.label(name);
+                    }
                     ui.add_space(if compact { 6.0 } else { 14.0 });
                     self.flavour_menu(ui, compact);
                     ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {

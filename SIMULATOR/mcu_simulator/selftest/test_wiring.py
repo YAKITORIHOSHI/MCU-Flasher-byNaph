@@ -2127,6 +2127,27 @@ def check_open_map(app) -> None:
         close_fixture(window)
 
 
+def check_title_bar(app) -> None:
+    """The window and its dialogs carry the app's own title bar, not the system's."""
+    window = ghost_window()
+    try:
+        bar = window.title_bar
+        assert bar.isVisible() and list(bar.buttons) == ["minimize", "maximize", "close"]
+        assert bar.mapTo(window, QPoint()).y() == 0 and bar.width() == window.width()
+        bar.buttons["maximize"].click()
+        app.processEvents()
+        assert window.isMaximized()
+        bar.buttons["maximize"].click()
+        app.processEvents()
+        assert not window.isMaximized()
+        dialog = PropertyDialog(create_part("led", "fixture"), window)
+        dialog.show()
+        assert dialog.title_bar.isVisible() and list(dialog.title_bar.buttons) == ["close"]
+        dialog.close()
+    finally:
+        close_fixture(window)
+
+
 def check_panel_tabs(app) -> None:
     """The right side: MCU with a tab per board, the Inspector, the library of components and the AI."""
     window = ghost_window()
@@ -3895,6 +3916,7 @@ CHECKS = (
     check_every_part_is_kept, check_schematic_file,
     check_schematic_view,
     check_schematic_editing,
+    check_title_bar,
     check_panel_tabs,
     check_open_map,
     check_power_and_pins,

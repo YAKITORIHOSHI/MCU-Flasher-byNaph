@@ -69,6 +69,51 @@ byte positions in `desktop/native-ui/src/workspace_icon.rs`). After a change reb
 called after its contents (`start_menu.local_icon`). Verify with `verify_ubuntu_launcher.py`, `verify_start_menu.py`,
 `verify_controls.py` and `verify_monitor_matrix.py`.
 
+## December 28: the app's own title bars, AI CLI updates and uninstalls, administrator rights, new logos
+
+**No system title bar on any window** (owner, December 27: "Time to get rid of this, make the MCU Flasher MAIN/LITE and
+Simulator windows undecorated and make it app design aligned one for it respectively"). `main/qt/window_frame.py` is the
+one place for Main and the Simulator:
+- A main window is `class X(FramedWindow, QMainWindow)`: `self.setMenuWidget(frame_window(self, TitleBar(self)))` before it
+  first shows, and `self.finish_frame()` as the last line of its `paintEvent`. `TitleBar.add(widget)` puts a control of the
+  window beside its icon (Main's **Flavour** menu). `GlassWorkspace` leaves the scene to a window that has a `title_bar`.
+- A dialog is `class X(FramedDialog, QDialog)` (`GlassDialog`, `PortalDialog` and `SheetDialog` already are). The bar comes
+  in `setVisible(True)`, as the layout's menu bar, and the dialog grows by `DIALOG_BAR` so its content keeps its room: a
+  window that sets its own size later (`secret_keys_window._bar`) must add it. A `FramelessWindowHint` dialog is left alone.
+- `frame_message_boxes()` gives Qt's own QMessageBox and QInputDialog the bar. Every process with a QApplication of ours
+  calls it once: Main, the package browser, the downloader, the Simulator and Lite's portal helper. System file choosers
+  keep the system's look.
+- Windows keeps the real frame styles (`_WindowsFrame`: WM_NCCALCSIZE, WM_NCHITTEST, HTMAXBUTTON), so snapping, Snap
+  layouts, shadow, animation and Win+arrow stay Windows' own. Linux draws the frame (`_DrawnFrame`: translucent, radius 12,
+  `startSystemMove` after 4 px so a double click still maximizes, `startSystemResize` at the edges).
+A frameless window has no native borders to subtract, so half a monitor is now that much content: `pane_gutters` tightens
+below 660, not 640. Verify `verify_window_frame.py` (it also fails on a new bare QDialog or QMainWindow class),
+`verify_monitor_matrix.py` and `verify_secret_keys.py`. Lite draws its own in Rust: `LITE-MODE/src/frame.rs`.
+
+**Hermes on Windows started slowly and typed on a second line.** Its client needs its background gateway, which the
+assistant's Windows job killed with every session, so each start waited for a new one: `Agent.background` lets that agent's
+children break away from the job (`breakaway=` in `windows_tool_session.py`). The supervisor's command line ends with `\r`
+only; the `\n` of `\r\n` stayed in the console and landed in the agent's prompt.
+
+**An AI CLI that updates itself starts again by itself** (`main/core/agent_updates.py`). `UpdateWatch` compares the program
+before and after and reads its last output (`said_update`); while an updater still writes or runs, the session's end waits
+for it (`ended`), so the job never kills a running update. The panel then restarts the same agent, at most once in 90 s
+(`RestartLimit`), and shows the list only after a real exit.
+
+**Uninstall finishes, and asks for administrator rights when a step needs them** (owner, December 27: "if an action needed a
+lift of permission then don't hesitate to run on administrator permission - this also applies to all").
+`agent_removal.remove` closes the agent's own programs (named in the question first), deletes past failures and past
+260 characters (`_long`), tries again for a few seconds, and names the file and program that still hold it. npm and
+Homebrew installs run that tool's own uninstall. `src/modules/elevation.py` is the only place that asks: one UAC or pkexec
+question per action, only for programs in system folders, and it never deletes as administrator: `reclaim()` gives the files
+back to the account and ends the processes, then the ordinary removal runs. A declined question is an answer, not an error.
+OpenCode's repair uses the same. Verify `verify_agent_maintenance.py`, `verify_opencode_reinstall.py`, `verify_ai_agents.py`
+and `verify_assistant_startup.py`; a real UAC prompt needs a Windows desktop.
+
+**Logos.** Developer access is a padlock made of a chip with the app's bolt for a keyhole
+(`src/assets/icons/developer-access-chip.svg`, drawn by `DeveloperArtwork` in `owner_ticket_style.py`, also in `heading()`).
+The phone app's icon: `mcu-flasher-apk`.
+
 ## December 22: Cloud button, drawing in one frame, Enter, key priority, Lite's editor and terminal
 
 **Cloud button.** `show_cloud_dialog` opens `CloudSketchPanel(this_sketch=True)`: the open sketch only, with Push
@@ -685,10 +730,9 @@ ink) in a glass tile, falling back to the socketed chip when an icon is missing.
 tooltip (no hover card); one click on a row starts that agent (`start_requested`, no Start
 button), and right-click (`row_menu`) offers **Uninstall** for a found, non-built-in agent:
 `AgentPicker.uninstall` plans on a worker with `src/modules/agent_removal.py`, which removes
-only layouts it recognizes, owned by the user and inside home, the agents folder or
-LOCALAPPDATA, refuses while any process runs from them, keeps settings and sign-ins
-(`~/.claude`, `~/.codex`) and explains npm/Homebrew installs instead; the question defaults to
-Cancel. The board's silkscreen reads "AI CLI" in a 44 px top strip (`_HEADER`) with the 24 px
+only layouts it recognizes, inside home, the agents folder or LOCALAPPDATA, closes the agent's own
+programs, keeps settings and sign-ins (`~/.claude`, `~/.codex`) and runs npm's or Homebrew's own
+uninstall for theirs (December 28 above); the question defaults to Cancel. The board's silkscreen reads "AI CLI" in a 44 px top strip (`_HEADER`) with the 24 px
 circled i (`_InfoMark`) centred in it. A click opens `_Disclaimer`, a sheet over a veil that
 covers the whole list: a red "Disclaimer" heading (`themed_log_colors(mode)["error"]`) and
 `disclaimer_text()` with its purpose lines in bold, every listed tool and its owner built from

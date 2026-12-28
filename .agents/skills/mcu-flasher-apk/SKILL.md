@@ -19,6 +19,10 @@ support for a combination only after its physical milestones pass.
   build matches, writes and verifies over USB or sends the application over ArduinoOTA, restarts the board
   and returns to the monitor. With the
   board connected and USB access granted, the editor's Upload starts at once.
+- **Icon and logo** (owner, December 27: "Rework the MOBILE APK APP ICON AND LOGO"): the desktop family's gold bolt over a
+  phone with a chip's pins, on its graphite tile. `tools/make_icon.py` draws every file from one list of shapes: the adaptive
+  icon with its one-color form for themed icons, Android 7's pictures and `ic_flasher_mark` (`FlasherMark` in `ui/Glass.kt`).
+  Change a shape there and run it; never edit the drawables by hand.
 - **Bootstrap** (`Bootstrap.kt`) opens at every start, as on the desktop, in the desktop's layout:
   header with the timer chip, Setup activity with Technical details, footer progress row. It runs
   `AppUpdater`, then installs whatever `FlashController.boardPackages()` lacks: the compilers from the

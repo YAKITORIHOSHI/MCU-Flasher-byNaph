@@ -121,6 +121,8 @@ def main():
             ("cloud-keys", "900x700", ["--preview-keys", "--preview-cloud-keys", "--preview-sketch"]),
             ("code", "1140x800", ["--preview-code", "--preview-sketch", "--preview-target"]),
             ("code-narrow-dark", "430x700", ["--preview-code", "--preview-sketch", "--preview-dark"]),
+            ("page", "1140x800", ["--preview-code", "--preview-page", "--preview-sketch"]),
+            ("page-narrow-dark", "430x700", ["--preview-code", "--preview-page", "--preview-sketch", "--preview-dark"]),
             ("terminal", "1140x800", ["--preview-terminal", "--preview-sketch", "--preview-target"]),
             ("terminal-short-dark", "700x420", ["--preview-terminal", "--preview-code", "--preview-sketch",
                                                 "--preview-dark"]),

@@ -559,7 +559,8 @@ with a visible notice. Closing a session clears pending input without replay.
 The **AI Assistant** pane (`main/qt/posix_ai_panel.py`) opens on a list of coding
 agents: Antigravity, Codex, Claude, Hermes and OpenCode (Built-in). Others already on
 the computer are marked **(Downloaded)**; **Download** gets another one for your
-account, from its maker, without administrator rights. Hermes is the exception: it
+account, from its maker, without administrator rights. Uninstalling or repairing one asks for
+them once, through `pkexec`, only when some of its files belong to another account. Hermes is the exception: it
 installs whole into the app's own `.ai-agents/<os>-<cpu>/hermes` folder, with its own
 Python, Node.js, ffmpeg, caches, settings and sign-ins (about 3 GB), and nothing in
 `~/.hermes` or `~/.local/bin`; deleting that folder removes it. The chosen agent runs in one
