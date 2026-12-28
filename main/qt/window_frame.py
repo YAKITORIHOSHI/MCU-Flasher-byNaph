@@ -237,7 +237,8 @@ def frame_window(window, bar: TitleBar) -> TitleBar:
     window.setWindowFlag(Qt.WindowType.FramelessWindowHint, True)
     window.title_bar = bar
     if sys.platform == "win32":
-        window._native_frame = _WindowsFrame(window, bar)
+        if QGuiApplication.platformName() == "windows":     # a check without a screen has no window that Windows knows
+            window._native_frame = _WindowsFrame(window, bar)
     else:
         window._drawn_frame = _DrawnFrame(window)
     return bar
