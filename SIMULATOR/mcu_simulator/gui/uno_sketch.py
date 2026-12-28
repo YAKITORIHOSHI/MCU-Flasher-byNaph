@@ -48,7 +48,7 @@ def empty_sketch(board_key, taken=()) -> Sketch:
 
 
 RADIO_FILE = "src/mcu_simulator/link.c"
-ROOMY = "PartitionScheme=huge_app"
+ROOMY = ",PartitionScheme=huge_app"  # Arduino CLI cannot join --board-options to a board that has options already
 # The core's own link options without the one that warns about sections at every build.
 MICROBIT_LINK = "-mcpu={build.mcu} -mthumb -Wl,--cref -Wl,--check-sections -Wl,--gc-sections -Wl,--unresolved-symbols=report-all"
 
@@ -721,10 +721,8 @@ class ArduinoSketchPanel(QWidget):
         self._process.setWorkingDirectory(str(sketch))
         # An ESP32's first build with WiFi and Bluetooth takes minutes on a slow computer.
         self._deadline.start(900_000 if self.board else 180_000)
-        arguments = ["compile", "--config-file", str(config), "--fqbn", fqbn,
+        arguments = ["compile", "--config-file", str(config), "--fqbn", fqbn + ROOMY * bool(self._roomy),
                      "--jobs", str(jobs), "--no-color", "--build-path", str(root / "build")]
-        if self._roomy:
-            arguments.extend(("--board-options", ROOMY))
         if secret_flags:
             for language in ("cpp", "c"):
                 arguments.extend(("--build-property", f"compiler.{language}.extra_flags={secret_flags}"))
@@ -780,7 +778,9 @@ class ArduinoSketchPanel(QWidget):
             self._append("\nThe sketch needs more room than the usual 1.25 MB, as WiFi and Bluetooth together do. It is compiled "
                          "again with the partitions Huge APP (3 MB, no OTA). Choose them for the real board as well.\n\n")
             self._deadline.start()
-            self._process.start(self._process.program(), [*self._process.arguments(), "--board-options", ROOMY])
+            arguments = self._process.arguments()
+            arguments[arguments.index("--fqbn") + 1] += ROOMY
+            self._process.start(self._process.program(), arguments)
             return
         if finished and code != 0 and not self._retried and "libsdetect.d: No such file" in self._report:
             # On Windows, Arduino CLI can look into a library before it has made the folder for what it finds there.
