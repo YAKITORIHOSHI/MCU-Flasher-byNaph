@@ -56,6 +56,12 @@ def check_flicker() -> None:
     assert lamp.level_at(now + .2) == 0, "the lamp stays lit after the data"
     lamp.note(now + 1)
     assert lamp.level_at(now + 1) == 1, "a single byte does not show"
+    lamp.note(now + 2)
+    assert lamp.level_at(now + 2.6) == 1, "a slow window misses the blink"
+    assert lamp.level_at(now + 2.7) == 0
+    lamp.note(now + 3, 1.0)
+    levels = [lamp.level_at(now + 3 + step / 100) for step in range(120)]
+    assert set(levels[:100]) == {0, 1} and not any(levels[101:]), "an upload blinks for as long as it takes"
     print("A data lamp flickers at uneven intervals and goes dark after the data")
 
 

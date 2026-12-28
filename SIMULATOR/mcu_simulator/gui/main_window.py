@@ -1721,6 +1721,10 @@ class MainWindow(QMainWindow):
         program.running_source = build.source if build else program.sketch.current_code()
         program.active = active
         program.paused = paused
+        if build is not None and not program.sketch.attiny:  # an upload blinks both lights, as long as it takes at 115200 baud
+            seconds = min(2.0, max(.5, image.stat().st_size / 11520))
+            for light in (program.tx_light, program.rx_light):
+                light.note(time.monotonic(), seconds)
         self._sync_board_power()
         return True
 

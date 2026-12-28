@@ -45,10 +45,10 @@ This is a part of `simulator-user-rules`. The parts themselves are in `simulator
 
 ### Boards have a red power light, and TX and RX lights that work
 
-- **Asked:** 2026-12-23, L in "RED", "power color red indicator for ESP32 too". With two LEDs, one "should blink fast with inconsistent time interval". With three, "Red is the power, the Green is the Write/Transfer(TX), and the Blue is the Read/Receive(RX)". On 2026-12-24: "The blue LED on ESP32-S3 was not lighting up", and "if the ESP32 has only 2 LEDs it should be one for Power and the other one shares with Send/Received so it will blink with incosistent time interval, meaning it might be blinking too fast or light up consistently depending of what is happening." On 2026-12-25: "UNO R3 RX and TX does not light up red and not working properly."
+- **Asked:** 2026-12-23, L in "RED", "power color red indicator for ESP32 too". With two LEDs, one "should blink fast with inconsistent time interval". With three, "Red is the power, the Green is the Write/Transfer(TX), and the Blue is the Read/Receive(RX)". On 2026-12-24: "The blue LED on ESP32-S3 was not lighting up", and "if the ESP32 has only 2 LEDs it should be one for Power and the other one shares with Send/Received so it will blink with incosistent time interval, meaning it might be blinking too fast or light up consistently depending of what is happening." On 2026-12-25: "UNO R3 RX and TX does not light up red and not working properly." On 2026-12-27: "RX/TX light on UNO R3 won't blink, it must do what ESP32 does too LED blinking on reading and writing."
 - **Where:** `gui/canvas_items.py::BOARD_LAMPS`, `sim/light.py::DataLight` and `gui/main_window.py::MainWindow._receive_serial`.
 - **Guard:** `selftest/test_lamps.py::main` and `selftest/test_lamps.py::check_board_links`.
-- **Ours:** the lights show every serial port of a board, not only the one behind USB. The ESP32-C3 has no second LED but an RGB LED, so that one blinks for the data until the sketch lights it itself. The Uno's TX and RX are red. See `simulator-boards`.
+- **Ours:** the lights show every serial port of a board, not only the one behind USB. The ESP32-C3 has no second LED but an RGB LED, so that one blinks for the data until the sketch lights it itself. The Uno's TX and RX are red. One short line shows in at least one picture, however slow the window is, and an upload blinks both lights as on a real board. See `simulator-boards`.
 
 ### USB gives the Uno 0.5 A and ESP32 boards 2 A, and overloading it makes parts run badly
 

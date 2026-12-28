@@ -6,19 +6,25 @@ from itertools import pairwise
 
 
 class DataLight:
-    """A board's TX or RX lamp. It flickers at uneven intervals while data moves, and goes dark after it."""
+    """A board's TX or RX lamp. It flickers at uneven intervals while data moves, and goes dark after it.
+
+    One short line lights it at least once in a picture, however long the window takes to its next picture.
+    """
 
     def __init__(self):
         self._until = self._next = 0.0
-        self._lit = False
+        self._lit = self._unseen = False
 
-    def note(self, now: float) -> None:
-        """Data moved just now."""
+    def note(self, now: float, seconds: float = .15) -> None:
+        """Data moved just now, or moves for this many seconds from now on."""
         if now >= self._until:
-            self._lit, self._next = True, now + random.uniform(.04, .1)
-        self._until = now + .15
+            self._lit, self._next, self._unseen = True, now + random.uniform(.04, .1), True
+        self._until = max(self._until, now + seconds)
 
     def level_at(self, now: float) -> float:
+        if self._unseen:
+            self._unseen = False
+            return 1.0
         if now >= self._until:
             return 0.0
         if now >= self._next:

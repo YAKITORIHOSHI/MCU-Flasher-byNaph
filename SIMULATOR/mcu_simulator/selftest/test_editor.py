@@ -240,6 +240,7 @@ def check_monaco(app) -> None:
         assert window._monaco is None and not editor.in_monaco and editor.viewport().isVisible()
         assert editor.toPlainText() == kept
         editor.setFocus()
+        editor.moveCursor(editor.textCursor().MoveOperation.End)
         typing(editor, "(")
         assert "()" in editor.toPlainText()
         print("Monaco types, indents, closes, suggests, saves, undoes and follows the boards")
