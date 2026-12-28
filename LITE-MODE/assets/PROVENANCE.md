@@ -2,6 +2,7 @@
 The icon follows the owner's MCU Flasher icon family sheet. `lite-large.svg` is the full
 drawing, used from 128 px up in the PNG and the multi-resolution Windows ICO. Smaller sizes
 have simpler drawings of their own; `lite.svg` is the one the window shows.
+`ai.svg` is the main app's mark for its AI assistant (`src/assets/icons/actions/ai.svg`), in white.
 `sun.svg` and `moon.svg` are original vector controls for Light/Dark mode.
 
 `boards.json` is the official PlatformIO board catalog retrieved on 2026-11-13

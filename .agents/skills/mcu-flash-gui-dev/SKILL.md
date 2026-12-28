@@ -90,6 +90,13 @@ A frameless window has no native borders to subtract, so half a monitor is now t
 below 660, not 640. Verify `verify_window_frame.py` (it also fails on a new bare QDialog or QMainWindow class),
 `verify_monitor_matrix.py` and `verify_secret_keys.py`. Lite draws its own in Rust: `LITE-MODE/src/frame.rs`.
 
+**Lite's start and its AI edits** (owner, December 28: "LOOK HOW MCU LITE STARTS ON WINDOWS"; "maybe we can add the Accept
+and Reject AI EDITS (Delete, Add, and Update) BUT without the AI History ... it must work just like on main that has 1/3 or
+2/3 checking one by one"). A maximized winit window takes no size command on Windows, not even a smallest size. Lite's bar runs
+this app's `AIReviewManager` and `AIEditWatcher._scan_project` through `LITE-MODE/python/review.py`: a change to them, to
+`accept_one_change` or to the counting in `src/editor/index.html` reaches Lite too, so run `LITE-MODE/tools/verify.py` and
+`cargo test` with it. The rest is in `LITE-MODE/AGENTS.md`.
+
 **Hermes on Windows started slowly and typed on a second line.** Its client needs its background gateway, which the
 assistant's Windows job killed with every session, so each start waited for a new one: `Agent.background` lets that agent's
 children break away from the job (`breakaway=` in `windows_tool_session.py`). The supervisor's command line ends with `\r`
@@ -405,7 +412,7 @@ libraries ship picks the one whose name spells it (`Adafruit_NeoPixel.h` -> Adaf
   calls the backend's `set_flavour`/`restore_flavour` as the Flavour menu does; Upload Speed and a restore go
   through the window's hooks (`upload_speed`, `flavour_restored`) so Controls follow. The answer's note is
   `flavour_text(state)`; a change raises a notification. Refused while compiling/uploading and for MicroPython.
-  Lite has no AI; it reads the same flavour.json. Verify `verify_build_console.py` (AIButtonChecks).
+  Lite has no AI buttons; it reads the same flavour.json. Verify `verify_build_console.py` (AIButtonChecks).
 - AI review colors (src/editor/index.html): light tints (.16) of `--diff-add/modify/remove-*`; modified lines
   blue, no red underline (the original text is the glyph hover and a hover-only decoration). A pure removal is a
   red Monaco view zone with the original lines (`removedZonesByModel`, `renderRemovedZones`, marginDomNode

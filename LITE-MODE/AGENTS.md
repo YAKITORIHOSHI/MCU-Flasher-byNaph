@@ -46,7 +46,7 @@ Reuse the main backend from a private source snapshot. Changes to the original
 backend should be adopted on the next worker start; do not fork its build logic.
 Private settings, source snapshots and build state live in Lite's own
 per-user state directory. Clean must operate only there. Packages use the shared
-main native core. Only the Code editor's Save changes an original sketch:
+main native core. Only the Code editor's Save and an AI edit's Reject change an original sketch:
 `source_save` writes one listed file the window opened, through `writable_here`, and
 only when the disk still holds the bytes the text was edited from (`base`, a SHA-256).
 `source_open` and `source_save` are the two commands accepted during a build, which
@@ -139,6 +139,17 @@ draws its three buttons and its rim, and resizes it at the edges. The window is 
 opaque one as the fallback. Dialogs stand below the header (`dialog_bounds`) wherever the window is tall enough, and an
 area above the modal layer keeps the header's buttons and handle working while one is open. After StartDrag or
 BeginResize the window manager owns the pointer, so `raw_input_hook` sends egui the release it never sees.
+A maximized window takes no size command, not even a smallest size: winit counts no frame for it, so Windows would leave it
+smaller than its screen. `fit_viewport` waits until the window is restored.
+**AI edits wait for Accept or Reject** (owner, December 28: "without the AI History and just simply the AI Snackbar below and
+nothing more and it must work just like on main"). `python/review.py` runs Main's `AIReviewManager` and
+`AIEditWatcher._scan_project` as they are, with the journal in Lite's `state/reviews/`; change the counting or the rules in
+Main, never here. `src/review.rs` is the bar and `Mark` in `src/code.rs` the lines: added green, changed blue, and removed
+lines in rows of their own between the text's rows (`with_gaps`). Accept takes the change at the cursor (1/3, 2/3), Reject the
+rest of the file; Compile, Upload and Save to Cloud wait for it, in Rust and in the worker. Edits are reviewed only while the
+terminal has a shell (`review_watch`): a save from the user's usual editor otherwise loads by itself, as before. A decision
+never takes the keyboard from the terminal and never drops unsaved text without a question. Add no history, Undo of a
+decision, Auto Mode or list of sessions.
 **Preview** in the Code editor shows a `.md` file as a page (`src/markdown.rs`, pulldown-cmark): only blocks in view are laid
 out, pictures and HTML are never loaded, a link opens a file of the sketch or the browser, and Find goes back to the text.
 A Linux port this account may not open asks through the `question` event and runs Main's `serial_access_command`.

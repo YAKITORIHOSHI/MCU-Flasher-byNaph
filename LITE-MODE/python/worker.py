@@ -1062,7 +1062,7 @@ class Worker:
                                      # A Cloud sketch's own copy: the main app pushes its edits, so Save to Cloud stays off.
                                      "cloud": read_project_link(source) is not None})
         self.history(expected_project=str(source))
-        self.log(f"Opened {source.name} ({len(files)} files). Only the code editor's Save changes them.")
+        self.log(f"Opened {source.name} ({len(files)} files). Only the code editor's Save and Reject change them.")
         self.review.open(source)
         self.review.note_names(files)
         if self._source_watch is None:

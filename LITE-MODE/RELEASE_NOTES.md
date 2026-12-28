@@ -24,8 +24,12 @@ uses the same build tools, boards and libraries. To open and use it, see the
   overwritten without asking. **View files** in the Sketch card opens it.
   **Preview** beside Find shows a Markdown file as a page, with its tables, lists and
   colored code; **Edit** goes back to its text.
+- **Accept or reject AI edits.** When an AI assistant in Lite's terminal changes the sketch, a bar under the code
+  shows its changes one by one (1/3, 2/3) with **Accept** and **Reject**, as in the main app. Added lines are green,
+  changed ones blue and deleted ones red. Compile, Upload and Save to Cloud wait until you decided.
 - **Its own window frame.** Drag the header to move the window, double-click it to
   maximize, and resize the window at its edges. Minimize, Maximize and Close are at its right.
+  A window left maximized fills the screen again at the next start on Windows.
 - **Terminal.** The button at the monitor's bottom-right, or Ctrl+`, shows or hides
   a shell in the sketch's folder: your own shell on Linux, PowerShell or CMD on
   Windows, with colors, scrollback, copy and paste. It keeps running while hidden,

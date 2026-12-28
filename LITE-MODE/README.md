@@ -127,6 +127,15 @@ closing Lite asks. When another program changed a file you are editing, Lite ask
 which version to keep. **Show in folder** opens the sketch's folder. The editor opens
 UTF-8 files up to 1 MB. Add, rename and delete files in the main app or your file manager.
 
+### AI edits
+
+An AI assistant that you run in Lite's terminal, such as Claude Code or Codex, changes the sketch's files itself.
+While the terminal is open, each of its edits waits for you in a bar under the code: added lines are green,
+changed ones blue (hover them to see the old text) and deleted ones red. **Accept** takes the change on screen and goes to
+the next, from 1/3 to 2/3; the arrows step through them. **Reject** puts the rest of the file back as it was. New and
+deleted files wait there, too. Compile, Upload and Save to Cloud wait until every edit is decided, and an undecided one
+is still there after a restart. With the terminal closed, files that another program saves load without a question.
+
 ### Terminal
 
 **Terminal** (Ctrl+`) shows or hides a shell in the sketch's folder under the monitor;
@@ -247,7 +256,7 @@ kept in `~/.local/share/mcu-flasher-lite` or `%LOCALAPPDATA%\mcu-flasher-lite` t
 That directory owns the backend snapshot, settings, staged sketches, caches and
 `window.json`, the small file that remembers how the window was left.
 Board packages and installed libraries use the shared store below. Only the Code
-editor's Save writes to an original sketch; protected original
+editor's Save and Reject on an AI edit write to an original sketch; protected original
 cache/journal trees are not copied. The optional `MCU_LITE_STATE` override must be
 absolute. Bootstrap sets `MCU_LITE_PYTHON` to the private environment it prepared, and `MCU_LITE_ROOT`
 can explicitly locate this folder. No override is necessary for ordinary use.
@@ -342,7 +351,7 @@ reading settings, enumerating ports or touching hardware. The capture options
 `--preview-projects` and `--preview-boards` dialogs.
 `--preview-dark` captures the alternate palette without changing the remembered theme.
 `--preview-sketch` displays synthetic files for checking the Sketch card.
-`--preview-code` shows the Code editor (`--preview-page` its notes as a page) and `--preview-terminal` the terminal.
+`--preview-code` shows the Code editor (`--preview-page` its notes as a page, `--preview-review` with AI edits) and `--preview-terminal` the terminal.
 `--preview-controls` selects the compact controls view and `--preview-error`
 shows a synthetic long diagnostic. `--preview-resource-boards` opens board tools.
 `tools/verify_layout.py` captures the actual
