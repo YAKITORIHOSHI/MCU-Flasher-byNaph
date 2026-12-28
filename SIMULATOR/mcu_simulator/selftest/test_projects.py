@@ -598,6 +598,38 @@ def check_cloud_picker(app, root: Path) -> None:
     picker.deleteLater()
 
 
+def check_about(app, root: Path) -> None:
+    """One click on the icon in the top bar tells who made it, and five open the developer's tickets."""
+    window = MainWindow(project=new_project(board_key="uno"))
+    window.show()
+
+    def click(times):
+        for _ in range(times):
+            QTest.mouseClick(window._brand_icon, Qt.MouseButton.LeftButton)
+        QTest.qWait(1000)
+
+    try:
+        click(1)
+        box = QApplication.activeModalWidget()
+        text = box.text() + box.informativeText()
+        assert all(word in text for word in ("MCU Simulator", "Developer", "Naphtali Williams F. Go", "Credits", "Disclaimer")), text
+        if folder := os.environ.get("MCU_SIM_SHOTS"):
+            box.grab().save(f"{folder}/about.png")
+        box.close()
+        click(3)
+        assert QApplication.activeModalWidget() is None and window._ticket_window is None
+        with patch("main.qt.owner_ticket_dialog.OwnerTicketDialog._initialize_service"):  # no network in a test
+            click(5)
+        tickets = window._ticket_window
+        assert tickets is not None and tickets.isVisible() and "ticket" in tickets.windowTitle().lower()
+        tickets.close()
+        click(5)
+        assert window._ticket_window is tickets and tickets.isVisible(), "The same window comes back"
+    finally:
+        close(window)
+    assert not tickets.isVisible(), "It closes with the Simulator's window"
+
+
 def check_cloud_button(app, root: Path) -> None:
     """Upload an unsaved project from the top bar, then push and pull it there."""
     uploaded, pushed = [], []
@@ -803,7 +835,7 @@ if __name__ == "__main__":
         check_names()
         for check in (check_folder, check_flasher_link, check_original_sketch, check_board_names, check_board_folders,
                       check_old_files, check_deleting_a_board,
-                      check_picker, check_cloud_picker, check_cloud_button,
+                      check_picker, check_cloud_picker, check_cloud_button, check_about,
                       check_closing_during_scan, check_tabs, check_resources):
             root = folder / check.__name__
             root.mkdir()

@@ -18,6 +18,7 @@ from PySide6.QtWidgets import (QApplication, QCheckBox, QComboBox, QHBoxLayout, 
                                QPushButton, QSizePolicy, QSplitter, QStackedWidget, QTabWidget, QVBoxLayout, QWidget)
 
 from gui import board_sketches, schematic, theme
+from gui.about import BrandMark, show_about, show_tickets
 from gui.assistant import AssistantPage
 from gui.board_tabs import BoardTabs
 from gui.build_status import BuildCard, BuildNotice
@@ -251,9 +252,9 @@ class MainWindow(QMainWindow):
         # ── toolbar ──────────────────────────────────────────────────────────
         bar = self._toolbar = TopBar()
 
-        self._brand_icon = QLabel()
-        self._brand_icon.setFixedSize(26, 26)
-        self._brand_icon.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self._brand_icon = BrandMark()
+        self._brand_icon.clicked.connect(self._brand_clicked)
+        self._ticket_window = None
         bar.addWidget(self._brand_icon)
         beta = QLabel("BETA")
         beta.setObjectName("sim-beta")
@@ -986,6 +987,12 @@ class MainWindow(QMainWindow):
     def _project_action_busy(self) -> bool:
         return self._compiling or any(program.esp and (program.esp.state in ("preparing", "starting")
                                                       or program.esp._command) for program in self._programs.values())
+
+    def _brand_clicked(self, clicks: int) -> None:
+        if clicks == 1:
+            show_about(self)
+        elif clicks == 5:
+            self._ticket_window = show_tickets(self, self._ticket_window)
 
     def show_cloud(self) -> None:
         """The open project's Cloud. Without a project, or for another one, the project window lists them all."""
@@ -2473,6 +2480,8 @@ class MainWindow(QMainWindow):
         self.assistant.shut_down()
         if self._resources is not None:
             self._resources.shut_down()
+        if self._ticket_window is not None:
+            self._ticket_window.close()
         if self._monaco is not None:
             self._monaco.retire()
         for uid in tuple(self._programs):
