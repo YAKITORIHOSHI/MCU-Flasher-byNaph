@@ -381,7 +381,7 @@ class _Survey:
             missing = self.missing(part, pins, used)
             if missing:
                 wires = ()
-                if part.KIND in ("led", "buzzer", "dc-motor", "gearmotor", "vibration-motor") and missing[0] in ("K", "GND", "M-"):
+                if part.KIND in ("led", "buzzer", "buzzer-active", "dc-motor", "gearmotor", "vibration-motor") and missing[0] in ("K", "GND", "M-"):
                     uids = [board for board in self.plan.boards if self.plan.boards[board] not in ATTINYS and board not in self.shorted]
                     wires = (((uid, missing[0]), (MCU, board_pin(uids[0], "GND"))),) if uids else ()
                 label = " and ".join(pins[pin].get("label", pin) for pin in missing)

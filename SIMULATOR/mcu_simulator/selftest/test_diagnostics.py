@@ -10,7 +10,7 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 os.environ.setdefault("MCU_SIM_EDITOR", "plain")
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from sim.diagnostics import ERROR, WARNING, Plan, counts, diagnose
+from sim.diagnostics import ERROR, WARNING, Plan, diagnose
 from sim.pinhub import MCU
 
 
