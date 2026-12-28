@@ -35,7 +35,7 @@ from gui.circuit_canvas import CircuitScene, TracePoint
 from gui.main_window import MainWindow
 from gui.map_layout import Arranger, Tangle, advice
 from gui.projects import SaveProject, new_project
-from gui.panels import IDLE, PropertyDialog
+from gui.panels import IDLE, FolderField, PropertyDialog
 from gui.schematic_view import _symbol_svg
 from gui.wire_routes import GRID, PITCH, move_segment, route_wire, segment_at, wire_paths
 from main.core import config
@@ -44,6 +44,7 @@ from main.qt.combo_popup import GlassMenu
 from sim.avr.machine import BOARD_PINS
 from sim.engine import SimulatorEngine
 from sim.esp32 import ESP_BOARDS
+from sim.part_files import PartFiles
 from sim.parts import CATALOG, create_part
 from sim.pinhub import JUNCTION, MCU, PinHub, board_pin
 from sim.power import ATTINYS, MICROBITS
@@ -3416,6 +3417,15 @@ def check_part_card(app) -> None:
                 assert holder.minimumSizeHint().width() <= card.width() <= view.viewport().width(), (
                     kind, holder.minimumSizeHint().width(), card.width())
                 assert holder.width() <= card.panel.scroll.viewport().width(), kind
+        with TemporaryDirectory() as folder:  # an empty field names the project's own place for the card
+            part = create_part("sd-card", "part")
+            part.files = PartFiles(lambda: Path(folder))
+            card.show_part(None)
+            card.show_part(part)
+            app.processEvents()
+            card.refresh(True)
+            field = card.panel.findChild(FolderField)
+            assert field.placeholderText().endswith("sd_card") and field.toolTip() == str(part.usual_folder()), (field.placeholderText(), field.toolTip())
         card.show_part(None)
     finally:
         close_fixture(window)

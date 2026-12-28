@@ -7,7 +7,6 @@ from gui import theme
 from gui.build_status import _Sheet, _ink
 from gui.panels import NoteField, PartsPanel, property_editor, property_value
 from main.qt.icons import icon
-from sim.card_image import default_folder
 from sim.parts.base import choice_text
 from sim.parts.wireless import WIRELESS
 
@@ -113,7 +112,7 @@ class PartCard(_Sheet, QWidget):
         for name, (info, editor) in self._editors.items():
             changeable = editable or live and name in self.part.LIVE
             editor.setEnabled(changeable)
-            whole = editor.text() or str(default_folder()) if info.ptype == "folder" else ""
+            whole = editor.text() or str(self.part.usual_folder()) if info.ptype == "folder" else ""
             editor.setToolTip(whole if changeable else "Stop the simulation to change this")
             value = self.part.props.get(name, info.default)
             if property_value(info, editor) != value and not editor.hasFocus() and not getattr(editor, "waits", False):

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import codecs
+from pathlib import Path
 
 from PySide6.QtCore import QSize, Qt, QTimer, Signal
 from PySide6.QtGui import QTextCursor
@@ -20,7 +21,6 @@ from main.core.constants import MONITOR_BAUD_RATES
 from main.qt.combo_popup import install_combo_popup
 from main.qt.icons import icon
 from main.qt.window_frame import SheetDialog
-from sim.card_image import default_folder
 from sim.parts.base import NOTE_LIMIT, TEXT_LIMIT, choice_text
 from sim.parts.basic import BreadboardPart
 from sim.parts.capacitors import CAPACITORS
@@ -764,7 +764,7 @@ class FolderField(QLineEdit):
     def resizeEvent(self, event) -> None:
         super().resizeEvent(event)
         # The end of a long path says more than its start.
-        self.setPlaceholderText(self.fontMetrics().elidedText(str(default_folder()), Qt.TextElideMode.ElideLeft, self.width() - 44))
+        self.setPlaceholderText(self.fontMetrics().elidedText(str(self._usual), Qt.TextElideMode.ElideLeft, self.width() - 44))
 
     def _browse(self) -> None:
         start = self.text().strip() or str(next(place for place in (self._usual, *self._usual.parents) if place.is_dir()))
