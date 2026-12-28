@@ -160,6 +160,17 @@ def check_window() -> None:
         text = run("diagnostics")
         assert "sim delete" in text and f"sim wire {servo}.GND {uno}.GND" in text, text
 
+        # On a small screen with large letters every view stays in reach, with its whole name.
+        size, bar = window.size(), window._canvas_tabs.tabBar()
+        wide = window._print_btn.text(), bar.tabRect(0).width()
+        window.setMinimumSize(1, 1)
+        window.resize(1000, 480)
+        QTest.qWait(50)
+        assert sum(bar.tabSizeHint(index).width() for index in range(4)) <= bar.width() and window._print_btn.text() == ""
+        window.resize(size)
+        QTest.qWait(50)
+        assert (window._print_btn.text(), bar.tabRect(0).width()) == wide
+
         # The filter, the chips and the headings
         page.search.setText("short")
         assert len(page.rows) == 1 and page.total.text() == "1 shown"

@@ -360,9 +360,12 @@ class MainWindow(FramedWindow, QMainWindow):
         self._canvas_tabs.setProperty("views", True)
         self._canvas_tabs.tabBar().setObjectName("sim-view-tabs")
         self._canvas_tabs.setUsesScrollButtons(False)
+        self._canvas_tabs.setElideMode(Qt.TextElideMode.ElideRight)
+        self._canvas_tabs.installEventFilter(self)
         self._print_btn = QPushButton("Print", self._canvas_tabs)
         self._print_btn.setObjectName("sim-print")
         self._print_btn.setProperty("look", "quiet")
+        self._print_btn.setAccessibleName("Print")
         self._print_btn.setToolTip("Save the circuit, the schematic and the components table as a PDF (Ctrl+P)")
         self._print_btn.setEnabled(False)
         self._print_btn.clicked.connect(self._print)
@@ -1402,6 +1405,25 @@ class MainWindow(FramedWindow, QMainWindow):
             else:
                 self._refresh_schematic()
 
+    def eventFilter(self, watched, event) -> bool:
+        if event.type() == QEvent.Type.Resize and watched is self._canvas_tabs and event.size().width() != event.oldSize().width():
+            self._fit_views()
+        return super().eventFilter(watched, event)
+
+    def _fit_views(self) -> None:
+        """On a narrow map Print shows only its icon, and then the tabs only their names, so that every view stays in reach."""
+        tabs, bar, room = self._canvas_tabs, self._canvas_tabs.tabBar(), self._canvas_tabs.width() - 16
+        for narrow in (0, 1, 2):
+            if tabs.property("narrow") != narrow:
+                tabs.setProperty("narrow", narrow)
+                self._print_btn.setText("" if narrow else "Print")
+                tabs.setIconSize(QSize(0, 0) if narrow == 2 else QSize(16, 16))
+                for widget in (self._print_btn, bar):
+                    widget.style().unpolish(widget)
+                    widget.style().polish(widget)
+            if sum(bar.tabSizeHint(index).width() for index in range(tabs.count())) + self._print_btn.sizeHint().width() <= room:
+                break
+
     def _canvas_tab_changed(self, _index: int) -> None:
         page = self._canvas_tabs.currentWidget()
         self._build_card.lie_on(self._schematic_canvas.viewport if page is self._schematic_tab else
@@ -1428,6 +1450,7 @@ class MainWindow(FramedWindow, QMainWindow):
         some = errors + warnings > 0
         bar.setTabButton(index, QTabBar.ButtonPosition.RightSide, self._problems if some else None)
         self._problems.setVisible(some)
+        self._fit_views()
         self._canvas_tabs.setTabToolTip(index, f"{errors} error{'' if errors == 1 else 's'} and {warnings} warning{'' if warnings == 1 else 's'}"
                                         if some else "No problems found")
 

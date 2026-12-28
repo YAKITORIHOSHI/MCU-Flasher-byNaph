@@ -448,6 +448,8 @@ QTabWidget#workspace-tabs[views="true"] QTabBar#sim-view-tabs::tab {{ background
 QTabWidget#workspace-tabs[views="true"] QTabBar#sim-view-tabs::tab:hover:!selected {{ color: {bright}; }}
 QTabWidget#workspace-tabs[views="true"] QTabBar#sim-view-tabs::tab:selected {{ {pill} }}
 QTabWidget#workspace-tabs QPushButton#sim-print {{ margin: 0 10px 0 0; padding: 4px 13px; min-height: 0; }}
+QTabWidget#workspace-tabs[narrow="1"] QPushButton#sim-print, QTabWidget#workspace-tabs[narrow="2"] QPushButton#sim-print {{ padding: 4px 6px; }}
+QTabWidget#workspace-tabs[views="true"][narrow="2"] QTabBar#sim-view-tabs::tab {{ padding: 3px 7px; }}
 QTabWidget#sim-board-pages {{ background: transparent; }}
 QTabWidget#sim-board-pages::tab-bar {{ left: 10px; }}
 QTabWidget#workspace-tabs QTabWidget#sim-board-pages QTabBar::tab {{ background: transparent; color: {dim};
