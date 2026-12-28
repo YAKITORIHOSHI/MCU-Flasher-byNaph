@@ -7,6 +7,7 @@
   @font-face {
     font-family: 'Sketch Mono';
     src: local('Consolas'), local('Ubuntu Mono'), local('Liberation Mono'), local('DejaVu Sans Mono');
+    font-display: swap;  /* text shows in another font while this one loads, and never as empty space */
   }
   :root { --code-font: 'Sketch Mono', monospace; }
   html, body, #editor-container, #monaco-anchor { width: 100%; height: 100%; margin: 0; overflow: hidden; background: transparent; }
@@ -156,13 +157,26 @@
         renderLineHighlight: "line", wordBasedSuggestions: "off", hover: {enabled: false}, links: false,
         unicodeHighlight: {ambiguousCharacters: false, invisibleCharacters: false, nonBasicASCII: false},
         unusualLineTerminators: "off", mouseWheelZoom: true, fixedOverflowWidgets: true, overviewRulerLanes: 0,
+        autoDetectHighContrast: false,  // Monaco's own switch to white or black text, on a page that stays as it is
+        disableLayerHinting: true,      // no extra see-through layer for the text, which costs memory without a graphics card
         scrollbar: {verticalScrollbarSize: 12, horizontalScrollbarSize: 12}});
       monaco.editor.remeasureFonts();
       new ResizeObserver(sim.layout).observe(document.getElementById("editor-container"));
       editor.onDidChangeModelContent(() => {
         if (!loading && shown) bridge.edited(shown, models.get(shown).revision, editor.getValue());
       });
-      window.addEventListener("focus", () => editor.focus());
+      window.addEventListener("focus", () => { editor.focus(); sim.check(); });
+      document.addEventListener("visibilitychange", () => { if (!document.hidden) sim.check(); });
+      setInterval(sim.check, 3000);
+    },
+    // Give the text its colors back when they are gone, whatever took them. True when it had to.
+    check() {
+      if (document.hidden || !shown || !sim.colors) return false;
+      const text = document.querySelector("#monaco-anchor .view-line .mtk1");
+      if (!text || getComputedStyle(text).color === sim.colors) return false;
+      monaco.editor.setTheme("simulator");
+      editor.render(true);
+      return true;
     },
     layout() {
       if (layoutFrame) return;
@@ -183,22 +197,42 @@
       }
       loading = true;
       if (entry.revision !== revision) {
-        entry.model.setValue(text);
-        entry.model.setEOL(monaco.editor.EndOfLineSequence.LF);  // an empty sketch would get Windows line ends
-        entry.model.detectIndentation(true, 4);
+        const kept = entry.revision !== undefined && sim.patch(entry.model, text);
+        if (!kept) {
+          entry.model.setValue(text);
+          entry.model.setEOL(monaco.editor.EndOfLineSequence.LF);  // an empty sketch would get Windows line ends
+          entry.model.detectIndentation(true, 4);
+          entry.view = null;
+        }
         entry.revision = revision;
-        entry.view = null;
       }
       shown = id;
-      editor.setModel(entry.model);
+      if (editor.getModel() === entry.model) entry.view = null;  // it stays where it is
+      else {
+        editor.setModel(entry.model);
+        if (entry.view) editor.restoreViewState(entry.view);
+        else editor.setPosition(entry.model.getPositionAt(caret));
+      }
       loading = false;
-      if (entry.view) editor.restoreViewState(entry.view);
-      else editor.setPosition(entry.model.getPositionAt(caret));
       sim.layout();
       sim.note = language === "markdown" ? id + ".md" : "";
       const toggle = document.getElementById("md-preview-toggle");
       window.refreshMarkdownPreview();
       if (toggle && sim.note && (toggle.getAttribute("aria-pressed") === "true") !== preview) toggle.click();
+    },
+    // An AI's small change replaces those characters alone, so the colors, the cursor and the scroll position stay.
+    patch(model, text) {
+      const old = model.getValue(), most = Math.min(old.length, text.length);
+      let start = 0, end = 0;
+      while (start < most && old[start] === text[start]) start++;
+      while (end < most - start && old[old.length - 1 - end] === text[text.length - 1 - end]) end++;
+      if (start + end < old.length / 2 || !old || !text) return false;
+      const at = offset => model.getPositionAt(offset);
+      const range = monaco.Range.fromPositions(at(start), at(old.length - end));
+      model.pushStackElement();
+      model.pushEditOperations([], [{range, text: text.slice(start, text.length - end)}], () => null);
+      model.pushStackElement();
+      return model.getValue() === text;
     },
     drop(id) {
       models.get(id)?.model.dispose();
@@ -209,7 +243,7 @@
     settle: () => { setTimeout(() => setTimeout(() => bridge.settled(), 15), 15); },
     look({dark, inks, size, colors}) {
       const rules = Object.entries({
-        "": "text", "identifier": "text", "delimiter": "text", "comment": "comment", "string": "literal", "number": "literal",
+        "": "text", "identifier": "text", "delimiter": "text", "comment": "comment", "string": "literal", "number": "literal", "number.hex": "literal",
         "keyword.directive": "directive", "string.include.identifier": "literal", "keyword": "type",
         "tag": "type", "attribute.name": "function", "attribute.value": "literal", "metatag": "directive",
         "sim.type": "type", "sim.control": "control", "sim.literal": "literal", "sim.function": "function"
@@ -221,6 +255,8 @@
       page.setProperty("--rim", inks.text + "33");
       page.setProperty("--accent", colors["textLink.foreground"]);
       page.setProperty("--handle", colors["scrollbarSlider.background"]);
+      page.setProperty("color", inks.text);
+      sim.colors = getComputedStyle(document.documentElement).color;
       editor.updateOptions({fontSize: size});
       sim.layout();
     }

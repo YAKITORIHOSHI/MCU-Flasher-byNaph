@@ -182,6 +182,15 @@ def check_monaco(app) -> None:
             QTest.keyClick(keys(), Qt.Key.Key_S, CTRL)
             until(lambda: "digitalWrite(78)" in path.read_text(encoding="utf-8"), 5, "Ctrl+S")
 
+        # An AI's change to a part of the sketch leaves the cursor and the scroll position alone.
+        long = "\n".join(f"int pin{line} = {line};" for line in range(200))
+        editor.setPlainText(long)
+        until(lambda: script("editorInstance.getValue()") == long, what="a long sketch")
+        script("(editorInstance.setPosition({lineNumber: 100, column: 5}), editorInstance.setScrollTop(900), 1)")
+        editor.setPlainText(long.replace("pin150 = 150", "pin150 = 15"))
+        until(lambda: script("editorInstance.getValue()") == editor.toPlainText(), what="the small change")
+        assert script("[editorInstance.getScrollTop(), editorInstance.getPosition().lineNumber]") == [900, 100]
+
         # Each board keeps its own text, cursor and undo steps in the one shared page.
         first, first_text = window._active_board, text()
         second = window._add_part("board:esp32-devkit-v4", QPointF(700, 300))
@@ -207,6 +216,14 @@ def check_monaco(app) -> None:
             ink = "getComputedStyle(document.querySelector('.view-line .mtk1') ?? document.body).color"
             assert script(ink), mode
         assert script("document.querySelector('.monaco-editor').className.includes('vs-dark')")
+        # "it just suddenly lost the color of the code text/font? Like it was transparent": whatever takes the colors,
+        # the page puts them back by itself.
+        ink = "getComputedStyle(document.querySelector('.view-line .mtk1')).color"
+        right = script(ink)
+        script("(monaco.editor.setTheme('vs'), 1)")
+        assert script(ink) != right
+        until(lambda: script(ink) == right, 5, "the colors of the code")
+        assert not script("sim.check()")
 
         window._open_page(window._serial_pages)
         window._delete_part(second)
