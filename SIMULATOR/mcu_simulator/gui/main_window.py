@@ -15,7 +15,7 @@ from PySide6.QtCore import (QEvent, QObject, QPoint, QPointF, QRect, QSize, Qt, 
                             Signal)
 from PySide6.QtGui import QAction, QIcon, QKeySequence, QShortcut
 from PySide6.QtWidgets import (QApplication, QCheckBox, QComboBox, QHBoxLayout, QLabel, QMainWindow, QMessageBox,
-                               QPushButton, QSizePolicy, QSplitter, QStackedWidget, QTabWidget, QToolTip, QVBoxLayout, QWidget)
+                               QPushButton, QSizePolicy, QSplitter, QStackedWidget, QTabBar, QTabWidget, QToolTip, QVBoxLayout, QWidget)
 
 from gui import board_sketches, schematic, theme
 from gui.assistant import AssistantPage
@@ -26,6 +26,7 @@ from gui.chip_programming import ChipPage, ChipUploads, TargetRow, holds, progra
 from gui.circuit_canvas import CircuitScene, CircuitView
 from gui.map_surface import MapSurface, find_card
 from gui.component_library import ComponentLibrary
+from gui.diagnostics_page import DiagnosticsPage
 from gui.drawer import Drawer
 from gui.esp_session import EspSession
 from gui.inspector import BoardPanel, NoBoard, boards_by_part
@@ -36,7 +37,7 @@ from gui.pins_panel import PinsPanel, pin_connections
 from gui.printout import PrintDialog, exports_folder, free_name, save_pdf
 from gui.projects import GHOST, Project, ProjectPicker, SaveProject, cloud_service, new_project, open_project
 from gui.schematic_editor import HINT as SCHEMATIC_HINT, SchematicCanvas
-from gui.schematic_view import CircuitSchematic
+from gui.schematic_view import CircuitSchematic, references
 from gui.sketch_project import BoardSketch, GhostFolder, ProjectFolder, Sketch
 from gui.top_bar import ThemeToggle, TopBar, dock_icon
 from gui.uno_sketch import ArduinoSketchPanel, BuiltSketch, empty_sketch
@@ -387,6 +388,12 @@ class MainWindow(QMainWindow):
         self._canvas_tabs.addTab(self._schematic_tab, "Schematic")
         self._parts_table = PartsTable(self._canvas_tabs)
         self._canvas_tabs.addTab(self._parts_table, "Components")
+        self.diagnostics = DiagnosticsPage(self, self._canvas_tabs)
+        self._canvas_tabs.addTab(self.diagnostics, "Diagnostics")
+        self._problems = QLabel(self._canvas_tabs.tabBar())  # how many there are, beside the name of the tab
+        self._problems.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self._problems.hide()
+        self.diagnostics.counted.connect(self._count_problems)
         self._canvas_tabs.currentChanged.connect(self._canvas_tab_changed)
         split.addWidget(self._canvas_tabs)
         split.setStretchFactor(0, 1)
@@ -541,6 +548,7 @@ class MainWindow(QMainWindow):
                                   (self._canvas_tabs, self.view, "circuit"),
                                   (self._canvas_tabs, self._schematic_tab, "schematic"),
                                   (self._canvas_tabs, self._parts_table, "table"),
+                                  (self._canvas_tabs, self.diagnostics, "alerts"),
                                   (self._board_pages, self._chip_page, "upload"),
                                   (self._board_pages, self._sketch_pages, "file"),
                                   (self._board_pages, self._build_pages, "compile"),
@@ -889,6 +897,7 @@ class MainWindow(QMainWindow):
                 f"{board.title}: {board.power_note}" for uid, board in self.scene.boards.items()
                 if uid in self._programs and self._programs[uid].active and not self.engine.powered(uid)))
         self._refresh_damage_status()
+        self.diagnostics.refresh()
         self._update_circuit_editing(editable=self._project_open and not (busy or active))
         self._update_window_title()
 
@@ -1264,6 +1273,7 @@ class MainWindow(QMainWindow):
         self._history.clear()
         self._redo.clear()
         self._history.append(schematic.circuit_snapshot(self.scene))
+        self.diagnostics.checker.changed()
 
     def _queue_edit(self) -> None:
         if self.scene.editable:
@@ -1274,6 +1284,7 @@ class MainWindow(QMainWindow):
         with self.engine_thread.lock:
             state = schematic.circuit_snapshot(self.scene)
         if state != self._history[-1]:
+            self.diagnostics.checker.changed()
             self._history.append(state)
             self._redo.clear()
             retained = {board["id"] for frame in self._history for board in frame.get("boards", ())}
@@ -1289,11 +1300,42 @@ class MainWindow(QMainWindow):
     def _canvas_tab_changed(self, _index: int) -> None:
         page = self._canvas_tabs.currentWidget()
         self._build_card.lie_on(self._schematic_canvas.viewport if page is self._schematic_tab else
-                                self._parts_table.table if page is self._parts_table else self.view)
+                                self._parts_table.table if page is self._parts_table else
+                                self.diagnostics if page is self.diagnostics else self.view)
         if page is not self.view:
             self.scene.cancel_placement()
             self.scene._cancel_wire()
             self._refresh_schematic()
+
+    def _count_problems(self, errors: int, warnings: int) -> None:
+        """Say beside the tab Diagnostics how much is wrong, in red when something would burn."""
+        bar, index = self._canvas_tabs.tabBar(), self._canvas_tabs.indexOf(self.diagnostics)
+        color = theme.danger_color() if errors else theme.warn_color()
+        shown = f"{errors + warnings}", color
+        if self._problems.property("shown") == shown:
+            return
+        self._problems.setProperty("shown", shown)
+        self._problems.setText(shown[0])
+        self._problems.setStyleSheet(f"background: {color}; color: {theme.map_color().name()}; border-radius: 8px; "
+                                     "font-size: 10px; font-weight: 600; padding: 0 5px;")
+        self._problems.setFixedHeight(16)
+        self._problems.setMinimumWidth(16)
+        some = errors + warnings > 0
+        bar.setTabButton(index, QTabBar.ButtonPosition.RightSide, self._problems if some else None)
+        self._problems.setVisible(some)
+        self._canvas_tabs.setTabToolTip(index, f"{errors} error{'' if errors == 1 else 's'} and {warnings} warning{'' if warnings == 1 else 's'}"
+                                        if some else "No problems found")
+
+    def show_on_circuit(self, uid, ends=()) -> None:
+        """Open the circuit at a board, a part or a wire, and select it."""
+        wire = self.scene.wire_between(*ends) if ends else None
+        item = self.scene.wire_items.get(wire) or self.scene.boards.get(uid) or self.scene.part_items.get(uid)
+        if item is None:
+            return
+        self._canvas_tabs.setCurrentWidget(self.view)
+        self.scene.clearSelection()
+        item.setSelected(True)
+        self.view.centerOn(item.sceneBoundingRect().center())
 
     def _refresh_schematic(self) -> None:
         """Draw the circuit again on the tab that shows it another way: the schematic, or the components table."""
@@ -1369,6 +1411,7 @@ class MainWindow(QMainWindow):
         scene.update_power_flows()
         self._refresh_live()
         self._refresh_schematic()
+        self.diagnostics.checker.changed()
         return True
 
     def _undo_edit(self) -> None:
@@ -1855,6 +1898,7 @@ class MainWindow(QMainWindow):
         self.palette.refresh()
         self._schematic_canvas.viewport.set_colors(drawing_theme(mode))
         self._refresh_schematic()
+        self.diagnostics.refresh()
         from main.qt.glass import invalidate_scene
         invalidate_scene(self)
         if self._resources is not None:
@@ -2224,7 +2268,8 @@ class MainWindow(QMainWindow):
             self.engine.air.sync(self.engine.parts.values(), {uid: self._build_name(uid, names)
                                                               for uid, board in self.scene.boards.items() if board.esp})
             uno_cycles = max((uno.machine.cpu.cycles for uno in self.engine.unos.values() if uno.machine), default=0)
-            self.scene.refresh_stress(self.engine.alerts, self.engine.stress_exposure)
+            alerts = self.engine.alerts
+            self.scene.refresh_stress(alerts, self.engine.stress_exposure)
             self._refresh_damage_status()
             if not self._frame_timer.isActive():
                 self._refresh_canvas(cycles)
@@ -2240,6 +2285,7 @@ class MainWindow(QMainWindow):
                 self._part_card.refresh(self._can_edit_properties(self._part_card.part), self._controls_live())
         finally:
             lock.release()
+        self.diagnostics.watch(alerts, references(self.scene) if alerts else {})
 
         now = time.monotonic()
         elapsed = now - self._perf["t"]
@@ -2388,6 +2434,7 @@ class MainWindow(QMainWindow):
         self.engine_thread.stop()
         self.engine.air.close()
         self._power_timer.stop()
+        self.diagnostics.checker.close()
         settings = theme.saved_settings()
         if settings.value("graphics_card") == "starting":  # it never had to draw, so nothing went wrong
             settings.setValue("graphics_card", "on")

@@ -430,6 +430,28 @@ class CircuitScene(QGraphicsScene):
         self.changed.emit()
         return True
 
+    def pads_of(self, terminal) -> list[tuple]:
+        """The pads of the map that are one terminal of the engine, such as every GND of a board."""
+        return [(uid, pad.name) for uid, item in chain(self.boards.items(), self.part_items.items())
+                for pad in item.pads() if self._to_engine((uid, pad.name)) == terminal]
+
+    def wire_terminals(self, source, target) -> str | None:
+        """Wire two terminals of the engine by the pads that are free and closest to each other."""
+        used = {end for ends in self.wire_signatures.values() for end in ends}
+
+        def far(pair):
+            a, b = (QPointF(*self._terminal_point(pad)) for pad in pair)
+            return sum(pad in used for pad in pair), (a - b).manhattanLength()
+
+        pairs = [(a, b) for a in self.pads_of(source) for b in self.pads_of(target)]
+        return self.wire(*min(pairs, key=far)) if pairs else None
+
+    def wire_between(self, source, target) -> str | None:
+        """The wire that joins these two terminals of the engine."""
+        wanted = {source, target}
+        return next((uid for uid, ends in self.wire_signatures.items()
+                     if {end if end[0] == JUNCTION else self._to_engine(end) for end in ends} == wanted), None)
+
     def wired_to(self, uid) -> list[str]:
         """The parts and boards that wires or a breadboard's holes join to this one, also through junctions."""
         links = {}

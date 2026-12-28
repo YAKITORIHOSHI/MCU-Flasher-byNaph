@@ -7,7 +7,7 @@ description: The window of MCU Simulator. Covers the layout, MCU, Components and
 
 ## Layout
 
-- Left: the views **Circuit**, **Schematic** and **Components**, and **Print** at the end of their row. The first two are open maps with −, + and Fit, and the circuit also has Capture. See `simulator-wiring`.
+- Left: the views **Circuit**, **Schematic**, **Components** and **Diagnostics**, and **Print** at the end of their row. The first two are open maps with −, + and Fit, and the circuit also has Capture. See `simulator-wiring`.
 - Right: **MCU**, **Inspector**, **Components** and **AI**, and nothing else at the top level. This is an owner's rule. The handle between the two sides slides the right one away.
   - MCU has one tab for each board, and each board has the pages Sketch, Build, Serial and Pins. Build is its Build Console.
   - Inspector follows the chosen board. It shows the board first, then a card for each part wired to it, then the wireless parts.
@@ -24,6 +24,7 @@ description: The window of MCU Simulator. Covers the layout, MCU, Components and
 | Which parts belong to which board | `gui/inspector.py::boards_by_part` |
 | Library cards | `gui/component_library.py::ComponentLibrary` |
 | The view Components, what the circuit is made of | `gui/parts_table.py::PartsTable` |
+| The view Diagnostics, and the thread that finds the problems | `gui/diagnostics_page.py::DiagnosticsPage`, `gui/diagnostics_page.py::Checker` |
 | Print, one PDF in the Exports folder or another one | `gui/printout.py::PrintDialog`, `gui/printout.py::save_pdf` |
 | The right side as a drawer, and its handle | `gui/drawer.py::Drawer` |
 | The colors for wires | `gui/wire_colors.py::add_menu`, `gui/wire_colors.py::WireColorsDialog` |
@@ -56,9 +57,10 @@ The engine runs on its own thread.
 ## Refresh
 
 - `gui/main_window.py::MainWindow._refresh_frame` draws motion, only while something runs.
-- `gui/circuit_canvas.py::CircuitView.paintEvent` draws while it holds the engine lock. Every part and wire that is drawn needs Python's own lock, and with a running engine each of them waits for it: 150 parts took 420 ms a frame that way and take 30 ms now. Keep the drawing inside the lock.
+- `gui/circuit_canvas.py::CircuitView.paintEvent` draws while it holds the engine lock. Every part and wire that is drawn needs Python's own lock, and with a running engine each of them waits for it: 150 parts took 420 ms a frame that way and take 30 ms now. Keep the drawing inside the lock, through `gui/circuit_canvas.py::CircuitView.engine_rests`. It waits a moment for a step of the engine that takes long, and then shows the last picture again, so that the window never stands still.
 - `gui/circuit_canvas.py::CircuitView.draw_picture` keeps the map without its charges as one picture and draws only the areas again that Qt reports as changed. The charges move over it, see `gui/circuit_canvas.py::CircuitScene.place_charges`. What Qt does not report stays old on the map, as with an item that ignores the zoom, so call `update` on the scene there. When all of a scene changes, Qt reports only its `sceneRect`, and the map is larger.
-- `gui/map_surface.py::MapSurface` draws the same picture and charges with the graphics card, through Direct3D 11 on Windows and OpenGL on Linux. `gui/map_surface.py::find_card` asks for a card before the window has to do with it, because a window that was once drawn through a software card stays slow. `gui/main_window.py::MainWindow._use_graphics_card` writes "starting" into the settings until the first frame is there, so a driver that crashes the app is left alone at the next start. The shaders in `gui/shaders` are built with `pyside6-qsb`, and their first line says how. `MCU_SIM_GPU=any` lets a software card through, for tests.
+- A drag of the map moves that picture and draws only the strip that comes into view, `gui/circuit_canvas.py::CircuitView._drag_by`. The rest behind a whole pixel is kept for the next move, or the drawings would shift against each other.
+- `gui/map_surface.py::MapSurface` draws the same picture and charges with the graphics card, through Direct3D 11 on Windows and OpenGL on Linux. `gui/map_surface.py::find_card` asks for a card before the window has to do with it, because a window that was once drawn through a software card stays slow. `gui/main_window.py::MainWindow._use_graphics_card` writes "starting" into the settings until the first frame is there, so a driver that crashes the app is left alone at the next start. Windows can name a virtual screen as its first card, so `gui/map_surface.py::_choose_card` picks the real one behind it. Without any, the box says No GPU, and a click on it tells why. The shaders in `gui/shaders` are built with `pyside6-qsb`, and their first line says how. `MCU_SIM_GPU=any` lets a software card through, for tests.
 - A circuit that cannot reach real time shares the time out: `gui/main_window.py::MainWindow._refresh_frame` skips frames until drawing took no more than a fifth of it, as `sim/engine.py::EngineThread.behind` and `gui/circuit_canvas.py::CircuitView.frame_seconds` say. A circuit that keeps up draws 60 times a second.
 - Qt asks an item for its bounding box many times in every frame. Keep that method cheap.
 - Displays, servos and other moving parts are drawn again in every frame, the rest every 60 ms. `gui/circuit_canvas.py::CircuitScene` keeps the moving ones in `_animated_parts`.
@@ -87,6 +89,7 @@ Compilers, emulators and the radio have their own processes or threads. `sim/net
 
 - `gui/code_editor.py::CodeEditor` is a Qt text field and always holds the sketch. Read and change the text there, as with any other field, and Monaco follows.
 - `gui/code_editor.py::MonacoHost` is the one Monaco of a window. It moves to the sketch that is showing, so never make one for each board.
+- An outside change, such as an assistant's, replaces only the characters that differ, so the colors, the cursor and the scroll position stay. `sim.check` in `gui/code_editor.html` puts the colors of the code back when something took them.
 - `gui/code_editor.py::MonacoHost.fit` tells the page its size when it shows or resizes. Monaco measures once and then keeps the old width.
 - The last keystrokes reach the text field a moment after they are typed. Call `gui/code_editor.py::CodeEditor.sync` before you save, compile or compare a sketch.
 - Monaco itself is `../src/editor/bundle.js` and belongs to MCU Flasher. Change only the simulator's page, `gui/code_editor.html`.

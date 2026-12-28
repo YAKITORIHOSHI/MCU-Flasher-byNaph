@@ -16,6 +16,8 @@ Run `{sim} COMMAND` from the project folder. It prints the answer, and ends with
 | --- | --- |
 | See the state, the warnings and which code each board runs | `status` |
 | See every part, wire, place and property | `circuit`, `pins ID`, `screenshot circuit` |
+| Find what will not run, burns or shorts, with the fix | `diagnostics` |
+| Do many of these in one call, which is much faster | `batch "add led 900 100" "wire mcu.13 led000.A"` |
 | See and arrange the schematic | `schematic`, `help schematic`, `screenshot schematic` |
 | Learn what can be placed, with pins and properties | `parts`, `parts KIND` |
 | Build a circuit | `add`, `move`, `plug`, `turn`, `mirror`, `align`, `wire`, `route`, `set`, `delete`, `usb`, `undo`, `redo` |
@@ -56,9 +58,11 @@ You have full control of this project. You may do all of this without asking, wh
 1. Look first: `status`, `circuit`, and the code of the boards.
 2. `stop` when it runs, because the circuit cannot change while it runs. Code and the arrangement of the schematic can change at
    any time.
-3. Read the skill `simulator-parts`, then change the circuit in small steps. Read the answer of each command. A line that starts
+3. Read the skill `simulator-parts`, then change the circuit. Send steps that you are sure of
+   together with `batch`, and read the answer of each one. A line that starts
    with "in practice" says what else the part needs, such as the 10 kΩ resistor of a push button. Add that too.
-   Plan the places first, as `simulator-circuit` says, and end with `layout`: correct crossings before you go on.
+   Plan the places first, as `simulator-circuit` says, and end with `layout`: correct crossings before you go on. Then run
+   `diagnostics`, and solve every error and warning about what you built.
 4. `play`. When a build fails, the answer holds the compiler's errors. Correct the code and play again.
 5. Check it. Read `serial` and `inspect`. Press the buttons and read them again. `screenshot circuit` shows the LEDs and displays.
 6. Look for `warning` lines in `status`. A part that burned out needs a corrected circuit, and then `reset`.

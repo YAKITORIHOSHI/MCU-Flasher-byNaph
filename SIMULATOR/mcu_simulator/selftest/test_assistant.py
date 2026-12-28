@@ -253,6 +253,13 @@ def check_session(app, folder) -> None:
         assert window.scene.part_items[pull].pos() == far, "All of it is one step"
         sim("redo")
 
+        # Several commands in one call are one after the other, and the rest waits when one is refused.
+        told = sim("batch", f"move {lamp} 900 700", f"move {pull} 1000 700", "circuit")
+        assert told.count("[move ") == 2 and "[circuit]" in told and window.scene.part_items[lamp].pos().x() == 900, told
+        told = sim("batch", f"move {lamp} 960 700", "move nothing 1 2", f"move {pull} 0 0", ok=False)
+        assert "1 of 3 commands were done" in told and window.scene.part_items[lamp].pos().x() == 960, told
+        assert window.scene.part_items[pull].pos().x() == 1000 and "in quotes" in sim("batch", "batch", ok=False)
+
         # The code is edited in its file, as in MCU Flasher.
         source.write_text("void setup() { oops }\nvoid loop() {}\n", encoding="utf-8")
         assert "oops" in sim("upload", board, ok=False) and "oops" in window.sketch_panel.editor.toPlainText()

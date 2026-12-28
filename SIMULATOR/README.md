@@ -83,7 +83,7 @@ Parts, ESP32 boards, the ATtiny and the micro:bit's breakout also stand in a bre
 | Choose a wire's color | Right-click the wire. **Edit colors…** changes the list |
 | Hide the panel on the right | Click the slim handle beside it |
 | Switch between light and dark | Click the sun or the moon at the upper right |
-| Let the graphics card draw the map, or not | **GPU** in the bar at the top. It switches itself off where there is no real graphics card |
+| Let the graphics card draw the map, or not | **GPU** in the bar at the top. It says No GPU where there is no real graphics card, and a click on it tells why |
 | Print | `Ctrl+P` |
 | Play or pause, reset, save, open | `F5`, `Ctrl+R`, `Ctrl+S`, `Ctrl+O` |
 
@@ -96,6 +96,7 @@ Parts, ESP32 boards, the ATtiny and the micro:bit's breakout also stand in a bre
 - **Inspector** shows the chosen board and every part wired to it, with the volts, amperes and watts that each one receives or delivers.
 - **Serial** shows and sends text at the baud rate you choose. It follows `Serial.begin()` until then. At another rate the text is unreadable, as on a real board.
 - **Schematic** draws the same circuit as a diagram, which you can rearrange and rewire. **Components** beside it lists what the circuit is made of.
+- **Diagnostics** says before Play what will not run and what would burn or short, with a fix for each problem. **Wire it** and the **Delete** buttons do the fix.
 - **Print** saves the circuit, the schematic and the table as one PDF. Each time you choose the default folder, `Exports` beside your Arduino libraries (`_MCUFlasherByNaph_src`), or another one.
 - **Resources** shows the installed Arduino libraries and the library index, and installs more.
 

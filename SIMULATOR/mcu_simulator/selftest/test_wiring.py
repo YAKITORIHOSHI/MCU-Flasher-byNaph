@@ -2923,7 +2923,7 @@ def check_views(app) -> None:
     window = ghost_window()
     try:
         tabs = window._canvas_tabs
-        assert [tabs.tabText(index) for index in range(tabs.count())] == ["Circuit", "Schematic", "Components"]
+        assert [tabs.tabText(index) for index in range(tabs.count())] == ["Circuit", "Schematic", "Components", "Diagnostics"]
         for kind, prop in (("resistor", 330), ("resistor", 330), ("resistor", 220), ("led", None), ("breadboard-small", None)):
             uid = window._add_part(kind)
             if prop:
@@ -3666,6 +3666,54 @@ def check_drawing_and_engine_take_turns(app) -> None:
         close_fixture(window)
 
 
+def check_dragged_map(app) -> None:
+    """"The charge and simulator slows down when I drag the simulator map": a drag moves the kept picture and draws only its new edge."""
+    window = ghost_window()
+    try:
+        view, scene = window.view, window.scene
+        for number in range(6):
+            window._add_part("led", QPointF(420 + 90 * number, -80))
+        view.frame_board()
+        app.processEvents()
+        view.draw_picture()
+        whole, drawn, real = view.viewport().rect(), [], view.render
+        with patch.object(view, "render", lambda painter, target, source: (drawn.append(source), real(painter, target, source))):
+            for step in (QPoint(-25, 9), QPoint(40, -30), QPoint(0, 17), QPoint(-60, 0)):
+                drawn.clear()
+                view._drag_by(step)
+                view.draw_picture()
+                moved = view.picture.copy()
+                area = sum(piece.width() * piece.height() for piece in drawn)
+                assert drawn and area < .3 * whole.width() * whole.height(), (step, drawn)
+                view._pictured = None
+                view.draw_picture()
+                line = moved.bytesPerLine()
+                before, after = bytes(moved.constBits()), bytes(view.picture.constBits())
+                other = sum(max(abs(a - b) for a, b in zip(before[y:y + line], after[y:y + line])) > 60
+                            for y in range(0, len(before), line) if before[y:y + line] != after[y:y + line])
+                assert not other, (step, other, "rows differ from a map that was drawn whole")
+
+        # While the engine is in the middle of a long step the window shows what it has, instead of standing still.
+        held, free = threading.Event(), threading.Event()
+
+        def busy():
+            with window.engine_thread.lock:
+                held.set()
+                free.wait(5)
+
+        worker = threading.Thread(target=busy)
+        worker.start()
+        held.wait(5)
+        started = time.monotonic()
+        view.viewport().repaint()
+        took = time.monotonic() - started
+        free.set()
+        worker.join()
+        assert took < .5, f"The map waited {took:.2f} s for the engine"
+    finally:
+        close_fixture(window)
+
+
 def check_kept_picture(app) -> None:
     """The view keeps a picture of the map without its charges. After every edit it is the one that a fresh start draws."""
     window = ghost_window()
@@ -3923,6 +3971,7 @@ CHECKS = (
     check_printed_parts,
     check_drawing_and_engine_take_turns,
     check_kept_picture,
+    check_dragged_map,
     check_serial_lines,
     check_older_sizes,
 )

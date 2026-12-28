@@ -339,6 +339,24 @@ class Commands:
                   if not ids or uid in ids]
         return "\n".join(lines) or "The map is empty."
 
+    def do_diagnostics(self):
+        """diagnostics
+        What will not run and what would burn or short once the circuit is on, with how to fix it. Look here after wiring."""
+        found = self.window.diagnostics.checker.now()
+        if not found:
+            return "No problems found."
+        lines = []
+        for finding in found:
+            lines.append(f"{finding.severity} {finding.code} {finding.owner}: {finding.text} Fix: {finding.fix}")
+            lines += [f"  sim wire {self._engine_end(a)} {self._engine_end(b)}" for a, b in finding.wires]
+            if finding.remove and (wire := self.scene.wire_between(*finding.remove)):
+                lines.append(f"  sim delete {wire}")
+        return "\n".join(lines)
+
+    def _engine_end(self, end):
+        pads = self.scene.pads_of(end)
+        return ".".join(pads[0]) if pads else f"{end[0]}.{end[1]}"
+
     def do_batch(self, *commands):
         """batch "COMMAND" "COMMAND"...
         Do several commands in one call, each in quotes, in order. It stops at the first one that cannot be done."""

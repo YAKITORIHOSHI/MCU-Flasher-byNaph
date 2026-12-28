@@ -43,6 +43,13 @@ This is a part of `simulator-user-rules`. The parts themselves are in `simulator
 - **Also:** 2026-12-26, with a picture of an LED on four AA cells: "It was already ON even if the simulator were not running yet." A battery brings its own voltage, so `sim/pinhub.py::PinHub._wire_branches` takes that away while the circuit is off. `selftest/test_new_parts.py::test_batteries` holds it.
 - **Ours:** Pause keeps the picture as it is, and the supply's knobs can be set while stopped.
 
+### Diagnostics warns about parts that will not run, and shows shorts as errors
+
+- **Asked:** 2026-12-27, with a picture of another simulator's tab, its counts, a filter, groups, and for each problem a fix and the buttons "Wire it" and "Delete U4": "I want this too, it shows warning if the component will not run and error if the line for component will cause short circuit."
+- **Where:** `sim/diagnostics.py::diagnose` and `gui/diagnostics_page.py::DiagnosticsPage`. The assistant gets the same list from `gui/assistant_commands.py::Commands.do_diagnostics`.
+- **Guard:** `selftest/test_diagnostics.py::check_good_circuits`, `selftest/test_diagnostics.py::check_shorts`, `selftest/test_diagnostics.py::check_idle` and `selftest/test_diagnostics.py::check_window`.
+- **Ours:** it is a view beside Circuit, Schematic and Components, because the row of the right side is full. What would burn is an error too. Nothing pops up: a count beside the name of the tab says that there is something. A click on a problem shows its part on the map.
+
 ### Boards have a red power light, and TX and RX lights that work
 
 - **Asked:** 2026-12-23, L in "RED", "power color red indicator for ESP32 too". With two LEDs, one "should blink fast with inconsistent time interval". With three, "Red is the power, the Green is the Write/Transfer(TX), and the Blue is the Read/Receive(RX)". On 2026-12-24: "The blue LED on ESP32-S3 was not lighting up", and "if the ESP32 has only 2 LEDs it should be one for Power and the other one shares with Send/Received so it will blink with incosistent time interval, meaning it might be blinking too fast or light up consistently depending of what is happening." On 2026-12-25: "UNO R3 RX and TX does not light up red and not working properly." On 2026-12-27: "RX/TX light on UNO R3 won't blink, it must do what ESP32 does too LED blinking on reading and writing."
