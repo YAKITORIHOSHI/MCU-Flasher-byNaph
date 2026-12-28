@@ -2,10 +2,12 @@
 //! reads it; the code editor writes into it.
 use super::{Palette, Tone, action_row, button};
 use eframe::egui::{
-    self, Color32, TextBuffer,
+    self, Color32, RichText, TextBuffer,
     text::{CCursor, CCursorRange, LayoutJob},
 };
+use serde::Deserialize;
 use std::ops::Range;
+use std::sync::Arc;
 
 /// Which rules color a file, chosen by its extension.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -567,6 +569,95 @@ impl TextBuffer for Buffer<'_> {
     }
 }
 
+/// What an AI edit did to some lines, named as in Main's `build_ai_line_diff`.
+#[derive(Clone, Copy, Debug, PartialEq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub(super) enum Kind {
+    Added,
+    Modified,
+    Removed,
+}
+
+/// Lines of the text that an AI edit in review touched.
+#[derive(Clone, Debug, Deserialize)]
+pub(super) struct Mark {
+    pub kind: Kind,
+    /// Counted from 1. Removed lines are not in the text: they stood before `first`, or after it at the file's end.
+    pub first: usize,
+    pub last: usize,
+    #[serde(default)]
+    at_end: bool,
+    /// The lines that were there before the edit, and how many more were left out.
+    #[serde(default)]
+    before: Vec<String>,
+    #[serde(default)]
+    more: usize,
+    /// Which of the edit's changes this belongs to.
+    #[serde(skip)]
+    pub change: usize,
+}
+
+impl Mark {
+    /// For removed lines: the row that follows them, and how many rows they take.
+    fn gap(&self) -> Option<(usize, usize)> {
+        (self.kind == Kind::Removed).then(|| {
+            let row = if self.at_end {
+                self.last
+            } else {
+                self.first - 1
+            };
+            (row, self.before.len() + usize::from(self.more > 0))
+        })
+    }
+}
+
+/// Move the marks with the text the user changed under them.
+fn shift_marks(marks: &mut [Mark], old: &str, new: &str) {
+    let (old, new): (Vec<_>, Vec<_>) = (old.split('\n').collect(), new.split('\n').collect());
+    let same = |pair: &(&&str, &&str)| pair.0 == pair.1;
+    let start = old.iter().zip(&new).take_while(same).count();
+    let room = old.len().min(new.len()) - start;
+    let tail = old.iter().rev().zip(new.iter().rev());
+    let tail = tail.take(room).take_while(same).count();
+    let end = old.len() - tail; // The changed lines are `start..end` of the old text.
+    let moved = |line: usize| (line + new.len()).saturating_sub(old.len());
+    for mark in marks {
+        if mark.first > end {
+            mark.first = moved(mark.first);
+            mark.last = moved(mark.last);
+        } else if mark.last > start {
+            mark.last = moved(mark.last).max(mark.first);
+        }
+        mark.last = mark.last.min(new.len());
+        mark.first = mark.first.min(mark.last);
+    }
+}
+
+fn row_height(galley: &egui::Galley) -> f32 {
+    galley.rows.first().map_or(0.0, |row| row.size.y)
+}
+
+/// Room for the removed lines between the rows of the text.
+fn with_gaps(galley: Arc<egui::Galley>, marks: &[Mark]) -> Arc<egui::Galley> {
+    let mut gaps = marks.iter().filter_map(Mark::gap).peekable();
+    if gaps.peek().is_none() {
+        return galley;
+    }
+    let mut galley = Arc::unwrap_or_clone(galley);
+    let height = row_height(&galley);
+    let mut room = 0.0;
+    for (index, row) in galley.rows.iter_mut().enumerate() {
+        while let Some((_, lines)) = gaps.next_if(|gap| gap.0 <= index) {
+            room += lines as f32 * height;
+        }
+        row.pos.y += room;
+    }
+    room += gaps.map(|gap| gap.1 as f32 * height).sum::<f32>();
+    galley.rect.max.y += room;
+    galley.mesh_bounds.max.y += room;
+    Arc::new(galley)
+}
+
 #[derive(Default)]
 pub(super) struct CodeView {
     /// Keeps each file's cursor, undo history and scroll position apart.
@@ -588,9 +679,32 @@ pub(super) struct CodeView {
     search_text: String,
     search_offsets: Vec<usize>,
     search_case: Option<bool>,
+    /// The AI edit in review, in this text's lines and their order.
+    pub marks: Vec<Mark>,
+    /// The AI deleted this file: every line is a removed one.
+    gone: bool,
+    /// Put the cursor on this line and show it, on the next frame.
+    pub go: Option<usize>,
 }
 
 impl CodeView {
+    /// The text of a file the AI deleted.
+    pub fn gone(id: &str, name: &str, text: &str) -> Self {
+        Self {
+            id: id.into(),
+            name: name.into(),
+            text: text.into(),
+            language: Language::of(name),
+            gone: true,
+            ..Default::default()
+        }
+    }
+
+    /// The marks belong to `old`; the text here has changed since.
+    pub fn shift_marks(&mut self, old: &str) {
+        shift_marks(&mut self.marks, old, &self.text);
+    }
+
     /// Another text took this one's place.
     pub fn changed(&mut self) {
         self.search_case = None;
@@ -796,12 +910,13 @@ impl CodeView {
         } else {
             String::new()
         };
+        let unmarked = (editable && !self.marks.is_empty()).then(|| self.text.clone());
         if editable && ui.memory(|memory| memory.has_focus(id)) {
             let before = self.text.len();
             self.shift_lines(ui, id, &indent);
             edited = before != self.text.len();
         }
-        let layout = &mut self.layout;
+        let (layout, marks) = (&mut self.layout, &self.marks);
         let mut layouter = |ui: &egui::Ui, text: &dyn TextBuffer, _width: f32| {
             let text = text.as_str();
             if layout
@@ -814,7 +929,7 @@ impl CodeView {
                 .as_ref()
                 .map(|(_, job)| job.clone())
                 .unwrap_or_default();
-            ui.fonts_mut(|fonts| fonts.layout_job(job))
+            with_gaps(ui.fonts_mut(|fonts| fonts.layout_job(job)), marks)
         };
         let mut buffer = Buffer {
             text: &mut self.text,
@@ -824,7 +939,11 @@ impl CodeView {
         };
         let lines = buffer.text.matches('\n').count() + 1;
         let digit = ui.fonts_mut(|fonts| fonts.glyph_width(&CODE_FONT, '0'));
-        let gutter = lines.to_string().len().max(2) as f32 * digit + 12.0;
+        let numbers = lines.to_string().len().max(2) as f32 * digit + 12.0;
+        // A changed line's sign stands before its number.
+        let marked = self.gone || !marks.is_empty();
+        let gutter = numbers + if marked { digit + 4.0 } else { 0.0 };
+        let (gone, go) = (self.gone, self.go.take());
         let (reveal, found) = (self.reveal, self.matches.get(self.current).copied());
         self.reveal = false;
         egui::Frame::new()
@@ -841,6 +960,7 @@ impl CodeView {
                         .min_scrolled_height(0.0)
                         .max_height(height)
                         .show(ui, |ui| {
+                            let under = ui.painter().add(egui::Shape::Noop);
                             let mut output = egui::TextEdit::multiline(&mut buffer)
                                 .id(id)
                                 .code_editor()
@@ -855,6 +975,30 @@ impl CodeView {
                                 ))
                                 .show(ui);
                             let origin = output.galley_pos.to_vec2();
+                            if let Some(line) = go {
+                                let row = (line - 1).min(output.galley.rows.len() - 1);
+                                let start = output.galley.job.text.split_inclusive('\n').take(row);
+                                let start =
+                                    CCursor::new(start.map(|line| line.chars().count()).sum());
+                                let range = CCursorRange::one(start);
+                                output.state.cursor.set_char_range(Some(range));
+                                output.state.clone().store(ui.ctx(), id);
+                                let place = output.galley.rows[row].rect().translate(origin);
+                                ui.scroll_to_rect(
+                                    place.with_max_x(place.left()),
+                                    Some(egui::Align::Center),
+                                );
+                            }
+                            if marked {
+                                let changes = Changes {
+                                    marks,
+                                    gone,
+                                    galley: &output.galley,
+                                    dark: palette.dark,
+                                };
+                                let behind = changes.paint(ui, output.galley_pos);
+                                ui.painter().set(under, behind);
+                            }
                             if let Some((start, end)) = found {
                                 let start = CCursor::new(start);
                                 let end = CCursor::new(end);
@@ -904,8 +1048,20 @@ impl CodeView {
                             if here { palette.ink } else { palette.muted },
                         );
                     }
+                    if marked {
+                        let changes = Changes {
+                            marks,
+                            gone,
+                            galley: &code.galley,
+                            dark: palette.dark,
+                        };
+                        changes.signs(&painter, left, left + gutter - 5.0, top);
+                    }
                 });
             });
+        if edited && let Some(old) = unmarked {
+            self.shift_marks(&old);
+        }
         if edited && !self.find.is_empty() {
             let current = self.current;
             self.changed();
@@ -913,6 +1069,150 @@ impl CodeView {
             self.reveal = false; // Typing must not jump to a match.
         }
         edited
+    }
+}
+
+/// An AI edit's lines in the text on screen.
+struct Changes<'a> {
+    marks: &'a [Mark],
+    gone: bool,
+    galley: &'a egui::Galley,
+    dark: bool,
+}
+
+impl Changes<'_> {
+    /// Each mark's kind and rows, from the galley's top; without marks, a deleted file's text.
+    fn bands(&self) -> impl Iterator<Item = (Kind, egui::Rangef, Option<&Mark>)> {
+        let rows = &self.galley.rows;
+        let height = row_height(self.galley);
+        let bottom = |row: usize| rows.get(row).map_or(0.0, |row| row.rect().bottom());
+        let whole = self.gone.then(|| {
+            let range = egui::Rangef::new(0.0, bottom(rows.len() - 1));
+            (Kind::Removed, range, None)
+        });
+        whole.into_iter().chain(self.marks.iter().map(move |mark| {
+            let range = if let Some((row, lines)) = mark.gap() {
+                let room = lines as f32 * height;
+                let top = rows
+                    .get(row)
+                    .map_or(bottom(rows.len() - 1), |row| row.pos.y - room);
+                egui::Rangef::new(top, top + room)
+            } else {
+                let last = mark.last.min(rows.len()) - 1;
+                egui::Rangef::new(rows[(mark.first - 1).min(last)].pos.y, bottom(last))
+            };
+            (mark.kind, range, Some(mark))
+        }))
+    }
+
+    /// The removed lines' text in its room, and the colors that belong behind all of it.
+    fn paint(&self, ui: &egui::Ui, origin: egui::Pos2) -> egui::Shape {
+        let clip = ui.clip_rect();
+        let height = row_height(self.galley);
+        let mut behind = Vec::new();
+        for (kind, range, mark) in self.bands() {
+            let band = egui::Rect::from_x_y_ranges(
+                clip.x_range(),
+                origin.y + range.min..=origin.y + range.max,
+            );
+            if !band.intersects(clip) {
+                continue;
+            }
+            let color = kind.color(self.dark);
+            behind.push(egui::Shape::rect_filled(
+                band,
+                0,
+                color.gamma_multiply(0.16),
+            ));
+            let Some(mark) = mark else { continue };
+            if kind != Kind::Removed {
+                // What stood here before, as Main shows it on the changed lines.
+                if kind == Kind::Modified
+                    && !mark.before.is_empty()
+                    && ui.rect_contains_pointer(band)
+                {
+                    egui::Tooltip::always_open(
+                        ui.ctx().clone(),
+                        ui.layer_id(),
+                        ui.id().with(("before", mark.first)),
+                        egui::PopupAnchor::Pointer,
+                    )
+                    .gap(12.0)
+                    .show(|ui| {
+                        ui.label(RichText::new("Before").strong());
+                        for line in mark.before.iter().take(12) {
+                            let line = RichText::new(line).font(CODE_FONT).color(color);
+                            ui.add(egui::Label::new(line).truncate());
+                        }
+                    });
+                }
+                continue;
+            }
+            let format = egui::TextFormat {
+                font_id: CODE_FONT,
+                color: if self.dark {
+                    Color32::from_rgb(255, 220, 215)
+                } else {
+                    Color32::from_rgb(164, 14, 38)
+                },
+                strikethrough: egui::Stroke::new(1.0_f32, color.gamma_multiply(0.7)),
+                ..Default::default()
+            };
+            for (index, line) in mark.before.iter().enumerate() {
+                let y = band.top() + index as f32 * height;
+                if y > clip.bottom() || y + height < clip.top() {
+                    continue;
+                }
+                let mut job = LayoutJob::default();
+                job.append(line, 0.0, format.clone());
+                let text = ui.fonts_mut(|fonts| fonts.layout_job(job));
+                ui.painter()
+                    .galley(egui::pos2(origin.x, y), text, format.color);
+            }
+            if mark.more > 0 {
+                let text = format!(
+                    "{} more removed line{}",
+                    mark.more,
+                    if mark.more == 1 { "" } else { "s" }
+                );
+                ui.painter().text(
+                    egui::pos2(origin.x, band.bottom() - height),
+                    egui::Align2::LEFT_TOP,
+                    text,
+                    egui::FontId::proportional(13.0),
+                    format.color,
+                );
+            }
+        }
+        egui::Shape::Vec(behind)
+    }
+
+    /// A sign and a rim beside each changed line, so that color alone never says it.
+    fn signs(&self, painter: &egui::Painter, left: f32, rim: f32, top: f32) {
+        let height = row_height(self.galley);
+        let clip = painter.clip_rect();
+        for (kind, range, _) in self.bands() {
+            let color = kind.color(self.dark);
+            let (from, to) = (top + range.min, top + range.max);
+            let bar = egui::Rect::from_x_y_ranges(rim..=rim + 3.0, from..=to);
+            painter.rect_filled(bar, 0, color);
+            let sign = match kind {
+                Kind::Added => "+",
+                Kind::Modified => "~",
+                Kind::Removed => "-",
+            };
+            let mut y = from + ((clip.top() - from) / height).floor().max(0.0) * height;
+            while y < to - 1.0 && y < clip.bottom() {
+                painter.text(
+                    egui::pos2(left, y),
+                    egui::Align2::LEFT_TOP,
+                    sign,
+                    CODE_FONT,
+                    color,
+                );
+                y += height;
+            }
+        }
     }
 }
 
@@ -1196,6 +1496,67 @@ mod tests {
             "looking at the code is no edit"
         );
         assert_eq!(view.cursor, (2, 1));
+    }
+
+    #[test]
+    fn marks_move_with_the_text_typed_around_them() {
+        let mark = |kind, first, last| Mark {
+            kind,
+            first,
+            last,
+            at_end: false,
+            before: Vec::new(),
+            more: 0,
+            change: 0,
+        };
+        let old = "a\nb\nc\nd\ne\n";
+        for (new, expected) in [
+            ("new\na\nb\nc\nd\ne\n", [(3, 4), (6, 6)]), // above
+            ("a\nb\nin\nc\nd\ne\n", [(2, 4), (6, 6)]),  // between two marked lines
+            ("a\nb\nC\nd\ne\n", [(2, 3), (5, 5)]),      // on a marked line
+            ("a\nb\nc\ne\n", [(2, 3), (4, 4)]),         // a line between the marks goes
+            ("a\nb\nc\nd\ne\nf\n", [(2, 3), (5, 5)]),   // below
+            ("", [(1, 1), (1, 1)]),
+        ] {
+            let mut marks = [mark(Kind::Added, 2, 3), mark(Kind::Removed, 5, 5)];
+            shift_marks(&mut marks, old, new);
+            let lines = marks.map(|mark| (mark.first, mark.last));
+            assert_eq!(lines, expected, "{new:?}");
+        }
+    }
+
+    #[test]
+    fn removed_lines_get_room_between_the_rows() {
+        let ctx = egui::Context::default();
+        let _ = ctx.run(egui::RawInput::default(), |ctx| {
+            let job = code_layout("a\nb\nc", Palette::new(false), Language::Plain);
+            let plain = ctx.fonts_mut(|fonts| fonts.layout_job(job));
+            let height = plain.rows[0].size.y;
+            let removed = |first, at_end, lines: usize| Mark {
+                kind: Kind::Removed,
+                first,
+                last: first,
+                at_end,
+                before: vec!["gone".into(); lines],
+                more: 0,
+                change: 0,
+            };
+            let marks = [removed(2, false, 2), removed(3, true, 1)];
+            let spaced = with_gaps(plain.clone(), &marks);
+            let tops: Vec<_> = spaced.rows.iter().map(|row| row.pos.y).collect();
+            let was: Vec<_> = plain.rows.iter().map(|row| row.pos.y).collect();
+            assert_eq!(tops, [was[0], was[1] + 2.0 * height, was[2] + 2.0 * height]);
+            assert_eq!(spaced.size().y, plain.size().y + 3.0 * height);
+            let changes = Changes {
+                marks: &marks,
+                gone: false,
+                galley: &spaced,
+                dark: false,
+            };
+            let bands: Vec<_> = changes.bands().map(|band| band.1).collect();
+            assert_eq!(bands[0], egui::Rangef::new(was[1], was[1] + 2.0 * height));
+            assert_eq!(bands[1].max, spaced.size().y);
+        });
     }
 
     #[test]

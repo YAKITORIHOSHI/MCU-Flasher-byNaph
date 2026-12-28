@@ -370,6 +370,138 @@ def verify_code_editor(check, worker, output, base):
     worker.protected.remove(source)  # The fixture deletes it afterwards.
 
 
+def verify_ai_review(check, worker, output, base):
+    """Edits made while the terminal is open wait for Accept or Reject, one change at a time, as in the main app."""
+    from isolation import writable_here
+    source = base / "ReviewSketch"
+    main, header = source / "ReviewSketch.ino", source / "src/h/Pins.h"
+    old = "".join(f"line {number}\r\n" for number in range(1, 13))
+    for path, text in ((main, old), (header, "#define LED 2\n"), (source / "latin.h", "// caf\xe9\n")):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(text.encode("latin-1"))
+    worker.dispatch({"cmd": "project", "path": str(source)})
+    worker._stop_source_watch.set()  # This check looks for edits itself.
+    worker._source_watch.join(10)
+
+    def outside(path, text):
+        """What an AI CLI does: another program writes or deletes a file."""
+        with writable_here(source):
+            path.unlink() if text is None else path.write_bytes(text.encode("latin-1"))
+
+    def look():
+        """The window's edits after they settled: name to edit, and the names that wait."""
+        start, edits, deadline = len(output.events), {}, time.monotonic() + 5
+        worker._refresh_idle_sources()
+        while worker.review.scan() and time.monotonic() < deadline:
+            time.sleep(.1)
+        for event, data in output.events[start:]:
+            if event == "review:edit":
+                edits[data["edit"]["name"]] = data["edit"]
+        return edits
+
+    def decide(cmd, edit, **request):
+        start = len(output.events)
+        worker.dispatch({"cmd": f"review_{cmd}", "name": edit["name"], "revision": edit["revision"], **request})
+        events = output.events[start:]
+        edits = {data["edit"]["name"]: data["edit"] for event, data in events if event == "review:edit"}
+        (answer,) = (data for event, data in events if event == "review")
+        return edits.get(edit["name"]), answer
+
+    outside(main, old.replace("line 2", "LINE 2"))
+    check(not look() and not worker.review.manager.has_any_pending_ai_edits(),
+          "with the terminal closed, a save from another editor loads without a question")
+    outside(main, old)
+    look()
+    worker.dispatch({"cmd": "review_watch", "on": True})
+    new = old.replace("line 2\r", "LINE 2\r").replace("line 5\r\nline 6\r\n", "").replace("line 9\r\n", "line 9\r\nadded\r\n")
+    outside(main, new)
+    edit = look()[main.name]
+    kinds = [(change["kind"], change["first"], change["last"]) for change in edit["changes"]]
+    check(kinds == [("modified", 2, 2), ("removed", 5, 5), ("added", 8, 8)] and edit["changes"][1]["before"] == ["line 5", "line 6"]
+          and (edit["added"], edit["modified"], edit["removed"], edit["accepted"]) == (1, 1, 2, 0),
+          "an edit names its changed, deleted and added lines, with the deleted text")
+    check(edit["base"] == hashlib.sha256(new.encode()).hexdigest(), "an edit names the text on the disk it belongs to")
+    for action in ("compile", "upload"):
+        try:
+            worker.dispatch({"cmd": action})
+        except ValueError as exc:
+            check(str(exc) == f"{action.capitalize()} waits: accept or reject the AI edit first", f"{action} waits for the decision")
+        else:
+            check(False, f"{action} waits for the decision")
+    rest, answer = decide("accept", edit, change=5)
+    check(rest["accepted"] == 1 and [change["kind"] for change in rest["changes"]] == ["modified", "added"]
+          and answer["waiting"] == [main.name] and main.read_bytes() == new.encode(),
+          "Accept takes one change, writes nothing and leaves the others in review")
+    stale, answer = decide("accept", edit)
+    check("changed while" in answer["error"] and answer["waiting"] == [main.name], "a decision on an older version is refused")
+    worker.dispatch({"cmd": "source_open", "name": main.name})
+    start = len(output.events)
+    rest, answer = decide("reject", rest)
+    kept = old.replace("line 5\r\nline 6\r\n", "")
+    texts = [data for event, data in output.events[start:] if event == "source"]
+    check(main.read_bytes() == kept.encode() and not answer["waiting"] and texts[-1]["text"] == kept.replace("\r\n", "\n")
+          and (worker.api.sketch_dir_path / main.name).read_bytes() == kept.encode(),
+          "Reject keeps the accepted change, restores the rest with its line ends and reaches the editor and the build's copy")
+    check(not look(), "what Lite restored is not an edit of its own")
+
+    outside(header, None)
+    outside(source / "extra.cpp", "int extra;\n")
+    outside(source / "latin.h", "// caf\xe9s\n")
+    edits = look()
+    check(set(edits) == {"extra.cpp", "src/h/Pins.h"}, "new and deleted files wait, too; text the editor cannot show does not")
+    gone, extra = edits["src/h/Pins.h"], edits["extra.cpp"]
+    check(gone["deleted"] and gone["text"] == "#define LED 2\n" and extra["new"] and extra["changes"][0]["kind"] == "added",
+          "a deleted file brings its text, a new one is all added")
+    _, answer = decide("reject", gone)
+    check(header.read_text() == "#define LED 2\n" and answer["waiting"] == ["extra.cpp"], "Reject brings a deleted file back")
+    _, answer = decide("reject", extra)
+    check(not (source / "extra.cpp").exists() and not answer["waiting"], "Reject removes a new file")
+
+    outside(header, None)
+    _, answer = decide("accept", look()["src/h/Pins.h"])
+    check(not header.exists() and not answer["waiting"], "Accept lets a deleted file go")
+
+    # The user's own typing and saving during a review.
+    text = kept.replace("line 1\r", "AI 1\r")
+    outside(main, text)
+    edit = look()[main.name]
+    base = hashlib.sha256(text.encode()).hexdigest()
+    start = len(output.events)
+    worker.dispatch({"cmd": "source_save", "name": main.name, "base": base, "text": text.replace("\r\n", "\n") + "mine\n"})
+    edits = [data["edit"] for event, data in output.events[start:] if event == "review:edit"]
+    check(edits and edits[-1]["modified"] == 1 and edits[-1]["added"] == 1, "Save during a review adds the user's lines to it")
+    outside(main, main.read_bytes().decode() + "late\r\n")
+    _, answer = decide("reject", edits[-1])
+    check("changed again" in answer["error"] and main.read_bytes().endswith(b"late\r\n"),
+          "Reject never drops an edit that nobody has seen yet")
+    edit = look()[main.name]
+    outside(main, kept)
+    check(not look() and not worker.review.manager.has_any_pending_ai_edits(), "an edit the AI takes back leaves the review")
+
+    # Closed before the decision: it still waits next time, unless the file changed since.
+    outside(main, text)
+    look()
+    worker.review.close()
+    journals = list((worker.state / "reviews").glob("*.json"))
+    check(len(journals) == 1 and not (source / ".mcu_flasher_build_cache/.state").exists()
+          and sorted(path.name for path in source.iterdir() if not path.name.startswith(".")) == ["ReviewSketch.ino", "latin.h", "src"],
+          "edits that wait are kept in Lite's state, not in the sketch")
+    from review import LiteReview
+    for change, waiting in ((None, [main.name]), (kept + "other\r\n", [])):
+        if change is not None:
+            outside(main, change)
+        again, notes = Recorder(), []
+        LiteReview(worker.state, again, notes.append).open(source)
+        check(again.events[-1][1]["waiting"] == waiting and bool(notes) == (change is not None),
+              "an undecided edit waits for the next start" if change is None else "a file changed since then is kept as it is")
+    outside(main, kept)
+    worker.dispatch({"cmd": "review_watch", "on": False})
+    look()
+    worker.protected.remove(source)  # The fixture deletes it afterwards.
+    worker._stop_source_watch.clear()
+    worker._source_watch = None  # The next sketch starts the watch again.
+
+
 def verify_wifi_board(check, worker, output, uno, esp32):
     """A Wi-Fi (OTA) board: its address is a port, Upload uses ArduinoOTA, the monitor a TCP command server."""
     import socket
@@ -1182,6 +1314,7 @@ def main():
                   "a failed portal launch reports its error and frees the portal lock")
             probe.close()
             verify_code_editor(check, worker, output, base)
+            verify_ai_review(check, worker, output, base)
             verify_micropython(check, worker, base, multi_name, uno, refusal)
             verify_cloud(check, worker, base)
             verify_secret_keys(check, worker, base)

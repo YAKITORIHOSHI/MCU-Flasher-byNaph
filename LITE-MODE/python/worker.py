@@ -25,6 +25,7 @@ from isolation import (adopt_legacy_state, child_setup, environment, protect_ori
 from preparation import main_core_directory
 from search import BoardSearch, rank_libraries
 from resources import Inventory, main_download_directory
+from review import LiteReview
 
 LITE = Path(__file__).resolve().parents[1]
 ORIGINAL = LITE.parent
@@ -37,6 +38,7 @@ ARDUINO_ENTRY_REQUIRED = "Choose a folder containing a non-empty root .ino, .cpp
 MICROPYTHON_UPDATE_REQUIRED = "Close the other Lite windows and reopen Lite to update MicroPython support"
 MAX_SOURCE_BYTES = 8 * 1024 * 1024
 SOURCE_REFRESH_SECONDS = 2.0
+EDIT_SETTLE_SECONDS = 0.4  # An edit is read once its file has rested for .35 s, as in the main app.
 PORT_REFRESH_SECONDS = 1.0
 MAX_EDIT_BYTES = 1024 * 1024  # The largest file the code editor opens (MAX_BYTES in src/editor.rs).
 MAX_FRAME = 8 * 1024 * 1024  # One such file as JSON, which may write a byte as six.
@@ -686,9 +688,10 @@ class Worker:
         self.api.clear_console_on_action = self.api.clear_serial_on_action = False
         self.api.skip_compile = True
         self.api._package_event_root = str(self.package_events)
-        # AI review/editor services are outside Lite's monitor-only scope.
+        # Lite reviews AI edits itself (review.py); the backend's own watcher needs a window.
         self.api.ai_watcher = None
         self.api.ai_review_manager = None
+        self.review = LiteReview(state, output, self.log)
 
     def _restore_speeds(self):
         """The monitor baud and upload speed this window was left with."""
@@ -1060,6 +1063,8 @@ class Worker:
                                      "cloud": read_project_link(source) is not None})
         self.history(expected_project=str(source))
         self.log(f"Opened {source.name} ({len(files)} files). Only the code editor's Save changes them.")
+        self.review.open(source)
+        self.review.note_names(files)
         if self._source_watch is None:
             watch = threading.Thread(target=self._watch_sources, name="LiteSketchWatch", daemon=True)
             watch.start()
@@ -1068,13 +1073,17 @@ class Worker:
     def _watch_sources(self):
         # One reader per window. Removable shares can be slow, so read them
         # outside the command lock and check ownership again before staging.
-        while not self._stop_source_watch.wait(SOURCE_REFRESH_SECONDS):
-            try:
+        pause = SOURCE_REFRESH_SECONDS
+        while not self._stop_source_watch.wait(pause):
+            pause = SOURCE_REFRESH_SECONDS
+            # A save can temporarily replace or lock a file. Leave it for
+            # the next poll; an explicit action reports any capture error.
+            with contextlib.suppress(OSError, ValueError):
                 self._refresh_idle_sources()
-            except (OSError, ValueError):
-                # A save can temporarily replace or lock a file. Leave it for
-                # the next poll; an explicit action reports any capture error.
-                continue
+            with contextlib.suppress(OSError, ValueError):
+                # A build reads its own copy, so an edit made meanwhile is reviewed after it.
+                if not self.busy() and self.review.scan():
+                    pause = EDIT_SETTLE_SECONDS
 
     def _refresh_idle_sources(self, *, quiet=False):
         with self._action_lock:
@@ -1112,6 +1121,7 @@ class Worker:
         self._source_inventory = inventory
         if changed or previous is None or previous[1].keys() != contents.keys():
             files = sorted(contents)
+            self.review.note_names(files)
             if not self.api.active_file_path or Path(self.api.active_file_path).name not in contents:
                 self.api.active_file_path = str(destination / _first_root_file(files)) if files else None
             from main.core.log_channels import source_channels
@@ -1131,8 +1141,20 @@ class Worker:
             answer = {"error": str(exc)}
         self.output.send("source", {"path": str(self.source), "name": name, "saving": saving, **answer})
         if answer.get("saved"):
+            with contextlib.suppress(OSError, ValueError):
+                self.review.saved(name)
             with contextlib.suppress(OSError, ValueError):  # The next poll reads the sketch again.
                 self._refresh_idle_sources(quiet=True)
+
+    def decide_review(self, request):
+        """Accept or Reject an AI edit. Reject puts the file's earlier text back, the one other change Lite makes to a sketch."""
+        name = self.review.decide(request)
+        if name is None:
+            return
+        if name in self._opened and (self.source / name).is_file():
+            self.edit_source({"cmd": "source_open", "name": name})
+        with contextlib.suppress(OSError, ValueError):
+            self._refresh_idle_sources(quiet=True)
 
     def open_source(self, name, base):
         """A file's text, left out when the window already has it."""
@@ -1681,6 +1703,12 @@ class Worker:
         if cmd in {"source_open", "source_save"}:
             self.edit_source(request)  # Also during a build, which reads its own copy.
             return True
+        if cmd == "review_watch":
+            self.review.watching = request.get("on") is True
+            return True
+        if cmd in {"review_accept", "review_reject"}:
+            self.decide_review(request)
+            return True
         if cmd == "flavour":
             self.flavour()
             return True
@@ -1744,6 +1772,7 @@ class Worker:
                 raise ValueError("Open a sketch folder first")
             is_python = self.api.project_language == "micropython"
             if cmd != "clean":
+                self.review.require_decided(cmd.capitalize())
                 self.require_action_ready(cmd)
                 preparation = "micropython_source" if is_python else "board_install"
                 self.resources({"cmd": preparation}, after=cmd)
@@ -1767,6 +1796,7 @@ class Worker:
             self._stop_source_watch.set()
             self._reader_cancel.set()
             self.cancel.set()
+        self.review.close()
         # The workspace asks users to close the portal first. A lost workspace
         # leaves its portal alive rather than losing an unsaved draft or write.
         self.api._stop_port_monitor.set()

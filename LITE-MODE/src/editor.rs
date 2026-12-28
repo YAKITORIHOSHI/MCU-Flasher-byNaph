@@ -1,9 +1,9 @@
 //! The Code editor tab: the sketch's files, and the chosen one to read and change. The worker does the
 //! reading and writing (`edit_source` in python/worker.py); nothing else in Lite changes a sketch.
-use super::code::{CodeView, Language};
+use super::code::{CodeView, Language, Mark};
 use super::markdown::Page;
 use super::resource_browser::file_row;
-use super::{LiteApp, Palette, Tone, action_row, ask, bold, button, caption};
+use super::{LiteApp, Palette, Tone, action_row, ask, bold, button, caption, icon};
 use eframe::egui::{self, Align, RichText, Stroke};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
@@ -29,6 +29,11 @@ struct OpenFile {
     error: String,
     /// A Markdown file shown as a page instead of its text.
     page: Option<Page>,
+    /// The revision of the AI edit whose marks the text shows, and that its first change was shown.
+    marked: String,
+    shown: bool,
+    /// Reject was told to drop the unsaved changes here: the disk's next text replaces them.
+    drop_changes: bool,
 }
 
 impl OpenFile {
@@ -50,14 +55,22 @@ impl OpenFile {
         self.saved = text;
         self.base = Some(base);
         self.outside = None;
+        self.drop_changes = false;
+        self.unmark();
+    }
+
+    /// The marks belong to another text or edit.
+    fn unmark(&mut self) {
+        self.view.marks.clear();
+        self.marked.clear();
     }
 }
 
 #[derive(Default)]
 pub(super) struct Editor {
     open: BTreeMap<String, OpenFile>,
-    current: String,
-    finding: bool,
+    pub current: String,
+    pub finding: bool,
     after_save: Option<Then>,
     /// Closing Lite waits for an answer about unsaved changes.
     pub closing: bool,
@@ -75,6 +88,59 @@ impl Editor {
             file.sending = None;
             file.error =
                 "Not saved: Lite's tools stopped. Copy your changes before closing Lite.".into();
+        }
+    }
+
+    pub fn is_open(&self, name: &str) -> bool {
+        self.open.contains_key(name)
+    }
+
+    /// This file has unsaved changes.
+    pub fn changed(&self, name: &str) -> bool {
+        self.open.get(name).is_some_and(OpenFile::unsaved)
+    }
+
+    /// Its unsaved changes were made to an older text than the disk's.
+    pub fn conflicts(&self, name: &str) -> bool {
+        self.open
+            .get(name)
+            .is_some_and(|file| file.outside.is_some())
+    }
+
+    /// Put the disk's text in place of the unsaved changes that conflict with it.
+    pub fn take_outside(&mut self, name: &str) {
+        if let Some(file) = self.open.get_mut(name)
+            && let Some((text, base)) = file.outside.take()
+        {
+            match text {
+                Some(text) => file.load(text, base),
+                None => drop(self.open.remove(name)),
+            }
+        }
+    }
+
+    /// Whether the disk's next text replaces this file's unsaved changes.
+    pub fn drop_changes(&mut self, name: &str, drop: bool) {
+        if let Some(file) = self.open.get_mut(name) {
+            file.drop_changes = drop;
+        }
+    }
+
+    /// The text on screen.
+    pub fn shown(&self) -> Option<&CodeView> {
+        self.open.get(&self.current).map(|file| &file.view)
+    }
+
+    /// Put the cursor on a line of the file on screen and show it.
+    pub fn go(&mut self, line: usize) {
+        if let Some(file) = self.open.get_mut(&self.current) {
+            file.view.go = Some(line);
+        }
+    }
+
+    pub fn unmark(&mut self, name: &str) {
+        if let Some(file) = self.open.get_mut(name) {
+            file.unmark();
         }
     }
 
@@ -173,7 +239,7 @@ impl LiteApp {
             .unwrap_or_default()
     }
 
-    fn open_file(&mut self, name: String) {
+    pub(super) fn open_file(&mut self, name: String) {
         if self
             .editor
             .open
@@ -229,7 +295,9 @@ impl LiteApp {
         } else if text.is_some() || data["conflict"] == true {
             match text {
                 _ if file.base.as_ref() == Some(&base) => file.outside = None, // A save got there first.
-                Some(text) if !file.unsaved() || text == file.view.text => file.load(text, base),
+                Some(text) if !file.unsaved() || file.drop_changes || text == file.view.text => {
+                    file.load(text, base)
+                }
                 text => file.outside = Some((text, base)),
             }
         } else if file.error.is_empty() {
@@ -294,7 +362,8 @@ impl LiteApp {
             ui.label("Open a sketch to see and edit its files here.");
             return;
         }
-        if !self.editor.open.contains_key(&self.editor.current) {
+        let current = &self.editor.current;
+        if !self.editor.open.contains_key(current) && !self.review.is_deleted(current) {
             self.open_file(self.main_file());
         }
         let size = egui::vec2(ui.available_width(), height);
@@ -331,9 +400,11 @@ impl LiteApp {
                     .editor
                     .open
                     .keys()
+                    .chain(self.review.deleted())
                     .filter(|name| !self.files.contains(name));
                 let mut files: Vec<_> = self.files.iter().chain(gone).collect();
-                files.sort_by_key(|name| group(name, &main));
+                files.sort_by_key(|name| (group(name, &main), *name));
+                files.dedup();
                 let mut last = GROUPS.len();
                 for name in files {
                     let part = group(name, &main);
@@ -347,6 +418,13 @@ impl LiteApp {
                     if self.editor.open.get(name).is_some_and(OpenFile::unsaved) {
                         let place = row.rect.right_center() - egui::vec2(9.0, 0.0);
                         ui.painter().circle_filled(place, 3.5, palette.ink);
+                    } else if self.review.edit(name).is_some() {
+                        let place = row.rect.right_center() - egui::vec2(11.0, 0.0);
+                        let place = egui::Rect::from_center_size(place, egui::Vec2::splat(15.0));
+                        egui::Image::new(icon("ai"))
+                            .tint(palette.ink)
+                            .paint_at(ui, place);
+                        row.clone().on_hover_text("An AI edit waits here");
                     }
                     if row.clicked() {
                         chosen = Some(name.clone());
@@ -358,7 +436,11 @@ impl LiteApp {
             self.open_sketch_directory(ui.ctx());
         }
         if let Some(name) = chosen {
-            self.open_file(name);
+            if self.review.is_deleted(&name) {
+                self.show_edit(name);
+            } else {
+                self.open_file(name);
+            }
         }
     }
 
@@ -428,8 +510,21 @@ impl LiteApp {
                 });
             }
         });
-        self.file_notice(ui, &name);
+        // The bar below asks about a file in review.
+        if self.review.edit(&name).is_none() {
+            self.file_notice(ui, &name);
+        }
+        self.mark_edit(&name);
+        let chrome = 20.0; // The frame's margins and rim.
+        let reading = |ui: &egui::Ui| {
+            let used = ui.cursor().top() - top;
+            (height - used - chrome).max(32.0).floor()
+        };
         let Some(file) = self.editor.open.get_mut(&name) else {
+            if self.review.is_deleted(&name) {
+                let height = reading(ui);
+                self.review.gone.code(ui, height, false, false);
+            }
             return;
         };
         if self.editor.finding {
@@ -448,10 +543,7 @@ impl LiteApp {
             }
             return;
         }
-        let chrome = 20.0; // The frame's margins and rim.
-        let reading = (height - (ui.cursor().top() - top) - chrome)
-            .max(32.0)
-            .floor();
+        let reading = reading(ui);
         let Some(page) = &mut file.page else {
             file.view.code(ui, reading, false, true);
             return;
@@ -469,6 +561,38 @@ impl LiteApp {
             }
         } else {
             self.error = format!("{target} is not one of this sketch's files.");
+        }
+    }
+
+    /// Show the AI edit in review in the file's own text, starting at its first change.
+    fn mark_edit(&mut self, name: &str) {
+        let Some(file) = self.editor.open.get_mut(name) else {
+            return;
+        };
+        let Some(edit) = self.review.edit(name) else {
+            if !file.marked.is_empty() {
+                file.unmark();
+            }
+            file.shown = false;
+            return;
+        };
+        // The text may still be on its way: marks belong to exactly one.
+        if file.base.as_ref() != Some(&edit.base) || file.marked == edit.revision {
+            return;
+        }
+        file.view.marks = edit.marks();
+        file.marked.clone_from(&edit.revision);
+        if file.unsaved() {
+            file.view.shift_marks(&file.saved);
+        }
+        let next = self.review.next.take();
+        let change = next.or((!file.shown).then_some(0));
+        file.shown = true;
+        if let Some(change) = change {
+            file.page = None;
+            let last = file.view.marks.last().map_or(0, |mark| mark.change);
+            let mark = |mark: &&Mark| mark.change == change.min(last);
+            file.view.go = file.view.marks.iter().find(mark).map(|mark| mark.first);
         }
     }
 

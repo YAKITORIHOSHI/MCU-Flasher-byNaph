@@ -344,6 +344,11 @@ impl Terminal {
         }
     }
 
+    /// A shell is there, shown or hidden.
+    pub(super) fn alive(&self) -> bool {
+        self.session.is_some()
+    }
+
     pub(super) fn running(&self) -> bool {
         self.session.as_ref().is_some_and(Session::running)
     }

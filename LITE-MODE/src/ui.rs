@@ -20,6 +20,8 @@ mod frame;
 mod markdown;
 #[path = "resources.rs"]
 mod resource_browser;
+#[path = "review.rs"]
+mod review;
 #[path = "terminal.rs"]
 mod terminal;
 
@@ -381,6 +383,7 @@ fn icon(name: &str) -> egui::ImageSource<'static> {
         "board" => egui::include_image!("../assets/board.svg"),
         "sun" => egui::include_image!("../assets/sun.svg"),
         "moon" => egui::include_image!("../assets/moon.svg"),
+        "ai" => egui::include_image!("../assets/ai.svg"),
         _ => egui::include_image!("../assets/lite.svg"),
     }
 }
@@ -1578,6 +1581,7 @@ pub struct LiteApp {
     /// The Code editor covers the monitors; `serial_tab` keeps which of them is behind it.
     code_tab: bool,
     editor: editor::Editor,
+    review: review::Review,
     terminal: terminal::Terminal,
     serial_tab: bool,
     build_log: Log,
@@ -1866,6 +1870,7 @@ impl LiteApp {
             keys_gate_size: KEYS_GATE_SIZE,
             code_tab: false,
             editor: Default::default(),
+            review: Default::default(),
             terminal: terminal::Terminal::new(false, Preferences::default().terminal_height),
             serial_tab: false,
             build_log: Log::default(),
@@ -1980,6 +1985,9 @@ impl LiteApp {
                 app.editor.preview(&app.source);
                 if std::env::args().any(|arg| arg == "--preview-page") {
                     app.editor.preview_page();
+                }
+                if std::env::args().any(|arg| arg == "--preview-review") {
+                    app.preview_review();
                 }
             }
             if std::env::args().any(|arg| arg == "--preview-terminal") {
@@ -2145,7 +2153,7 @@ impl LiteApp {
         #[cfg(test)]
         if request["cmd"]
             .as_str()
-            .is_some_and(|cmd| cmd.starts_with("source_"))
+            .is_some_and(|cmd| cmd.starts_with("source_") || cmd.starts_with("review_"))
         {
             self.requests.push(request);
             return true;
@@ -2160,6 +2168,9 @@ impl LiteApp {
                     | "flavour"
                     | "source_open"
                     | "source_save"
+                    | "review_watch"
+                    | "review_accept"
+                    | "review_reject"
             )
         );
         if self.bridge.is_none() && !tracked {
@@ -2188,6 +2199,14 @@ impl LiteApp {
     }
 
     fn action(&mut self, cmd: &str) {
+        let title = match cmd {
+            "compile" => "Compile",
+            "upload" => "Upload",
+            _ => "",
+        };
+        if !title.is_empty() && self.review_blocks(title) {
+            return;
+        }
         // A build reads the disk, so the code editor's changes go there first.
         if matches!(cmd, "compile" | "upload") && self.editor.unsaved() {
             let cmd = cmd.to_owned();
@@ -2466,6 +2485,7 @@ impl LiteApp {
             (self.about_open, ABOUT_DIALOG),
             (self.editor.closing, editor::UNSAVED_DIALOG),
             (self.terminal.closing, terminal::CLOSE_DIALOG),
+            (self.review.asking(), review::REJECT_DIALOG),
         ];
         let Some(top) = open
             .iter()
@@ -2630,6 +2650,7 @@ impl LiteApp {
             "project" => {
                 if self.source != text("path") {
                     self.editor = Default::default();
+                    self.review = Default::default();
                 }
                 self.source = text("path");
                 let micropython = data["language"].as_str() == Some("micropython");
@@ -2649,6 +2670,9 @@ impl LiteApp {
             }
             "source" if data["path"].as_str() == Some(self.source.as_str()) => {
                 self.source_event(&data)
+            }
+            "review" | "review:edit" if data["path"].as_str() == Some(self.source.as_str()) => {
+                self.review_event(&event.event, &data)
             }
             "cloud" => {
                 self.cloud = serde_json::from_value(data).unwrap_or_default();
@@ -2795,6 +2819,7 @@ impl LiteApp {
                     self.phase = "Tools unavailable".into();
                     self.cloud.busy = false;
                     self.editor.disconnected();
+                    self.review = Default::default();
                 }
                 self.build_log.push(&self.error, "error", true);
             }
@@ -2972,6 +2997,9 @@ impl LiteApp {
     /// Sends one Cloud request; the worker answers each with one "cloud" event.
     fn cloud_request(&mut self, mut request: Value, working: &str) {
         if self.cloud.busy || self.bridge.is_none() {
+            return;
+        }
+        if request["action"] == "upload" && self.review_blocks("Save to Cloud") {
             return;
         }
         if request["action"] == "upload" && self.editor.unsaved() {
@@ -4236,9 +4264,7 @@ impl LiteApp {
     fn fit_viewport(&mut self, ctx: &egui::Context) {
         // A maximized window already fits, and any size command makes it smaller than its screen on
         // Windows (winit counts no frame for it). The fit waits until the window is restored.
-        if self.offline_preview
-            || ctx.input(|input| input.viewport().maximized.unwrap_or(false))
-        {
+        if self.offline_preview || ctx.input(|input| input.viewport().maximized.unwrap_or(false)) {
             return;
         }
         let screen = ctx.input(|input| {
@@ -4553,7 +4579,9 @@ impl LiteApp {
         let options_height = monitor_options_height(ui, options_width);
         let row_height = options_height.max(32.0);
         let footer = if short { 0.0 } else { row_height + gap + 2.0 };
-        let space = ui.available_height() - footer;
+        let review = self.review.height();
+        let review = if review > 0.0 { review + gap } else { 0.0 };
+        let space = ui.available_height() - footer - review;
         let terminal = self.terminal_height(space);
         if terminal < space {
             let taken = if terminal > 0.0 { terminal + gap } else { 0.0 };
@@ -4565,9 +4593,10 @@ impl LiteApp {
                     self.code_editor(ui, height);
                 });
             } else {
-                self.monitor_view(ui, narrow, short, footer + taken);
+                self.monitor_view(ui, narrow, short, footer + taken + review);
             }
         }
+        self.review_bar(ui);
         if terminal > 0.0 {
             self.terminal_pane(ui, terminal);
         }
@@ -4942,6 +4971,7 @@ impl LiteApp {
         self.remember(ctx);
         self.finish_saves(ctx);
         self.terminal.update(ctx);
+        self.watch_terminal();
         if ctx.memory(|memory| memory.top_modal_layer().is_none()) {
             let pressed =
                 |key| ctx.input_mut(|input| input.consume_key(egui::Modifiers::COMMAND, key));
@@ -5143,6 +5173,7 @@ impl LiteApp {
         }
         self.unsaved_question(ctx);
         self.terminal_question(ctx);
+        self.reject_question(ctx);
         if self.speed_question.is_some() {
             self.speed_question(ctx);
         }
