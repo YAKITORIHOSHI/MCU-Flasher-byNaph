@@ -11,6 +11,7 @@ from __future__ import annotations
 
 from collections import defaultdict, deque
 from dataclasses import dataclass, field
+from itertools import chain
 
 from .engine import SimulatorEngine
 from .parts import create_part
@@ -24,7 +25,7 @@ from .parts.instruments import OscilloscopePart
 from .parts.meter import MultimeterPart
 from .parts.motors import MotorPart, RelayPart
 from .parts.transistors import Transistor
-from .pinhub import MCU, board_pin, native_pin
+from .pinhub import MCU, board_pin, native_pin, net_roots
 from .power import ATTINYS, RAIL_VOLTS, input_label, input_limits
 from .stress import PIN_SHORT_AMPS, pin_name, stress_readings
 
@@ -183,6 +184,12 @@ class _Survey:
         return battery.VOLTS + (self.stacked(under, (*below, battery.id)) if under is not None else 0.0)
 
     # ── shorts ───────────────────────────────────────────────────────────────
+    def without(self, part, pin) -> dict:
+        """The nets while a moving contact of the part touches nothing: it leaves one side before it comes to the other."""
+        links = (((other.id, a), (other.id, b)) for other in self.parts.values() for a, b in other.internal_connections()
+                 if other is not part or pin not in (a, b))
+        return net_roots(chain(((wire[0], wire[1]) for wire in self.plan.wires), links))
+
     def contacts(self):
         """Every contact that the person or a relay can close: (part, pin, pin, how)."""
         for part in self.parts.values():
@@ -220,16 +227,16 @@ class _Survey:
         self.rails(sources)
         # What only a closed contact joins
         for part, a, b, how in self.contacts():
-            ends = (part.id, a), (part.id, b)
-            here = [self.nets.get(end) for end in ends]
-            if None in here or here[0] == here[1]:
+            nets = self.without(part, a)
+            here = [nets.get((part.id, pin), (part.id, pin)) for pin in (a, b)]
+            if here[0] == here[1]:
                 continue
             for plus, minus, _volts, who in sources:
-                if {self.nets[plus], self.nets[minus]} == set(here):
+                if {nets.get(plus, plus), nets.get(minus, minus)} == set(here):
                     self.add(ERROR, "E_SHORT_WHEN_CLOSED", part.id, f"{how[0].upper() + how[1:]} joins {self.pin(plus)} straight to {self.pin(minus)}.",
                              "Put the load, or a resistor of 10 kΩ for an input, between the contact and one of the two.",
                              "The contact closes a circuit without anything in it, so the supply is shorted for as long as it is closed.")
-            if isinstance(part, ButtonPart) and part.grounded and any(self.nets[plus] == here[0] for plus, *_ in sources):
+            if isinstance(part, ButtonPart) and part.grounded and any(nets.get(plus, plus) == here[0] for plus, *_ in sources):
                 self.add(ERROR, "E_SHORT_WHEN_CLOSED", part.id, f"{how[0].upper() + how[1:]} ties a supply to ground.",
                          "Wire the button between an input and GND.")
 

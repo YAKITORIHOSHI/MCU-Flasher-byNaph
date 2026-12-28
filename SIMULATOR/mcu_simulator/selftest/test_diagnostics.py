@@ -83,6 +83,12 @@ def check_burning() -> None:
     much = found([("servo", "s1"), ("battery-9v", "bt")], [(pin(9), ("s1", "SIG")), (("bt", "V+"), ("s1", "VCC")), (("bt", "GND"), ("s1", "GND")),
                                                           (("bt", "GND"), pin("GND"))])
     assert "E_OVERVOLTAGE" in much
+    # A changeover contact leaves one side before it comes to the other, so it may choose between plus and minus.
+    for kind, pins in (("slide-switch", ("1", "C", "2")), ("relay-spdt", ("NC", "COM", "NO"))):
+        chooses = [(pin("GND"), ("k1", pins[0])), (("k1", pins[1]), ("r1", "1")), (("r1", "2"), pin("GND")), (pin("5V"), ("k1", pins[2]))]
+        assert "E_SHORT_WHEN_CLOSED" not in found([(kind, "k1"), ("resistor", "r1")], chooses), kind
+        bare = chooses[1:2] + [(("k1", pins[1]), pin("GND")), chooses[3]]
+        assert found([(kind, "k1"), ("resistor", "r1")], bare)["E_SHORT_WHEN_CLOSED"].owner == "k1", kind
     print("What would burn is an error, also when only the sketch switches it on")
 
 
