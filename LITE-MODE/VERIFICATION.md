@@ -1,5 +1,15 @@
 # Lite verification
 
+## Its own window frame, Markdown pages and USB access (main app round of 2026-12-28)
+
+- 96 Rust tests pass (one is ignored) and strict Clippy has no warnings; `a_shell_works_in_the_sketch_folder_and_outlives_a_hidden_pane`
+  needs an ordinary account, not root. `the_header_moves_and_closes_the_window_even_behind_a_dialog` and
+  `a_markdown_file_shows_as_a_page_and_its_links_open` cover the new parts.
+- `tools/verify.py` (232 checks), resources 16, shared store 20 and Developer Access 25 pass.
+- Moved, resized, maximized and restored with a real pointer on X11 (openbox), on Wayland (weston) and, as `WINDOWS.exe`,
+  under Wine 9. Lite was used with its real Python tools and a sketch with a README. Windows itself is not checked yet.
+- egui kept a second style for the system's other theme, so Lite looked wrong on a light Windows: `apply_theme` now sets the theme.
+
 ## Open sketch without a title bar (main app round of 2026-12-25)
 
 - 91 Rust tests pass (one is ignored) and strict Clippy has no warnings.
