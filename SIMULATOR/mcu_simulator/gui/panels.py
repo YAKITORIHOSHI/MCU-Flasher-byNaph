@@ -792,6 +792,11 @@ class NoteField(QPlainTextEdit):
         elif not self.signalsBlocked():
             self._pause.start()
 
+    @property
+    def waits(self) -> bool:
+        """Whether it has words that it did not hand on yet."""
+        return self._pause.isActive()
+
     def text(self) -> str:
         return self.toPlainText()
 

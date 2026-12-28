@@ -116,7 +116,7 @@ class PartCard(_Sheet, QWidget):
             whole = editor.text() or str(default_folder()) if info.ptype == "folder" else ""
             editor.setToolTip(whole if changeable else "Stop the simulation to change this")
             value = self.part.props.get(name, info.default)
-            if property_value(info, editor) != value and not editor.hasFocus():
+            if property_value(info, editor) != value and not editor.hasFocus() and not getattr(editor, "waits", False):
                 editor.blockSignals(True)
                 if isinstance(editor, QComboBox):
                     editor.setCurrentText(choice_text(value))
