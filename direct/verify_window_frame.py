@@ -153,10 +153,12 @@ class WindowFrameChecks(unittest.TestCase):
         self.assertEqual(QMessageBox.question(parent, "Delete file", "Delete a.h?", yes | no, no), yes)
         answer(QMessageBox, lambda box: box.title_bar.buttons["close"].click())
         self.assertEqual(QMessageBox.question(parent, "Delete file", "Delete a.h?", yes | no, no), no)
+        answer(QMessageBox, lambda box: box.button(yes).click())
+        self.assertEqual(QMessageBox.question(parent, "Delete file", "Delete a.h?"), yes, "Yes and No unless told otherwise")
         answer(QInputDialog, lambda box: (box.setTextValue("b.h"), box.findChild(QDialogButtonBox).button(
             QDialogButtonBox.StandardButton.Ok).click()))
         self.assertEqual(QInputDialog.getText(parent, "Rename", "New name:", text="a.h"), ("b.h", True))
-        self.assertEqual(seen, [(True, True, "Delete file"), (True, True, "Delete file"), (True, True, "Rename")])
+        self.assertEqual(seen, [(True, True, "Delete file")] * 3 + [(True, True, "Rename")])
 
     def test_no_window_of_main_or_the_simulator_is_left_with_the_systems_bar(self):
         """Every QDialog and QMainWindow class goes through window_frame.py, or draws a sheet of its own."""

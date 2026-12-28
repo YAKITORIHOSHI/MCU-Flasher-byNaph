@@ -207,6 +207,25 @@ class FramedWindow:
                     return True, result
             return False, 0
 
+        # Qt enlarges a frameless window by hand and loses its maximized state; Windows itself knows better.
+        def showMaximized(self):
+            self.setWindowState(Qt.WindowState.WindowMaximized)
+
+        def showMinimized(self):
+            self.setWindowState(self.windowState() | Qt.WindowState.WindowMinimized)
+
+        def showNormal(self):
+            self.setWindowState(Qt.WindowState.WindowNoState)
+
+        def setWindowState(self, state):
+            if (self._native_frame is None or self.isFullScreen()
+                    or Qt.WindowState(state) & Qt.WindowState.WindowFullScreen):
+                super().setWindowState(state)
+                return
+            if not self.isVisible():
+                self.show()
+            self._native_frame.show_as(Qt.WindowState(state))
+
     def finish_frame(self) -> None:
         """The last thing the window's own paintEvent does."""
         if self._drawn_frame is not None:
@@ -327,6 +346,13 @@ class _WindowsFrame(QObject):
         dwm.DwmSetWindowAttribute(ctypes.c_void_p(hwnd), 33, ctypes.byref(corners), 4)
         user.SetWindowPos.argtypes = (ctypes.c_void_p, ctypes.c_void_p, *(ctypes.c_int,) * 4, ctypes.c_uint)
         user.SetWindowPos(hwnd, None, 0, 0, 0, 0, 0x37)     # same place and size, SWP_FRAMECHANGED
+
+    def show_as(self, state) -> None:
+        """Minimize, maximize or restore as the system's own buttons would."""
+        minimized = bool(state & Qt.WindowState.WindowMinimized)
+        maximized = bool(state & Qt.WindowState.WindowMaximized)
+        # SW_MINIMIZE, SW_SHOWMAXIMIZED, SW_SHOWNORMAL
+        ctypes.windll.user32.ShowWindow(ctypes.c_void_p(int(self._window.winId())), 6 if minimized else 3 if maximized else 1)
 
     def message(self, address: int):
         """The answer to one native message, or None for Qt's own."""
@@ -488,8 +514,8 @@ def frame_message_boxes() -> None:
     QMessageBox.open = lambda self, *slots: show(_framed_box(self), *slots)
     QInputDialog.exec = lambda self: input_run(_framed_box(self))
 
-    def ask(icon):
-        def shown(parent, title, text, buttons=QMessageBox.StandardButton.Ok,
+    def ask(icon, usual=QMessageBox.StandardButton.Ok):
+        def shown(parent, title, text, buttons=usual,
                   defaultButton=QMessageBox.StandardButton.NoButton):
             box = QMessageBox(icon, title, text, buttons, parent)
             if defaultButton != QMessageBox.StandardButton.NoButton:
@@ -499,7 +525,8 @@ def frame_message_boxes() -> None:
             return answer
         return staticmethod(shown)
     kinds = QMessageBox.Icon
-    QMessageBox.information, QMessageBox.question = ask(kinds.Information), ask(kinds.Question)
+    QMessageBox.information = ask(kinds.Information)
+    QMessageBox.question = ask(kinds.Question, QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No)
     QMessageBox.warning, QMessageBox.critical = ask(kinds.Warning), ask(kinds.Critical)
 
     def text_input(parent, title, label, echo=QLineEdit.EchoMode.Normal, text="", *_more):

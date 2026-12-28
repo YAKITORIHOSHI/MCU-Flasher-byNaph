@@ -6250,6 +6250,13 @@ fn apply_theme(ctx: &egui::Context, dark: bool) {
         egui::TextStyle::Button,
         FontId::new(14.0, FontFamily::Proportional),
     );
+    // egui keeps a style for each theme and follows the system's: without this, a computer in the
+    // other theme shows egui's own style instead of this one.
+    ctx.set_theme(if dark {
+        egui::Theme::Dark
+    } else {
+        egui::Theme::Light
+    });
     ctx.set_style(style);
 }
 

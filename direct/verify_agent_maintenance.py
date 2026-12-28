@@ -524,6 +524,7 @@ class UpdatesAreNotExits(unittest.TestCase):
 class ElevatedSteps(unittest.TestCase):
     """What may run as administrator, and what such a step is given. Nothing here asks for real."""
 
+    @unittest.skipIf(sys.platform == "win32", "how Linux asks")
     def test_only_programs_this_account_cannot_change_are_run(self):
         from src.modules import elevation
         with tempfile.TemporaryDirectory() as folder:
@@ -544,6 +545,7 @@ class ElevatedSteps(unittest.TestCase):
                 self.assertEqual(elevation.run(["/usr/bin/true"]), 3)
                 self.assertEqual(run.call_args.args[0], ["/usr/bin/pkexec", "/usr/bin/true"])
 
+    @unittest.skipIf(sys.platform == "win32", "how Linux asks")
     def test_linux_gives_files_back_without_following_links(self):
         from src.modules import elevation
         with patch.object(elevation, "run", return_value=0) as run:
