@@ -2122,6 +2122,8 @@ class MCUMainWindow(FramedWindow, QMainWindow):
             QTimer.singleShot(250, self._terminal_panel._resize_embedded_terminal)
 
     def toggle_ai_panel(self, visible: bool) -> None:
+        if not visible and hasattr(self._ai_panel, "release_input"):
+            self._ai_panel.release_input()
         self._ai_visible = visible
         self._sync_ai_and_editor_layout()
 

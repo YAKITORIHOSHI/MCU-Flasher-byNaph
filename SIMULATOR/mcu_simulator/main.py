@@ -64,6 +64,33 @@ def _filter_harmless_warnings() -> None:
     previous = qInstallMessageHandler(handle)
 
 
+def _keep_crash_log() -> None:
+    """Leave what stopped the program in a file: under Windows it has no console, and vanishes without a word."""
+    import faulthandler
+    import time
+    import traceback
+    from sim.host import PRIVATE_RUNTIME
+
+    path = PRIVATE_RUNTIME / "crash.log"
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        if path.exists() and path.stat().st_size > 200_000:
+            path.replace(path.with_name("crash.previous.log"))
+        log = path.open("a", encoding="utf-8", buffering=1)
+    except OSError:
+        return
+    log.write(f"--- {time.strftime('%Y-%m-%d %H:%M:%S')} process {os.getpid()}\n")
+    # Windows also reports faults here that a driver handles itself. Walking the other threads then is not safe.
+    faulthandler.enable(log, all_threads=os.name != "nt")
+    before = sys.excepthook
+
+    def note(kind, error, trace):
+        log.write(time.strftime("%H:%M:%S ") + "".join(traceback.format_exception(kind, error, trace)))
+        before(kind, error, trace)
+
+    sys.excepthook = note
+
+
 def main(argv: list[str] | None = None) -> int:
     argv = list(sys.argv if argv is None else argv)
     from sim.boards import CHIP_BOARDS
@@ -90,6 +117,7 @@ def main(argv: list[str] | None = None) -> int:
 
     app = QApplication.instance()
     if app is None:
+        _keep_crash_log()
         app = theme.application(argv[:1])
         _filter_harmless_warnings()
     app.setStyle("Fusion")

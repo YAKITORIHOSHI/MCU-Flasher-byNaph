@@ -141,17 +141,17 @@ def wait_for(predicate, message, timeout=12):
     raise AssertionError(message)
 
 
-def windows_page(*, inline=False, mode="light", embedded=False):
+def windows_page(*, inline=False, mode="light", embedded=False, look=None):
     tree = ast.parse((ROOT / "src/modules/dedicated_AI.py").read_text(encoding="utf-8-sig"))
     wanted = [node for node in tree.body if
               (isinstance(node, ast.Assign) and any(isinstance(target, ast.Name)
                and target.id in {"HTML_CONTENT_TEMPLATE", "STARTUP_COVER"} for target in node.targets))
               or (isinstance(node, ast.FunctionDef) and node.name in {"get_ai_html", "_resolve_ai_theme"})]
     # Importing the whole Windows helper would enforce its runtime and touch its live config.
-    namespace = {"_assistant_font_size": lambda: 14}
+    namespace = {"_assistant_font_size": lambda: 14, "json": json}
     exec(compile(ast.Module(body=wanted, type_ignores=[]), "<assistant-page-fixture>", "exec"), namespace)
     with patch("main.core.theme.get_theme_mode", return_value=mode):
-        return namespace["get_ai_html"](inline=inline, embedded=embedded)
+        return namespace["get_ai_html"](inline=inline, embedded=embedded, look=look)
 
 
 class PageFixture(unittest.TestCase):
@@ -432,6 +432,45 @@ class WindowsPageChecks(PageFixture):
         self.assertEqual(self.js("fixtureTerminal.options.fontSize"), 24)
         self.assertIn("survives", self.js("fixtureTerminal.buffer.active.getLine(0).translateToString(true)"))
         self.assertEqual(len(self.sent("client_ready")), 1)
+
+    def drawn(self, text):
+        """The background that a piece of text is painted on, as the page shows it."""
+        return self.js(f"""(() => {{
+            const span = [...document.querySelectorAll('.xterm-rows span')].find(item => item.textContent.includes({json.dumps(text)}));
+            return span ? getComputedStyle(span).backgroundColor : ''; }})()""")
+
+    def test_blocks_follow_the_look_while_the_assistant_runs(self):
+        from main.core.log_colors import glass_terminal_colors
+        from main.qt.glass import page_surface
+        looks = {mode: {"mode": mode, "colors": glass_terminal_colors(mode), "backdrop": {"hostWidth": 700, "hostHeight": 480},
+                        "surface": page_surface(mode)} for mode in ("light", "default")}
+        self.load_page(windows_page(embedded=True, look=looks["light"]))
+        # As Codex prints them on a light page. It never asks for the colors again.
+        self.feed("\x1b[48;2;201;203;203m message \x1b[0m\r\n\x1b[48;2;255;236;233m removed \x1b[0m\r\n"
+                  "\x1b[48;2;218;250;226m added \x1b[0m\r\n\x1b[48;5;254m indexed \x1b[0m\r\n"
+                  "\x1b[48;2;255;200;0m badge \x1b[0m\r\n\x1b[47m code \x1b[40m qr \x1b[0m\r\n")
+        own = {"message": "rgb(201, 203, 203)", "removed": "rgb(255, 236, 233)", "added": "rgb(218, 250, 226)"}
+        for text, color in own.items():
+            wait_for(lambda: self.drawn(text) == color, f"{text}: {self.drawn(text)} on the page it was made for")
+
+        def switch(mode):
+            frame = json.dumps({"type": "look", **looks[mode]})
+            self.js(f"fixtureSocket.onmessage({{data: new TextEncoder().encode({json.dumps(frame)}).buffer}}); true")
+        switch("default")
+        wait_for(lambda: self.drawn("message") not in ("", own["message"]), "The message stayed light on the dark page")
+        channels = {text: [int(value) for value in re.findall(r"\d+", self.drawn(text))[:3]] for text in (*own, "indexed")}
+        for text, rgb in channels.items():
+            self.assertLess(max(rgb), 130, (text, rgb))
+        self.assertGreater(channels["removed"][0], channels["removed"][1] + 20, "Removed lines stay red")
+        self.assertGreater(channels["added"][1], channels["added"][0] + 20, "Added lines stay green")
+        self.assertEqual(self.drawn("badge"), "rgb(255, 200, 0)", "A vivid mark is not a surface")
+        self.assertEqual([self.drawn("code"), self.drawn("qr")], ["rgb(229, 229, 229)", "rgb(0, 0, 0)"], "A QR code keeps its colors")
+        switch("light")
+        for text, color in own.items():
+            wait_for(lambda: self.drawn(text) == color, f"{text} did not get its own color back")
+        # Dark blocks on the light page, as from an assistant with a dark theme of its own.
+        self.feed("\x1b[48;2;55;55;55m dark \x1b[0m")
+        wait_for(lambda: min([int(value) for value in re.findall(r"\d+", self.drawn("dark"))[:3]] or [0]) > 150, "A dark block stayed dark")
 
     def test_embedded_page_defers_the_reveal_to_the_workspace_loader(self):
         self.load_page(windows_page(inline=True, embedded=True))
@@ -819,6 +858,34 @@ class WindowsServerChecks(unittest.TestCase):
         asyncio.run(asyncio.wait_for(self.server._watch_font_size(SimpleNamespace(send=send), 12), 2))
         self.assertEqual([json.loads(frame) for frame in sent], [{"type": "font", "size": 24}])
         self.assertIsInstance(sent[0], bytes)
+
+    def test_running_helper_relays_only_a_changed_look(self):
+        look = {"mode": "light", "colors": {}, "surface": {}, "backdrop": {}}
+        path = self.root / "look.json"
+        path.write_text(json.dumps(look), encoding="utf-8")
+        self.server.owner = self.root
+        self.server.look = self.server._requested_look()
+        self.assertEqual(self.server.look, look)
+        sent = []
+
+        async def send(frame):
+            sent.append(json.loads(frame))
+
+        async def switch():
+            watching = asyncio.create_task(self.server._watch_look(SimpleNamespace(send=send)))
+            await asyncio.sleep(.25)
+            self.assertEqual(sent, [], "The page already has the look it started with")
+            path.write_text("{", encoding="utf-8")  # being written
+            await asyncio.sleep(.25)
+            path.write_text(json.dumps(look | {"mode": "default"}), encoding="utf-8")
+            for _ in range(60):
+                await asyncio.sleep(.05)
+                if sent:
+                    break
+            self.server.is_running = False
+            await watching
+        asyncio.run(switch())
+        self.assertEqual([(frame["type"], frame["mode"]) for frame in sent], [("look", "default")])
 
     def test_a_blocked_conpty_write_keeps_websocket_messages_moving(self):
         entered, release = threading.Event(), threading.Event()
@@ -1233,33 +1300,56 @@ class WindowsPanelChecks(unittest.TestCase):
             self.assertIn(glass_tokens(mode)["reading"], self.panel._loader_card.styleSheet())
             self.assertIn(glass_inks(mode)["normal"], self.panel._status_badge.styleSheet())
 
-    def test_opencode_restarts_when_the_theme_switches_between_light_and_dark(self):
+    def test_a_theme_switch_reaches_the_running_terminal_and_never_restarts_it(self):
         panel = self.panel
-        panel.apply_theme("light")
+        panel._ready_poll_timer.stop()
+        panel._tool_session = SimpleNamespace(directory=self.root, close=Mock())
         panel._is_active = True
-        with patch.object(panel, "reset_for_project") as restart, patch.object(panel, "isHidden", return_value=True), \
-                patch.object(panel, "isVisible", return_value=False):
-            panel.apply_theme("default")
-            restart.assert_not_called()  # Hidden: the next show restarts it.
-            panel._relight_timer.stop()
-            panel._relight_timer.timeout.emit()
-            restart.assert_not_called()
-        with patch.object(panel, "reset_for_project") as restart, patch.object(panel, "isHidden", return_value=False), \
-                patch.object(panel, "isVisible", return_value=True):
-            panel.apply_theme("solarized_dark")  # Still dark: no second restart is needed for it.
-            # Never inside the theme pass, while Qt restyles the window around the native assistant.
-            restart.assert_not_called()
-            wait_for(lambda: restart.called, "A shown assistant was not restarted in the new colors")
-            restart.assert_called_once()
-            panel.apply_theme("default")
-            panel.apply_theme("light")
-            panel.apply_theme("default")  # Back before it settled: the running colors still fit.
-            QTest.qWait(600)
-            restart.assert_called_once()
-            panel._agent = self.module.agent_spec("claude")
-            panel.apply_theme("light")
-            QTest.qWait(600)
-            restart.assert_called_once()  # Only OpenCode follows the terminal's colors at its start.
+        with patch.object(panel, "_stop_ai") as stop:
+            for mode in ("light", "default", "solarized_dark"):
+                panel.apply_theme(mode)
+                look = json.loads((self.root / "look.json").read_text(encoding="utf-8"))
+                self.assertEqual(look["mode"], mode)
+                self.assertTrue(look["surface"]["frost"].startswith("/glass/"))
+            QTest.qWait(500)
+            stop.assert_not_called()
+
+    def test_a_project_change_behind_a_hidden_panel_starts_the_assistant_again_when_shown(self):
+        panel = self.panel
+        panel._ready_poll_timer.stop()
+        panel.hide()
+        panel._is_active, panel._proc = True, SimpleNamespace(pid=1, poll=lambda: None)
+        def stopped():
+            panel._is_active, panel._proc = False, None
+            return ()
+        with patch.object(panel, "_stop_ai", side_effect=stopped), patch.object(panel, "_start_ai") as start:
+            panel.reset_for_project(str(self.root))
+            start.assert_not_called()
+            panel.show()
+            self.addCleanup(panel.hide)
+            wait_for(lambda: start.called, "The assistant was gone after the panel came back")
+        panel._restart_when_shown = False
+
+    def test_a_running_assistant_that_shows_itself_late_keeps_its_session(self):
+        panel = self.panel
+        panel._ready_poll_timer.stop()
+        panel._proc, panel._ai_hwnd, panel._view_phase = SimpleNamespace(pid=1, poll=lambda: None), 7, "ready"
+        native = SimpleNamespace(IsWindow=lambda _w: True, IsWindowVisible=lambda _w: False,
+                                 GetParent=lambda _w: int(panel._embed_container.winId()))
+        panel.show()
+        self.addCleanup(panel.hide)
+        with patch.object(self.module, "win32gui", native), patch.object(panel, "_resize_embedded_ai", return_value=(400, 300)), \
+                patch.object(panel, "_read_tool_view", return_value=("ready", "")), \
+                patch.object(panel, "_assistant_start_failed") as failed:
+            panel._is_ready = True
+            for _ in range(60):
+                panel._poll_tool_view(self.root)
+            failed.assert_not_called()
+            panel._is_ready = False
+            for _ in range(60):
+                panel._poll_tool_view(self.root)
+            failed.assert_called()
+        panel._proc = panel._ai_hwnd = None
 
     def test_opening_offers_the_list_and_a_choice_names_the_assistant_it_starts(self):
         panel = self.panel
@@ -1638,33 +1728,96 @@ while True:
             self.assertFalse(panel._session._restart_timer.isActive())
 
 
-    def test_opencode_restarts_when_the_theme_switches_between_light_and_dark(self):
+    def test_a_theme_switch_never_restarts_the_assistant(self):
         with patch("main.core.config.get_ai_assistant_scale", return_value=110):
             panel = self.ai.PosixAIPanel(SimpleNamespace(sketch_dir_path=str(self.project)))
         self.addCleanup(panel.deleteLater)
-        panel.apply_theme("light")
         panel._requested = True
-        with patch.object(panel, "_restart_session") as restart:
-            panel.apply_theme("solarized_dark")
-            panel.apply_theme("default")  # Still dark: OpenCode's colors already fit.
-            # Never inside the theme pass: the window is still restyling around the assistant.
+        panel.show()
+        with patch.object(panel, "_restart_session") as restart, patch.object(panel, "_configure_view") as configure:
+            for mode in ("light", "solarized_dark", "default"):
+                panel.apply_theme(mode)
+            self.assertEqual(configure.call_count, 3)
+            QTest.qWait(500)
             restart.assert_not_called()
-            self.assertTrue(panel._relight_timer.isActive())
-            panel._relight_timer.stop()
-            panel._relight_timer.timeout.emit()
-            restart.assert_not_called()  # Hidden behind HTML Preview: it waits to be shown.
+
+    def test_a_project_change_behind_a_hidden_panel_starts_the_assistant_again_when_shown(self):
+        with patch("main.core.config.get_ai_assistant_scale", return_value=110):
+            panel = self.ai.PosixAIPanel(SimpleNamespace(sketch_dir_path=str(self.project)))
+        self.addCleanup(panel.deleteLater)
+        panel._requested, panel._state = True, "active"
+        restart, _ending = panel.retire_for_project_change()
+        self.assertTrue(restart)
+        with patch.object(panel, "_launch") as launch:
+            panel.resume_project(str(self.project), restart)
+            launch.assert_not_called()
             panel.show()
-            wait_for(lambda: restart.called, "A shown assistant was not restarted in the new colors")
-            restart.assert_called_once()
-            panel._relight_pending = False  # What the real restart does.
-            panel.apply_theme("light")
-            panel.apply_theme("default")  # Back before it settled: the running colors still fit.
-            self.assertFalse(panel._relight_pending)
-            panel._agent = self.ai.agent_spec("codex")
-            panel.apply_theme("light")
-            self.assertFalse(panel._relight_pending)  # Only OpenCode is restarted for the theme.
-            QTest.qWait(600)
-            restart.assert_called_once()
+            wait_for(lambda: launch.called, "The assistant was gone after the panel came back")
+
+
+class CodexStarterChecks(unittest.TestCase):
+    """main/core/codex_start.py: Codex's note about a server that is somebody else's process now."""
+
+    def setUp(self):
+        from main.core import codex_start
+        self.module = codex_start
+        holder = tempfile.TemporaryDirectory()
+        self.addCleanup(holder.cleanup)
+        self.home = Path(holder.name)
+        self.notes = self.home / "app-server-daemon"
+        self.notes.mkdir()
+
+    def usable(self, refused):
+        return self.module.background_server_usable({"CODEX_HOME": str(self.home)}, refused=refused, windows=True)
+
+    def test_only_a_note_about_a_foreign_process_is_put_aside(self):
+        (self.notes / "daemon.pid").write_text('{"pid": 1832, "processStartTime": "x"}', encoding="utf-8")
+        (self.notes / "daemon-updater.pid").write_text('{"pid": 77}', encoding="utf-8")
+        self.assertTrue(self.usable({1832: "svchost.exe", 77: ""}.get))
+        self.assertEqual(sorted(path.name for path in self.notes.iterdir()), ["daemon-updater.pid", "daemon.pid.stale"])
+        (self.notes / "daemon.pid").write_text('{"pid": 5}', encoding="utf-8")
+        self.assertFalse(self.usable({5: "codex.exe", 77: ""}.get), "A server of another user cannot be used")
+        self.assertTrue((self.notes / "daemon.pid").is_file())
+        for broken in ("", "[]", '{"pid": "5"}', '{"pid": -1}'):
+            (self.notes / "daemon.pid").write_text(broken, encoding="utf-8")
+            self.assertTrue(self.usable(lambda pid: "x" if pid != 77 else ""), broken)
+            self.assertTrue((self.notes / "daemon.pid").is_file())
+
+    def test_only_sessions_are_tried_again_without_the_server(self):
+        calls = []
+
+        def run(words, *, daemon, codes):
+            calls.clear()
+            left = list(codes)
+            with patch.object(self.module.subprocess, "call", side_effect=lambda command: calls.append(command[1:]) or left.pop(0)), \
+                    patch.object(self.module, "_server_starts", return_value=daemon), patch.object(self.module.signal, "signal"), \
+                    patch.object(self.module, "background_server_usable", return_value=True):
+                return self.module.run(words, "codex")
+        self.assertEqual(run(["--yolo"], daemon=False, codes=[1, 0]), 0)
+        self.assertEqual(calls, [["--yolo"], ["--no-daemon", "--yolo"]])
+        run(["resume", "--last"], daemon=False, codes=[1, 0])
+        self.assertEqual(calls[1], ["resume", "--no-daemon", "--last"])
+        self.assertEqual(run([], daemon=True, codes=[3]), 3)
+        for words in (["exec", "fix it"], ["-m", "x", "exec", "fix it"], ["--version"], ["--no-daemon"], ["login"]):
+            self.assertEqual(run(words, daemon=False, codes=[2]), 2)
+            self.assertEqual(calls, [words])
+
+    def test_the_terminals_codex_is_the_starter_only_where_codex_is_installed(self):
+        from main.core.terminal_frames import terminal_environment
+        tools = self.home / "tools"
+        tools.mkdir()
+        program = tools / ("codex.cmd" if sys.platform == "win32" else "codex")
+        starter = str(self.module.START)
+        self.assertNotIn(starter, terminal_environment({"PATH": str(tools)})["PATH"].split(os.pathsep))
+        program.write_text("#!/bin/sh\n", encoding="utf-8")
+        program.chmod(0o755)
+        environment = terminal_environment({"PATH": str(tools)})
+        self.assertEqual(environment["PATH"].split(os.pathsep)[1:], [starter, str(tools)])
+        self.assertEqual(self.module.find_codex(environment), str(program))
+
+    def test_the_windows_job_lets_codex_leave_its_server_running(self):
+        from main.core.ai_agents import agent
+        self.assertTrue(agent("codex").background)
 
 
 class DiagnosticFilterChecks(unittest.TestCase):

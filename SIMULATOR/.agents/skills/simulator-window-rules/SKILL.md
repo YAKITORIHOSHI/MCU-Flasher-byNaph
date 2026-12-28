@@ -33,8 +33,9 @@ This is a part of `simulator-user-rules`. The same goes here: only the owner can
 ### The workspace on the right slides away
 
 - **Asked:** 2026-12-25, with a picture of a slim handle, "Add this, so if the user wants to hide the workbench aside for a while with sliding animation/transition."
-- **Where:** `gui/drawer.py::Drawer`.
-- **Guard:** `selftest/test_wiring.py::check_views`.
+- **Also:** 2026-12-28, "When I hide the Side Panel and AI was active, it just suddenly crashes and gone missing."
+- **Where:** `gui/drawer.py::Drawer` and `gui/assistant.py::AssistantPage.release_input`.
+- **Guard:** `selftest/test_wiring.py::check_views` and `selftest/test_assistant.py::check_hidden`.
 - **Ours:** where the system turns animations off, it moves at once.
 
 ### One calm grey, light or dark, and a sun and moon button that switches it
@@ -101,8 +102,9 @@ This is a part of `simulator-user-rules`. The same goes here: only the owner can
 ### The assistant's terminal belongs to the window
 
 - **Asked:** 2026-12-24, "I need you to rework the CLI AI", with a picture from Windows of a white, square terminal in the dark Solarized window.
-- **Where:** `gui/windows_assistant.py::WindowsAssistant` and `gui/assistant_terminal.py::install`.
-- **Guard:** `selftest/test_assistant.py::check_windows_terminal`.
+- **Also:** 2026-12-28, "please rework the Dark/Light mode of AI CLI container."
+- **Where:** `gui/assistant.py::AssistantPage.apply_theme`, with MCU Flasher's `../main/qt/ai_panel.py`, `../src/modules/dedicated_AI.py` and `../src/editor/terminal_links.js`.
+- **Guard:** `selftest/test_assistant.py::check_windows_terminal` and MCU Flasher's `../direct/verify_assistant_startup.py`.
 - **Ours:** we read this as the look: this window's light or dark look, round edges, and a change of it while it runs. On Linux it already was like this.
 
 ### The assistant's terminal is as quick as VS Code's

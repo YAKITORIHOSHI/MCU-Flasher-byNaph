@@ -17,7 +17,7 @@ use eframe::egui::{
     emath::GuiRounding,
     text::{LayoutJob, TextFormat},
 };
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::sync::{Arc, OnceLock};
 
@@ -89,6 +89,23 @@ fn offers() -> Vec<Offer> {
         run: None,
         clear: b"\x0c",
     }]
+}
+
+/// PATH with the main app's `codex` in front, where Codex is installed. It runs the same Codex, and adds
+/// `--no-daemon` when Codex's background server cannot start (`main/core/codex_start.py`).
+fn search_path(root: &Path, search: &std::ffi::OsStr) -> Option<String> {
+    let starter = root.join("src").join("agent-bin").join("codex-start");
+    let names: &[&str] = if cfg!(windows) {
+        &["codex.cmd", "codex.exe"]
+    } else {
+        &["codex"]
+    };
+    let installed = |place: PathBuf| names.iter().any(|name| place.join(name).is_file());
+    if !starter.is_dir() || !std::env::split_paths(search).any(installed) {
+        return None;
+    }
+    let places = std::iter::once(starter).chain(std::env::split_paths(search));
+    std::env::join_paths(places).ok()?.into_string().ok()
 }
 
 /// What the engine's own thread shares with the window.
@@ -194,12 +211,20 @@ impl Session {
             ("COLORTERM", "truecolor"),
             ("TERM_PROGRAM", "MCUFlasher"),
         ];
+        let path = crate::bridge::lite_root().ok().and_then(|root| {
+            search_path(
+                root.parent()?,
+                &std::env::var_os("PATH").unwrap_or_default(),
+            )
+        });
         let options = tty::Options {
             shell: offer.run.clone(),
             working_directory: Some(folder),
             env: variables
                 .map(|(name, value)| (name.into(), value.into()))
-                .into(),
+                .into_iter()
+                .chain(path.map(|path| ("PATH".to_owned(), path)))
+                .collect(),
             ..Default::default()
         };
         let pty = tty::new(&options, session.window(egui::vec2(8.0, 16.0)), 0)?;
@@ -1468,5 +1493,23 @@ mod tests {
             !std::path::Path::new(&format!("/proc/{second}")).exists()
         });
         std::fs::remove_dir_all(&folder).unwrap();
+    }
+
+    /// A typed `codex` passes the main app's starter, on a computer that has Codex.
+    #[test]
+    fn a_typed_codex_passes_the_main_apps_starter() {
+        let home = std::env::temp_dir().join(format!("lite-codex-{}", std::process::id()));
+        let (root, tools) = (home.join("app"), home.join("tools"));
+        let starter = root.join("src/agent-bin/codex-start");
+        std::fs::create_dir_all(&starter).unwrap();
+        std::fs::create_dir_all(&tools).unwrap();
+        let search = std::env::join_paths([&tools]).unwrap();
+        assert_eq!(search_path(&root, &search), None);
+        let name = if cfg!(windows) { "codex.cmd" } else { "codex" };
+        std::fs::write(tools.join(name), "").unwrap();
+        let found = search_path(&root, &search).unwrap();
+        let places: Vec<_> = std::env::split_paths(&found).collect();
+        assert_eq!(places, [starter, tools]);
+        std::fs::remove_dir_all(&home).unwrap();
     }
 }

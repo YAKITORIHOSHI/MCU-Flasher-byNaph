@@ -495,6 +495,7 @@ class MainWindow(FramedWindow, QMainWindow):
         self.tabs.currentChanged.connect(lambda _index: self._refresh_live())
         right_lay.addWidget(self.tabs)
         self._drawer = Drawer(split, self.right, 450)
+        self._drawer.closing.connect(self.assistant.release_input)
         split.setStretchFactor(1, 0)
         split.setSizes([980, 480])
 

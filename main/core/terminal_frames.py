@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
 import sys
 
 # Set by the terminal or multiplexer the app itself was started from: a program in this
@@ -33,7 +34,10 @@ def terminal_environment(env: dict, sketch=None) -> dict:
     env.update(TERM="xterm-256color", COLORTERM="truecolor", TERM_PROGRAM="MCUFlasher")
     from main.core.constants import SCRIPT_DIR
     path = next((key for key in env if key.upper() == "PATH"), "PATH")  # Windows also spells it Path.
-    env[path] = os.pathsep.join(filter(None, (str(SCRIPT_DIR / "src" / "agent-bin"), env.get(path))))
+    tools = SCRIPT_DIR / "src" / "agent-bin"
+    # A typed `codex` passes main/core/codex_start.py, where Codex is installed at all.
+    starter = str(tools / "codex-start") if shutil.which("codex", path=env.get(path) or "") else None
+    env[path] = os.pathsep.join(filter(None, (str(tools), starter, env.get(path))))
     if sketch:
         env["MCU_FLASHER_SKETCH"] = str(sketch)
     if os.name != "nt":

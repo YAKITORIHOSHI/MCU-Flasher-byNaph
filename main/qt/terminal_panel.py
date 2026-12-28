@@ -460,7 +460,8 @@ class TerminalPanel(QWidget):
             py_exe = get_private_python_exe()
             if sys.platform == "win32":
                 from src.modules.windows_tool_session import WindowsToolSession
-                self._tool_session = WindowsToolSession()
+                # A program may leave a background server running, as in any terminal: Codex and Hermes need it.
+                self._tool_session = WindowsToolSession(breakaway=True)
                 self._port_file = self._tool_session.directory / "port.json"
             else:
                 fd, port_file = tempfile.mkstemp(prefix="mcu-terminal-", suffix=".json")
