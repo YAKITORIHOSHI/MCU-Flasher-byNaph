@@ -6,7 +6,7 @@ import codecs
 
 from PySide6.QtCore import QSize, Qt, Signal
 from PySide6.QtGui import QTextCursor
-from PySide6.QtWidgets import (QCheckBox, QComboBox, QDialog, QDoubleSpinBox, QFormLayout,
+from PySide6.QtWidgets import (QCheckBox, QComboBox, QDoubleSpinBox, QFormLayout,
                                QFileDialog, QFrame, QGridLayout, QGroupBox, QHBoxLayout,
                                QLabel, QLineEdit, QListView, QPlainTextEdit,
                                QPushButton, QScrollArea, QSlider, QSpinBox,
@@ -19,6 +19,7 @@ from gui.wireless import PhoneCard, RouterCard
 from main.core.constants import MONITOR_BAUD_RATES
 from main.qt.combo_popup import install_combo_popup
 from main.qt.icons import icon
+from main.qt.window_frame import SheetDialog
 from sim.card_image import default_folder
 from sim.parts.base import TEXT_LIMIT, choice_text
 from sim.parts.basic import BreadboardPart
@@ -820,7 +821,7 @@ def property_value(pd, editor):
     return value
 
 
-class PropertyDialog(QDialog):
+class PropertyDialog(SheetDialog):
     """Edits a part's declared properties; writes through to the part."""
 
     def __init__(self, part, parent=None, *, focus_property=None):

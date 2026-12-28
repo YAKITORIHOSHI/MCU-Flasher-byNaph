@@ -73,6 +73,8 @@ def main():
     app = QApplication.instance() or QApplication([])
     install_gui_garbage_collector(app)
     app.setStyle("Fusion")
+    from main.qt.window_frame import frame_message_boxes
+    frame_message_boxes()
     app.setApplicationName("MCU Lite Developer Access")
     app.setDesktopFileName("dev.naph.mcuflasher.lite")
     dialog = create_dialog(state)

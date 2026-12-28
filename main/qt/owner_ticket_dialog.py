@@ -10,9 +10,8 @@ from pathlib import Path
 from threading import Lock, Thread
 from typing import Any, Dict
 from weakref import WeakKeyDictionary
-from PySide6.QtCore import Qt, QSize, QRectF, Signal, QTimer, QObject, Slot, QEvent, QFileSystemWatcher
+from PySide6.QtCore import Qt, QSize, Signal, QTimer, QObject, Slot, QEvent, QFileSystemWatcher
 from PySide6.QtGui import QColor, QIcon, QPainter, QPalette, QPen, QTextOption
-from PySide6.QtSvg import QSvgRenderer
 from PySide6.QtWidgets import (
     QApplication, QDialog, QWidget, QVBoxLayout, QHBoxLayout, QStackedWidget,
     QLabel, QLineEdit, QTextEdit, QMessageBox,
@@ -21,7 +20,7 @@ from PySide6.QtWidgets import (
 
 from main.core.owner_tickets import OwnerTicketService, TicketChangeWatcher, sort_tickets
 from main.qt.owner_ticket_style import (
-    CircularSpinner, FloatingCopyButton, NeoCard, PortalDialog, ResponsiveGrid, ResponsiveRow,
+    CircularSpinner, DeveloperArtwork, FloatingCopyButton, NeoCard, PortalDialog, ResponsiveGrid, ResponsiveRow,
     button, combo, field, heading, label, refresh_portal_children, retone, scroll_body,
     register_portal_aliases, check_service_connection, get_service_connection_checker,
 )
@@ -327,21 +326,6 @@ class DeveloperLiveWallpaper(QWidget):
             painter.drawEllipse(int(x) - 3, int(y) - 3, 6, 6)
 
         painter.end()
-
-
-class DeveloperArtwork(QWidget):
-    """Static original vectors painted at the monitor's native resolution."""
-
-    def __init__(self, asset, parent=None):
-        super().__init__(parent)
-        self.renderer = QSvgRenderer(str(_assets_dir / "icons" / asset), self)
-        self.setFocusPolicy(Qt.FocusPolicy.NoFocus)
-        self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
-        self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
-
-    def paintEvent(self, event):
-        painter = QPainter(self)
-        self.renderer.render(painter, QRectF(self.rect()))
 
 
 class NeoLoginCard(NeoCard):
