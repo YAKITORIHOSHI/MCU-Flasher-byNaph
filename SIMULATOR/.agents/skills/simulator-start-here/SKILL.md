@@ -19,17 +19,17 @@ Paths are written from `mcu_simulator`.
 | Entry | `main.py` | Reads the options, opens the project picker, then the window |
 | Engine | `sim/engine.py` | Owns the circuit and its clock. `sim/engine.py::SimulatorEngine` is the state, `sim/engine.py::EngineThread` runs it in real time |
 | Circuit | `sim/circuit.py`, `sim/pinhub.py`, `sim/transient.py`, `sim/metering.py`, `sim/power.py`, `sim/usb_rail.py`, `sim/dc_load.py`, `sim/stress.py`, `sim/light.py`, `sim/uart.py`, `sim/spi.py` | Nets, charge, readings, supplies, undervolt, current, damage, brightness, serial lines, SPI buses |
-| Parts | `sim/parts/`, `sim/card_image.py` | One class for each component, and the file of an SD card |
+| Parts | `sim/parts/`, `sim/part_files.py`, `sim/card_image.py` | One class for each component, where they keep files, and the file of an SD card |
 | Uno, ATtiny | `sim/avr/` | Processor, timers, serial, ADC, pin map |
 | micro:bit | `sim/arm/` | Processor, the units of its chip, its display, buttons and own sensors |
 | Both | `sim/boards.py`, `sim/native.py` | Every board with a processor in here, and the fast build of a processor |
 | ESP32 | `sim/esp32.py`, `gui/esp_session.py` | Board data and flash images, and the emulator process |
-| Radio | `esp32_link/link.c`, `sim/esp_link.py`, `sim/network.py`, `sim/bluetooth.py` | WiFi, Bluetooth, I2C and SPI of the ESP32 boards |
-| Window | `gui/main_window.py` | Joins the engine, canvas, panels, builds and projects |
+| Radio | `esp32_link/link.c`, `sim/esp_link.py`, `sim/network.py`, `sim/lan.py`, `sim/lan_helper.py`, `sim/bluetooth.py` | WiFi, Bluetooth, I2C and SPI of the ESP32 boards, and their place in the network of this computer |
+| Window | `gui/main_window.py`, `gui/web_page.py`, `gui/about.py` | Joins the engine, canvas, panels, builds and projects. The Web page of a board, and the About window |
 | Canvas | `gui/circuit_canvas.py`, `gui/canvas_items.py`, `gui/part_items.py`, `gui/coil_items.py`, `gui/light_items.py`, `gui/probe_items.py`, `gui/storage_items.py`, `gui/component_art.py`, `gui/wire_routes.py` | The drawn circuit |
 | Schematic | `gui/schematic_view.py`, `gui/schematic_editor.py`, `gui/schematic_routes.py` | The Schematic tab |
 | AI | `gui/assistant.py`, `gui/assistant_commands.py`, `assistant/` | The AI tab, and what an assistant can do in the window |
-| Files and builds | `gui/schematic.py`, `gui/sketch_project.py`, `gui/board_sketches.py`, `gui/build_cache.py`, `gui/uno_sketch.py` | Projects, sketches, compiling |
+| Files and builds | `gui/schematic.py`, `gui/sketch_project.py`, `gui/board_sketches.py`, `gui/build_cache.py`, `gui/uno_sketch.py`, `gui/web_bundle.py` | Projects, sketches, compiling |
 | Tests | `selftest/` | Each file runs on its own |
 
 Three lines to keep:

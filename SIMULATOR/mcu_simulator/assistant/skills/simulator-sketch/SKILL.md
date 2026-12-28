@@ -48,6 +48,8 @@ A new board gets a folder when you add it. The Simulator runs Arduino C++ only, 
 - On an ESP32 the WiFi library works: joining a `wifi-router`, web servers and clients, HTTPS, Firebase, its own network with
   `softAP`, and boards that talk to each other. So does Bluetooth Low Energy with the BLE and NimBLE libraries. Classic Bluetooth
   (`BluetoothSerial`) and ESP-NOW do not. An Uno has neither.
+- Files in a sketch's `data` folder are in the flash of an ESP32 as LittleFS after a build. A sketch with a web server or HTML files
+  has a **Web** tab that shows its pages to the person.
 - `{sim} inspect BOARD` shows the board's address, and a link to its web page for this computer.
 - `Wire` and `SPI` of an ESP32 reach the OLED, the LCD with I2C and the TFT on any pins. Use the library's hardware bus, because
   the ESP32 boards read and set single pins only every few milliseconds. Use an Uno for the DHT sensors, the ultrasonic sensor, the LCD

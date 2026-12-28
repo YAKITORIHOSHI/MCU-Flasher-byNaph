@@ -89,6 +89,41 @@ Here are the rules about building, running and projects. The others have their o
 - **Guard:** `selftest/test_projects.py::check_picker` and MCU Flasher's `../direct/verify_projects.py`.
 - **Ours:** any empty part drags the window, its edges resize it, and **Close** is at the bottom right, beside Save Project when a project is open.
 
+### Saving starts in Documents
+
+- **Asked:** 2026-12-27, "Bug on Simulator 'Save Sketch': Persist and keep the start directory for saving on 'Documents' folder."
+- **Where:** `gui/projects.py::default_parent`.
+- **Guard:** `selftest/test_projects.py::check_places`.
+- **Ours:** the place of the last project no longer matters. The folder is the system's own Documents, also when it has another name or was moved. Another folder can still be chosen each time.
+
+### Deleting a board asks about its sketch
+
+- **Asked:** 2026-12-27, "Always prompt a warning window if the user will delete a MCU Board on the simulator and ask if the sketch code on it should be kept or not so that it can be used by anothe board if so."
+- **Where:** `gui/main_window.py::MainWindow._ask_delete_part` and `gui/board_sketches.py::may_delete_board`.
+- **Guard:** `selftest/test_projects.py::check_deleting_a_board`.
+- **Ours:** a kept sketch stays in the list on the Sketch page of every other board. A deleted one goes to the project's bak folder with the next save, so it can be taken back. Undo brings a board back with its sketch in both cases. An assistant that deletes a board gets no window, and its sketch folder stays.
+
+### Cloud has a button in the top bar
+
+- **Asked:** 2026-12-27, "Add Cloud button on simulator too for user control if they want to upload/push/pull and such." The same day: "When I open cloud TAB, there was already a selected sketch and please don't do that."
+- **Where:** `gui/projects.py::CloudDialog` and `gui/main_window.py::MainWindow.show_cloud`.
+- **Guard:** `selftest/test_projects.py::check_cloud_button` and `selftest/test_projects.py::check_cloud_picker`.
+- **Ours:** it is about the open project, like MCU Flasher's button: Upload, then Push, Pull and Versions. **All cloud projects…** leads to the Cloud tab. No list chooses a row by itself, here or in MCU Flasher.
+
+### The Cloud folder has SKETCH and SIMULATOR
+
+- **Asked:** 2026-12-27, "Reorganize the Cloud folder with two types now: - SKETCH - SIMULATOR".
+- **Where:** `../main/core/cloud_folders.py`, for MCU Flasher, MCU Lite and the Simulator.
+- **Guard:** `selftest/test_projects.py::check_places` and `../direct/verify_cloud_folders.py`.
+- **Ours:** what was in there moves once, when an app starts, each folder as a whole. A folder that is open, or whose new place is taken, stays where it is and keeps working.
+
+### The icon tells who made it, and opens the developer's tickets
+
+- **Asked:** 2026-12-27, "Add the Developer Ticket on Simulator too as well as the Disclaimer, Developer, description, and etc."
+- **Where:** `gui/about.py::show_about` and `gui/about.py::show_tickets`.
+- **Guard:** `selftest/test_projects.py::check_about`.
+- **Ours:** as in MCU Flasher, one click on the icon opens About, and five quick ones the tickets, which ask the developer to sign in.
+
 ### Cloud and Recent have a section for simulator projects and one for sketches
 
 - **Asked:** 2026-12-25, "there should be two sections for cloud, one is the core for simulators which stores the simulators project folder, and the other one is the sketch project cloud which the user can use directly to the simulator - this should work also even on local since on this simulator we should have per sketch on each board used."

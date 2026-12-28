@@ -51,6 +51,9 @@ Two Boards/
 
 - **New** creates a project with an empty circuit. **Ghost Sketch** is a temporary one, and saving it asks for a folder.
 - **Existing** opens a project, or an Arduino sketch, which is copied into a new project. **Recent** and **Open windows** go back to a project. **Cloud** has two sections: your simulator projects, with every board's sketch, and the sketches of your MCU Flasher account.
+- **Cloud** in the top bar is about the open project: upload it once, then push your changes, pull newer ones or go back to an older version. Downloaded projects are in `Cloud/SIMULATOR`, and MCU Flasher's sketches in `Cloud/SKETCH`.
+- Saving a new project starts in your Documents folder.
+- When you delete a board, the Simulator asks whether to keep its sketch. A kept one stays in the menu above the code, for another board.
 - The menu above the code chooses the sketch of the board: one from this project, a new one, or **Add a sketch project…** for a copy of any other sketch. The original stays as it is.
 - Projects from before still open. Saving one puts its sketches into folders.
 
@@ -135,7 +138,7 @@ You see each step on the circuit, and **Undo** takes back what it changed there.
 | **OLED SSD1306** | `SDA`, `SCL`, `VCC`, `GND` | `SDA` → A4, `SCL` → A5, `VCC` → 3.3 V or 5 V, `GND` → GND | I²C breakout with default address `0x3C` and optional `0x3D`. The canvas shows its framebuffer. |
 | **LCD** 16×2 to 20×4 | `GND`, `VCC`, `VO`, `RS`, `RW`, `E`, `D0`–`D7`, `A`, `K` | `VCC` → 5 V, `GND` and `RW` → GND. `VO` is the contrast, `A` and `K` the backlight. In 4-bit mode use `RS`, `E` and `D4`–`D7`. | Works with the LiquidCrystal library. Set the rows and columns in **Properties**. |
 | **LCD with I²C** | `GND`, `VCC`, `SDA`, `SCL` | `VCC` → 5 V, `SDA` → A4, `SCL` → A5 | Works with LiquidCrystal I2C. Address `0x27`, or another one in **Properties**. Turn its blue trimmer for the contrast. |
-| **SD card module** | `GND`, `VCC`, `MISO`, `MOSI`, `SCK`, `CS` | On an Uno `VCC` → 5 V, `MISO` → D12, `MOSI` → D11, `SCK` → D13, `CS` → a digital pin. On an ESP32 its SPI pins | Choose 4 to 128 GB and the drive or folder in Properties. The card is one FAT32 file that grows as the sketch fills it, and stays after Stop. It is kept in `storage`, beside the module's drawings in `src/assets/simulator_models/COMPONENTS/SD-CARD-MODULE`, until you choose another folder. Works with the SD library, from **Resources** on an Uno. |
+| **SD card module** | `GND`, `VCC`, `MISO`, `MOSI`, `SCK`, `CS` | On an Uno `VCC` → 5 V, `MISO` → D12, `MOSI` → D11, `SCK` → D13, `CS` → a digital pin. On an ESP32 its SPI pins | Choose 4 to 128 GB and the drive or folder in Properties. The card is one FAT32 file that grows as the sketch fills it, and stays after Stop. It is kept in the project, in `.components/sd_card`, until you choose another folder. The Cloud does not take it along. Works with the SD library, from **Resources** on an Uno. |
 | **Touch TFT 2.8"** (ILI9341 240×320, XPT2046, SD slot) | `VCC`, `GND`, `CS`, `RESET`, `DC`, `MOSI`, `SCK`, `LED`, `MISO`, `T_CLK`, `T_CS`, `T_DIN`, `T_DO`, `T_IRQ`, `SD_CS`, `SD_MOSI`, `SD_MISO`, `SD_SCK` | Screen, touch and card share the board's SPI pins, each with a CS pin of its own. `LED` → 3.3 V | Press the glass while the circuit runs to touch it. Its card works like the SD card module's. Works with Adafruit ILI9341, XPT2046_Touchscreen and SD. TFT_eSPI cannot reach it in the Simulator. |
 | **TFT GMT130-V1.0** (ST7789, 240×240) | `GND`, `VCC`, `SCK`, `SDA`, `RES`, `DC`, `BLK` | `VCC` → 3.3 V, `SCK` → D13, `SDA` → D11, `RES` and `DC` → two digital pins | Works with ST7789 AVR and Adafruit's ST7789 library, which setup installs. The display has no CS pin, so use SPI mode 3. Its card shows the refresh rate and the FPS. |
 | **Multimeter** | `V`, `COM`, `10A` | V: `V` and `COM` across a part. A: `10A` and `COM` in line with it. W: `10A` and `COM` in line, and `V` on the other side of the load. | Turn the rotary switch with a click or a scroll, also while the circuit runs. |
@@ -218,6 +221,10 @@ On an ESP32 board use any two pins for `Wire` and `SPI`, as on a real one.
 1. Place an ESP32 board and a **WiFi router** from **Components → Wireless**.
 2. Join it in the sketch as you would at home: `WiFi.begin("Simulator", "12345678");`
 3. Press **Play**. Inspector shows the board's address. When the sketch runs a web server, **Open page** on the router's card shows it in your browser.
+
+The boards join **the network of your computer**: the router on the map takes the address and range of your real one, and each board gets a free address there. They reach your other devices, such as a broker on a Raspberry Pi. To open a board's page from your phone, choose **Let other devices in…** on the router's card. That needs an administrator's yes once in each session, and is undone when you close the Simulator. Some guest networks keep their devices apart, and then it cannot work. To use the name and password of your own WiFi in the sketch, set the router on the map to the same ones. Projects from before keep their own network until you switch on **Same network as this computer** in the router's settings.
+
+A sketch with a web server or HTML files gets a blue **Web** tab beside Pins. **Preview** shows your page without a build, and **View** shows what the running board serves. Files in the sketch's `data` folder go into the board's flash as LittleFS.
 
 The router passes the board on to the internet of your computer, so HTTPS, MQTT, time servers and a **Firebase** database work with the libraries and the address you would use on a real board. A sketch can also open its own network with `WiFi.softAP()`, and other boards can join it. Keep passwords and keys in Secret Keys and not in the sketch.
 

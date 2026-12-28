@@ -38,9 +38,16 @@ This is a part of `simulator-user-rules`. The same goes here: only the owner can
 ### SD cards keep their files, on the Uno and on every ESP32 board
 
 - **Asked:** 2026-12-26, "Add an SD card module (SPI) for the Uno and the ESP32 boards. The user chooses 4 to 128 GB and the drive or folder. The card is one file that grows as it's used, formatted as FAT32, with a check of the free space. It keeps its files after Stop.", and the same day, "along with its SVG add another folder named 'storage' and that where will be the SD storage will be by default BUT user can interact with it and change the storage path usage directory."
-- **Where:** `sim/parts/storage.py::SdModulePart`, `sim/card_image.py::CardImage`, `sim/card_image.py::STORAGE` and `gui/panels.py::FolderField`.
+- **Where:** `sim/parts/storage.py::SdModulePart`, `sim/card_image.py::CardImage` and `gui/panels.py::FolderField`. Where the file is by default is the next rule.
 - **Guard:** `selftest/test_more_parts.py::test_sd_card`, and `selftest/test_esp32.py::check_card_and_touch` for the ESP32 boards.
 - **Ours:** each size of a card has its own file, so going back to a size brings its files back. A drive with less than 300 MB left takes nothing more, and the card says so. Two modules, or two windows, cannot use one card at the same time. An app in a folder that the account cannot write to keeps its cards in Documents.
+
+### The files of parts live in the project, in .components
+
+- **Asked:** 2026-12-27, "I have decided to move the SD card folder inside the specific sketch that the user working on", and "THE SD CARD FOLDER INSIDE WILL BE '<SIMULATOR-FOLDER>/.components/sd_card' and of course you can use it for the others so maybe having a cache or reserve storage to use for them make this easier and optimized." This replaces the storage folder of 2026-12-26 as the default.
+- **Where:** `sim/part_files.py::PartFiles`, one for each window, and `sim/parts/storage.py::CardSlot.usual_folder`.
+- **Guard:** `selftest/test_more_parts.py::test_part_files`.
+- **Ours:** a part that keeps another kind of file uses its own folder in .components. A project without a folder uses the reserve, `sim/card_image.py::STORAGE` for cards. What it made there moves into the project after the save, with the next Play. A card from before is copied at its first use, and the old file stays, since another project may use it. A folder that the person chose is left alone. The Cloud does not take these files.
 
 ### A touch TFT with a slot for a card
 
@@ -61,7 +68,21 @@ This is a part of `simulator-user-rules`. The same goes here: only the owner can
 - **Asked:** 2026-12-25, "I want to work on the ESP32 using the simulator to control a firebase database. Please think this through and decide what is the best route - this only means that we need a wifi component on our simulator and it should be configurable, along with that please add BLE too".
 - **Where:** `sim/parts/wireless.py::WifiRouterPart`, `sim/parts/wireless.py::BlePhonePart`, `sim/esp_link.py::Air`, `sim/network.py::Host`, `sim/bluetooth.py::Controller` and `esp32_link/link.c`. See `simulator-sketches`.
 - **Guard:** `selftest/test_radio.py::main` and `selftest/test_esp32.py::check_radio`.
-- **Ours:** the router's name, password, channel, signal, address and internet are properties, and change while it runs. A board without a router in range finds no network, as on a bench. The router passes the boards on to the internet of this computer, and never to this computer itself. I2C and SPI displays work on the ESP32 boards through the same link.
+- **Ours:** the router's name, password, channel, signal, address and internet are properties, and change while it runs. A board without a router in range finds no network, as on a bench. The router passes the boards on to the internet of this computer, and never to services that only this computer sees. I2C and SPI displays work on the ESP32 boards through the same link.
+
+### The boards are in the person's own network
+
+- **Asked:** 2026-12-27, "Critical: How can we work on this wifi network so the address will align with the users actual router host and network?"
+- **Where:** `sim/lan.py::current` reads this computer's network, `sim/network.py::Host` hands out its free addresses, and `sim/lan.py::Gate` with `sim/lan_helper.py` lets other devices in. `sim/parts/wireless.py::WifiRouterPart` has **Same network as this computer**.
+- **Guard:** `selftest/test_radio.py::test_real_network`.
+- **Ours:** a board gets an address that nobody answers to, reaches the devices of that network and the internet, and needs no rights for it. Other devices reach a board only after **Let other devices in…** on the router's card, because the computer then answers for one more address, and that needs an administrator's yes for each session. The helper takes everything back when the Simulator closes, also after a crash. Projects from before keep their own 10.10.0.1 network until the person switches this on. The router's name and password are settings, since no system gives the real password away.
+
+### A web app has a Web page in its board's tabs, with Preview and View
+
+- **Asked:** 2026-12-27, "if the user or the app detected that the user was working on a webapp via MCU - please do add an HTML Viewer (Preview and View) just like on MCU Flasher MAIN", and "the HTML Viewer should be inside the MCU Specific board and change the color of the tab since it will only visible/exist if the user was working on WEB APP via MCU."
+- **Where:** `gui/web_page.py::WebPage`, which is MCU Flasher's own viewer, `gui/web_page.py::is_web_app` and `gui/web_bundle.py::add_web_bundle`.
+- **Guard:** `selftest/test_esp32.py::check_web_page`.
+- **Ours:** the tab is the last one and blue. It is there while the board is an ESP32 and its sketch has HTML pages or starts a web server. Preview shows the project's page without a build. View shows what the running board serves, at its own address, through `sim/esp_link.py::Air.proxy`. The Web Bundle of the sketch goes into the flash as LittleFS with each build.
 
 ### The Bluetooth phone is large and lists every Bluetooth device
 

@@ -93,7 +93,8 @@ ground and what a board writes move out to the parts, and what it reads moves in
 ## Wireless
 
 - A `wifi-router` is the network that ESP32 boards join by its `ssid` and `password`. It has no wires, and passes them on to the
-  internet of this computer. A `ble-phone` finds boards by Bluetooth, see `{sim} help phone`.
+  internet of this computer. With `same_network=true` the boards get free addresses in the real network of this computer and reach
+  its devices. A `ble-phone` finds boards by Bluetooth, see `{sim} help phone`.
 
 ## Check it
 

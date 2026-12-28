@@ -21,7 +21,7 @@ from PySide6.QtWidgets import QApplication, QFileDialog, QInputDialog, QMessageB
 
 from gui import board_sketches, schematic, theme
 from gui.main_window import MainWindow
-from gui.projects import ProjectPicker, SaveProject, new_project, open_project
+from gui.projects import ProjectPicker, SaveProject, default_parent, new_project, open_project
 from main.core.cloud_sketch_service import LINK_NAME
 from main.qt.combo_popup import GlassMenu
 from gui.sketch_project import Sketch, SketchFolder, belongs
@@ -561,6 +561,30 @@ def check_picker(app, root: Path) -> None:
     picker.deleteLater()
 
 
+def check_places(app, root: Path) -> None:
+    """Saving starts in Documents, wherever the last project was. Projects that moved to Cloud/SIMULATOR stay known."""
+    from main.core.cloud_folders import organize
+
+    documents = root / "My documents"
+    documents.mkdir()
+    window = MainWindow(project=new_project(board_key="uno"))
+    try:
+        (root / "Cloud").mkdir()
+        with patch.object(SaveProject, "ask", return_value=(str(root / "Cloud"), "Robot")):
+            assert window._choose_save_project()
+    finally:
+        close(window)
+    old, new = root / "Cloud" / "Robot", root / "Cloud" / "SIMULATOR" / "Robot"
+    assert board_sketches.recent_projects()[0] == str(old)
+    with patch("gui.projects.QStandardPaths.writableLocation", return_value=str(documents)):
+        assert default_parent() == ProjectPicker()._new_parent_edit.text() == str(documents)
+        assert default_parent(sketch=True) == str(documents)
+        with patch.object(SaveProject, "exec", return_value=SaveProject.DialogCode.Accepted):
+            assert SaveProject.ask(None, "Robot") == (str(documents), "Robot")
+    assert organize(root / "Cloud", opened=lambda _folder: False) == {str(old): str(new)}
+    assert board_sketches.recent_projects()[0] == str(new) and open_project(new).folder.root == new
+
+
 def check_cloud_picker(app, root: Path) -> None:
     project = make(root, "CloudSketch")
     service = SimpleNamespace(configured=True, is_authenticated=True, account_info={"uid": "owner"},
@@ -835,7 +859,7 @@ if __name__ == "__main__":
         check_names()
         for check in (check_folder, check_flasher_link, check_original_sketch, check_board_names, check_board_folders,
                       check_old_files, check_deleting_a_board,
-                      check_picker, check_cloud_picker, check_cloud_button, check_about,
+                      check_picker, check_places, check_cloud_picker, check_cloud_button, check_about,
                       check_closing_during_scan, check_tabs, check_resources):
             root = folder / check.__name__
             root.mkdir()
