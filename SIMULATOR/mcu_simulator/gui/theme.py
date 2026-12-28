@@ -46,6 +46,11 @@ def application(arguments: list[str]) -> QApplication:
     if host.WINDOWS:
         import ctypes
         ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID(host.APP_ID)
+    try:
+        from main.qt.sketch_tools.browser import register_preview_scheme
+        register_preview_scheme()  # for the Web page of a board. Qt takes it before the application only
+    except ImportError:
+        pass  # a runtime without Qt WebEngine
     app = QApplication(arguments)
     app.setApplicationName("MCU Simulator")
     app.setOrganizationName("Naph")

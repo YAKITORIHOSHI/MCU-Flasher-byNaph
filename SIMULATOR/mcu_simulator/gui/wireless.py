@@ -10,11 +10,22 @@ from PySide6.QtWidgets import QHBoxLayout, QLabel, QLineEdit, QPushButton, QVBox
 
 from gui import theme
 from sim.bluetooth import INDICATE, NOTIFY, READ, WRITE, WRITE_FAST, uuid_name
+from sim.lan import ASKING, CLOSED, OPEN
 
 
 def open_board_page(air, uid) -> None:
-    """Open what the board's web server shows in this computer's browser."""
-    QDesktopServices.openUrl(QUrl(f"http://127.0.0.1:{air.door(uid)}/"))
+    """Open what the board's web server shows in this computer's browser: at its own address where the network reaches it."""
+    if (status := air.status.get(uid)) is None or not status.page:
+        return
+    if status.address in air.gate.ready:
+        QDesktopServices.openUrl(QUrl(page_address(status)))
+    else:
+        QDesktopServices.openUrl(QUrl(f"http://127.0.0.1:{air.door(uid, status.page)}/"))
+
+
+def page_address(status) -> str:
+    """The address of a board's page, as somebody in its network types it."""
+    return f"http://{status.address}" + (f":{status.page}/" if status.page != 80 else "/")
 
 
 def value_text(value: bytes | None) -> str:
@@ -61,6 +72,15 @@ class RouterCard(QWidget):
         self._boards = QVBoxLayout()
         self._boards.setSpacing(4)
         layout.addLayout(self._boards)
+        self.reach = QLabel()
+        self.reach.setWordWrap(True)
+        self.reach.setTextFormat(Qt.TextFormat.PlainText)
+        self.reach.setProperty("simRole", "muted")
+        layout.addWidget(self.reach)
+        self.let_in = QPushButton()
+        self.let_in.setProperty("look", "quiet")
+        self.let_in.clicked.connect(lambda: part.let_in(part.air.gate.state == CLOSED))
+        layout.addWidget(self.let_in)
         self.settings = QPushButton("Network settings…")
         self.settings.setProperty("look", "quiet")
         self.settings.setProperty("circuitEdit", True)
@@ -69,7 +89,8 @@ class RouterCard(QWidget):
 
     def refresh(self) -> None:
         part, boards = self._part, self._part.boards()
-        shown = dict(part.props), {uid: (one.address, one.page) for uid, one in boards.items()}
+        lan, gate = part.lan if part.router() else None, part.air.gate if part.air is not None else None
+        shown = dict(part.props), lan, gate and (gate.state, gate.problem, gate.ready), {uid: (one.address, one.page) for uid, one in boards.items()}
         if shown == self._shown:
             return
         self._shown = shown
@@ -78,7 +99,21 @@ class RouterCard(QWidget):
             "Switched off" if not props["on"] else part.problem or
             f"{props['ssid']} · channel {props['channel']} · {props['signal']} dBm\n"
             + (f"Password {props['password']}" if props["password"] else "Open, without a password")
+            + (f"\nIn your own network, {lan.network}\nRouter {lan.gateway}" if lan else
+               "\nThis computer has no network now, so it has one of its own" if props["same_network"] else
+               f"\nA network of its own, router {props['address'].strip()}")
             + ("" if props["internet"] else "\nNo Internet: the cable is out") + ("" if boards else "\nNo board has joined"))
+        self.let_in.setVisible(bool(lan and gate))
+        self.reach.setVisible(bool(lan and gate))
+        if lan and gate:
+            self.let_in.setText("Stop letting other devices in" if gate.state == OPEN else
+                                "Waiting for your permission…" if gate.state == ASKING else "Let other devices in…")
+            self.let_in.setEnabled(gate.state != ASKING)
+            self.let_in.setToolTip("" if gate.state == OPEN else "Your computer asks for the administrator’s permission, because "
+                                   "it answers for the boards’ addresses until you stop it or close the Simulator")
+            self.reach.setText("\n".join(filter(None, (
+                "Phones and computers in your network can open the boards’ addresses." if gate.state == OPEN else
+                "Only this Simulator reaches the boards. A phone cannot.", gate.problem))))
         _clear(self._boards)
         for uid, one in boards.items():
             row = QWidget(self)

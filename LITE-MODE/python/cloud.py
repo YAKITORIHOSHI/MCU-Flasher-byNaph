@@ -61,6 +61,12 @@ class LiteCloud:
         self._sketches = []
         self._running = threading.Lock()
 
+    def organize(self):
+        """Sketches and simulator projects have folders of their own in the Cloud folder."""
+        from main.core.cloud_folders import organize_downloads
+        with writable_here(self.download_root):
+            organize_downloads(self.download_root)
+
     @property
     def service(self):
         if self._service is None:
@@ -145,7 +151,7 @@ class LiteCloud:
         if row is None:
             raise CloudError("Refresh the Cloud list, then choose the sketch again.")
         try:
-            working = Path(service.working_directory(row["id"], row["name"]))
+            working = Path(service.working_directory(row["id"], row["name"], simulator=False))
         except CloudLocalConflict as conflict:
             # A sketch of this name is already on this computer: it opens, and is never replaced.
             self.output.send("cloud:open", {"path": conflict.root})

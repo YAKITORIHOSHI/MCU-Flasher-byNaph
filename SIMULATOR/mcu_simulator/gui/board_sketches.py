@@ -1,6 +1,7 @@
 """Which sketch each board runs: the menu on the Sketch page, and the sketches outside the project they came from."""
 
 import json
+import os
 from pathlib import Path
 
 from PySide6.QtCore import Qt
@@ -10,7 +11,9 @@ from gui import theme
 from gui.sketch_project import BoardSketch, ENTRY_EXTENSIONS, ProjectFolder, Sketch, SketchFolder
 from gui.uno_sketch import EMPTY_SKETCH, empty_sketch
 from main.core import config
+from main.core.cloud_folders import current
 from main.core.ghost_sketch import sketch_name_problem
+from main.core.project_bak import available_bak_name, ensure_bak_directory
 from sim.boards import CHIP_BOARDS
 from sim.esp32 import ESP_BOARDS
 
@@ -31,7 +34,7 @@ def recent_projects() -> list[str]:
     if (recent := _stored(RECENT, list)) is None:
         recent = [path for path in config.load_recent_projects()
                   if (Path(path) / f"{Path(path).name}.mcusim").is_file()]
-    return [path for path in recent if isinstance(path, str)]
+    return list(dict.fromkeys(current(path) for path in recent if isinstance(path, str)))
 
 
 def set_recent_projects(paths) -> None:
@@ -50,7 +53,11 @@ def remember_project(folder: ProjectFolder, sketches) -> None:
 
 def copy_of(sketch: Path) -> tuple[Path, str, str] | None:
     """The project that holds a copy of the sketch folder, the copy's name, and the digest of what was copied."""
-    row = (_stored(COPIES, dict) or {}).get(str(sketch))
+    rows = _stored(COPIES, dict) or {}
+    # What was copied from a sketch in the Cloud folder is still noted under its place from before that folder had kinds.
+    row = rows.get(str(sketch)) or next((row for path, row in rows.items() if path != current(path) == str(sketch)), None)
+    if isinstance(row, list) and row and isinstance(row[0], str):
+        row = [current(row[0]), *row[1:]]
     if isinstance(row, list) and len(row) == 3 and all(isinstance(item, str) for item in row) and Path(row[0]).is_file():
         return Path(row[0]), row[1], row[2]
     return None
@@ -71,7 +78,10 @@ def fill_menu(window, uid) -> None:
     shown = lambda text: menu.fontMetrics().elidedText(text, Qt.TextElideMode.ElideMiddle, program.sketch.sketch_button.width() - 48)
     users = {other.sketch.files.folder.root.name: name for name, other in window._programs.items()
              if other.sketch.files.folder is not None}
+    dropped = {folder.root for folder, _ in window._dropped_sketches.values()}
     for name in project.names() if project is not None else ():
+        if any(root.name == name for root in dropped):
+            continue
         owner = users.get(name)
         action = menu.addAction(shown(name if owner in (None, uid)
                                       else f"{name}   (runs on {window._short_title(owner)})"))
@@ -79,11 +89,78 @@ def fill_menu(window, uid) -> None:
         action.setChecked(owner == uid)
         action.setEnabled(owner in (None, uid))  # one folder for each board, so an edit never reaches two
         action.triggered.connect(lambda _on, name=name: _use(window, uid, name))
+    for left, sketch in window._kept_sketches.items():
+        menu.addAction(shown(Path(sketch.sketch.name).stem), lambda left=left: _use_kept(window, uid, left)).setCheckable(True)
     menu.addSeparator()
     menu.addAction("New sketch…", lambda: _new(window, uid))
     menu.addAction("Add a sketch project…", lambda: _add(window, uid))
     rename = menu.addAction("Rename…", lambda: _rename(window, uid))
     rename.setEnabled(files.folder is not None)
+
+
+def may_delete_board(window, uid) -> bool:
+    """Warn before a board goes, and ask what becomes of its sketch. Returns whether the board can go."""
+    files = window._programs[uid].sketch.files
+    files.editor.sync()
+    sketch, name = files.board_sketch(), Path(files.sketch().name).stem
+    box = QMessageBox(QMessageBox.Icon.Warning, "Delete board", f"Delete {window.scene.boards[uid].title}?", parent=window)
+    box.setInformativeText(f"It runs the sketch {name}. Keep the sketch, and another board can use it from the list on "
+                           "its Sketch page.\n\nUndo brings the board back with its sketch.")
+    keep = box.addButton("Keep the sketch", QMessageBox.ButtonRole.AcceptRole)
+    drop = box.addButton("Delete both", QMessageBox.ButtonRole.DestructiveRole)
+    box.setDefaultButton(keep)
+    box.setEscapeButton(box.addButton(QMessageBox.StandardButton.Cancel))
+    box.exec()
+    chosen = box.clickedButton()
+    box.deleteLater()
+    if chosen is keep:
+        if sketch.folder is None:
+            window._kept_sketches[uid] = sketch
+            return True
+        try:
+            sketch.folder.write(sketch.sketch)
+        except (OSError, ValueError, RuntimeError) as exc:
+            QMessageBox.warning(window, "Save sketch", str(exc))
+            return False
+        return True
+    if chosen is drop:
+        if sketch.folder is not None:
+            window._dropped_sketches[uid] = sketch.folder, None
+        return True
+    return False
+
+
+def came_back(window, uid) -> None:
+    """Undo brought a board back, so its sketch is neither left over nor deleted any more."""
+    window._kept_sketches.pop(uid, None)
+    folder, place = window._dropped_sketches.pop(uid, (None, None))
+    if place is not None and place.is_dir() and not folder.root.exists():
+        try:
+            place.rename(folder.root)
+        except OSError:
+            pass  # the next save writes its code again
+
+
+def settle_left(window) -> None:
+    """With a save: the sketches that were kept get a folder, and the deleted ones go to the project's bak folder."""
+    project = window._folder
+    for uid, left in tuple(window._kept_sketches.items()):
+        project.add(left.sketch, left.origin)
+        del window._kept_sketches[uid]
+    used = {files.folder.root for files in window._sketch_files() if files.folder is not None}
+    for uid, (folder, place) in tuple(window._dropped_sketches.items()):
+        if place is None and folder.root not in used and folder.root.parent.parent == project.root and folder.root.is_dir():
+            try:
+                place = available_bak_name(ensure_bak_directory(project.root), folder.root.name)
+                os.rename(folder.root, place)
+            except OSError:
+                continue  # in use: the next save tries again
+            window._dropped_sketches[uid] = folder, place
+
+
+def _use_kept(window, uid, left) -> None:
+    if _leave(window, uid):
+        window.set_board_sketch(uid, window._kept_sketches.pop(left))
 
 
 def _is_untouched(folder: SketchFolder) -> bool:

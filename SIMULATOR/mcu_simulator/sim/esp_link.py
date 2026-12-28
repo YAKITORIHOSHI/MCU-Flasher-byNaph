@@ -9,6 +9,8 @@ from __future__ import annotations
 import re
 import socket
 import struct
+import threading
+import time
 import zlib
 from collections import deque
 from dataclasses import dataclass
@@ -16,6 +18,7 @@ from functools import cache
 from pathlib import Path
 
 from sim.bluetooth import Ether, Phone
+from sim.lan import OPEN, Gate, Lan
 from sim.network import Host, Loop
 
 ACK, HELLO, FRAME, SCAN, JOIN, LEAVE, AP, STATION, SIGNAL, HCI, BLUETOOTH, I2C, SPI = range(13)
@@ -55,6 +58,7 @@ class Router:
     internet: bool = True
     address: str = "10.10.0.1"
     hidden: bool = False
+    lan: Lan | None = None  # the real network, when the boards are to be in the one of this computer
 
 
 @dataclass(frozen=True)
@@ -65,7 +69,7 @@ class Status:
     address: str = ""  # where this computer reaches it
     access_point: str = ""  # its own network
     bluetooth: bool = False
-    page: bool = False  # whether a web server answers there
+    page: int = 0  # the port at which a web server answers there
     peers: tuple = ()  # the boards and phones that it is connected to by Bluetooth
     searching: bool = False  # for a Bluetooth device
 
@@ -79,7 +83,10 @@ class Network:
         self.stations = []  # Radio
         self.host = None if owner else Host(air.loop, router.address, self.bssid, self.from_host, router=True,
                                             internet=router.internet, busy=self.busy,
-                                            learned=air.publish)
+                                            learned=air.publish, lan=router.lan)
+        if self.host and router.lan:
+            for radio in air.radios.values():
+                self.host.prepare(radio.mac)
 
     def record(self) -> bytes:
         name = self.router.ssid.encode()[:32]
@@ -342,7 +349,8 @@ class Radio:
 class Air:
     """Everything that the boards of one circuit reach by radio. ``status`` is for any thread to read."""
 
-    LOOK_SECONDS = 2  # between two looks for the web servers of the sketches
+    LOOK_SECONDS = 2  # between two looks for the servers of the sketches
+    PORTS = 80, 81, 443, 8080  # where one looks, beside the ports that a sketch names
 
     def __init__(self, i2c=lambda *transfer: None, spi=lambda *transfer: None, spi_readers=lambda uid: (0, False)):
         self.i2c, self.spi = i2c, spi  # the buses of the boards, which the engine carries to the parts
@@ -355,14 +363,23 @@ class Air:
         self.status = {}  # board: Status, for each one whose sketch uses the radio
         self._routers = ()
         self._doors = {}  # (board, port): a socket of this computer that leads to it
-        self._pages = set()  # the boards with a web server
+        self.ports = {}  # board: the ports that its sketch names
+        self._served = {}  # board: its ports with a server
+        self.gate = Gate(lambda: self.loop.call(self._open_ports))
+        self._entries = {}  # (address, port): the socket at which the network reaches a board, or None while it is made
         self.loop.call(self.loop.later, self.LOOK_SECONDS, self._look_for_pages)
 
     def radio(self, uid: str) -> Radio:
         """A radio for a board whose emulator is about to start."""
         radio = Radio(self, uid)
-        self.loop.call(self.radios.__setitem__, uid, radio)
+        self.loop.call(self._arrive, uid, radio)
         return radio
+
+    def _arrive(self, uid, radio) -> None:
+        self.radios[uid] = radio
+        for network in self.networks:
+            if network.owner is None:
+                network.host.prepare(radio.mac)  # so that it is there when the board asks
 
     def sync(self, parts, boards) -> None:
         """Take the routers, the phones and the boards of the circuit. It costs nothing when none of them changed."""
@@ -405,37 +422,82 @@ class Air:
         self.status = {uid: Status(*((radio.network.router.ssid, radio.network.router.uid) if radio.network else ("", "")),
                                    self._address(radio) or "",
                                    radio.access_point.router.ssid if radio.access_point else "",
-                                   radio.device is not None, uid in self._pages and self._place_of(radio) is not None,
+                                   radio.device is not None, self._page_of(uid, radio),
                                    *radio.around())
                        for uid, radio in self.radios.items() if radio.buffers}
+        self._open_ports()
+
+    def _page_of(self, uid, radio) -> int:
+        served = self._served.get(uid, ())
+        return next((port for port in (80, *self.ports.get(uid, ()), 8080) if port in served), 0) if self._place_of(radio) else 0
+
+    def _place_of(self, radio) -> tuple | None:
+        """Where this computer reaches a board: its host in the board's network, and the board's address."""
+        return next(self._places_of(radio), None)
 
     @staticmethod
-    def _place_of(radio) -> tuple | None:
-        """Where this computer reaches a board: its host in the board's network, and the board's address."""
+    def _places_of(radio):
         for network, mac in ((radio.network, radio.mac), (radio.access_point, radio.ap_mac)) if radio else ():
             if network and network.host:
                 for address, owner in network.host.known.items():
                     if owner == mac:
-                        return network.host, address
-        return None
+                        yield network.host, address
 
     def _address(self, radio) -> str | None:
         """The address at which this computer reaches a board."""
         return socket.inet_ntoa(place[1]) if (place := self._place_of(radio)) else None
 
     def _look_for_pages(self) -> None:
-        """Learn which boards have a web server, so that nobody is sent to a page that is not there.
-
-        shortcut: only port 80, where a browser looks. Add others when a sketch needs them."""
-        def heard(uid, served):
-            if served != (uid in self._pages):
-                (self._pages.add if served else self._pages.discard)(uid)
+        """Learn which boards have a server, so that nobody is sent to a page that is not there."""
+        def heard(uid, port, served):
+            known = self._served.setdefault(uid, set())
+            if served != (port in known):
+                (known.add if served else known.discard)(port)
                 self.publish()
 
         for uid, radio in self.radios.items():
             if (place := self._place_of(radio)) and not place[0].busy(place[1]):
-                place[0].knock(place[1], 80, lambda served, uid=uid: heard(uid, served))
+                for port in dict.fromkeys((*self.PORTS, *self.ports.get(uid, ()))):
+                    place[0].knock(place[1], port, lambda served, uid=uid, port=port: heard(uid, port, served))
         self.loop.later(self.LOOK_SECONDS, self._look_for_pages)
+
+    # ── the real network ─────────────────────────────────────────────────────
+    def _open_ports(self) -> None:
+        """While the gate is open, let the devices of the real network reach every server of a board at its own address."""
+        places = {}
+        for uid, radio in self.radios.items():
+            network, place = radio.network, self._place_of(radio)
+            if network and network.router.lan and place and place[0] is network.host:
+                places[socket.inet_ntoa(place[1])] = uid
+        self.gate.want(places)
+        ready = self.gate.ready if self.gate.state == OPEN else ()
+        wanted = {(address, port): uid for address, uid in places.items() if address in ready for port in self._served.get(uid, ())}
+        for key in self._entries.keys() - wanted.keys():
+            if (server := self._entries.pop(key)) is not None:
+                self.loop.drop(server)
+        for key in wanted.keys() - self._entries.keys():
+            self._entries[key] = None
+            threading.Thread(target=self._make_entry, args=(key, wanted[key]), name="esp-entry", daemon=True).start()
+
+    def _make_entry(self, key, uid) -> None:
+        server = None
+        for _ in range(8):  # Windows checks a new address for some seconds before anyone may use it
+            try:
+                server = self.gate.listen(*key)
+                server.setblocking(False)
+                break
+            except OSError:
+                time.sleep(.7)
+        self.loop.call(self._add_entry, key, uid, server)
+
+    def _add_entry(self, key, uid, server) -> None:
+        if server is None:
+            self._entries.pop(key, None)
+        elif self._entries.get(key, server) is not None:  # nobody waits for it any more
+            server.close()
+        else:
+            self._entries[key] = server
+            self.loop.watch(server, lambda: self._enter(server, uid, key[1]))
 
     def door(self, uid: str, port: int = 80) -> int:
         """A port of 127.0.0.1 that leads to a port of a board, for a browser on this computer."""
@@ -448,15 +510,60 @@ class Air:
             self.loop.call(self.loop.watch, server, lambda: self._enter(server, uid, port))
         return self._doors[uid, port].getsockname()[1]
 
+    def proxy(self, uid: str) -> int:
+        """A port of 127.0.0.1 with a SOCKS proxy that knows one board only, at its own addresses. A browser behind it
+        shows the board's page as if it was in the network, with every port that the page asks for."""
+        return self.door(uid, 0)
+
+    def _greet(self, sock, uid, heard: bytes = b"", greeted: bool = False) -> None:
+        def read():
+            nonlocal heard, greeted
+            try:
+                data = sock.recv(512)
+            except BlockingIOError:
+                return
+            except OSError:
+                data = b""
+            heard += data
+            if not data or heard[0] != 5 or len(heard) > 600:
+                self.loop.drop(sock)
+                return
+            if not greeted and len(heard) >= 2 and len(heard) >= 2 + heard[1]:
+                heard, greeted = heard[2 + heard[1]:], True
+                sock.send(b"\5\0")
+            # The address comes as four numbers or, from Chromium, as the text of it with its length before.
+            end = 4 + (4 if len(heard) < 5 or heard[3] == 1 else 1 + heard[4])
+            if not greeted or len(heard) < end + 2:
+                return
+            port = int.from_bytes(heard[end:end + 2], "big")
+            try:
+                wanted = heard[4:8] if heard[3] == 1 else socket.inet_aton(heard[5:end].decode("ascii"))
+            except (OSError, UnicodeError):
+                wanted = b""
+            radio = self.radios.get(uid)
+            places = self._places_of(radio) if heard[1] == 1 else ()
+            host = next((host for host, address in places if address == wanted), None)
+            sock.send(bytes((5, 0 if host else 4, 0, 1)) + bytes(6))
+            self.loop.watch(sock)
+            if host:
+                host.connect(sock, wanted, port)
+            else:
+                sock.close()
+
+        self.loop.watch(sock, read)
+
     def _enter(self, server, uid, port) -> None:
         sock, _ = server.accept()
         sock.setblocking(False)
-        if place := self._place_of(self.radios.get(uid)):
+        if not port:
+            self._greet(sock, uid)
+        elif place := self._place_of(self.radios.get(uid)):
             place[0].connect(sock, place[1], port)
         else:
             sock.close()
 
     def close(self) -> None:
+        self.gate.close()
         self.loop.close()
         for server in self._doors.values():
             server.close()

@@ -18,6 +18,7 @@ from PySide6.QtWidgets import (QApplication, QCheckBox, QComboBox, QHBoxLayout, 
                                QPushButton, QSizePolicy, QSplitter, QStackedWidget, QTabBar, QTabWidget, QToolTip, QVBoxLayout, QWidget)
 
 from gui import board_sketches, schematic, theme
+from gui.about import BrandMark, show_about, show_tickets
 from gui.assistant import AssistantPage
 from gui.board_tabs import BoardTabs
 from gui.build_status import BuildCard, BuildNotice
@@ -35,12 +36,13 @@ from gui.part_card import PartCard
 from gui.parts_table import PartsTable
 from gui.pins_panel import PinsPanel, pin_connections
 from gui.printout import PrintDialog, exports_folder, free_name, save_pdf
-from gui.projects import GHOST, Project, ProjectPicker, SaveProject, cloud_service, new_project, open_project
+from gui.projects import GHOST, CloudDialog, Project, ProjectPicker, SaveProject, cloud_service, new_project, open_project
 from gui.schematic_editor import HINT as SCHEMATIC_HINT, SchematicCanvas
 from gui.schematic_view import CircuitSchematic, references
 from gui.sketch_project import BoardSketch, GhostFolder, ProjectFolder, Sketch
 from gui.top_bar import ThemeToggle, TopBar, dock_icon
 from gui.uno_sketch import ArduinoSketchPanel, BuiltSketch, empty_sketch
+from gui.web_page import WebPage, is_web_app, server_ports
 from gui.wire_routes import PITCH
 from gui.wireless import open_board_page
 from main.core.constants import MONITOR_BAUD_RATES
@@ -51,10 +53,12 @@ from sim.engine import EngineThread, SimulatorEngine
 from sim.esp_link import Air
 from sim.firmware import FirmwareError
 from sim.light import DataLight
+from sim.part_files import PartFiles
 from sim.parts import create_part
 from sim.parts.basic import ResistorPart
 from sim.parts.integrated import SUPPLIES
 from sim.parts.meter import MultimeterPart
+from sim.parts.storage import CardSlot
 from sim.parts.wireless import WIRELESS
 from sim.pinhub import MCU, board_pin
 from sim.power import BoardPower
@@ -82,6 +86,7 @@ class _BoardProgram:
     baud: float | None = None  # of an Uno's serial port. An ESP32 keeps its own in esp.rates
     tx_light: DataLight = field(default_factory=DataLight)
     rx_light: DataLight = field(default_factory=DataLight)
+    web: WebPage | None = None  # while its sketch is a web app
 
 
 class EngineBridge(QObject):
@@ -146,6 +151,7 @@ class MainWindow(QMainWindow):
 
         self.engine = SimulatorEngine(usb_power=False)
         self.engine.air = Air(self._locked(self.engine.esp_i2c), self._locked(self.engine.esp_spi), self._locked(self.engine.esp_spi_readers))
+        self.engine.files = PartFiles(lambda: self._saved_folder.root if self._saved_folder is not None else None)
         self.engine.set_live(False)  # nothing has power until Play
         self.bridge = EngineBridge(self.engine, self)
         self.engine_thread = EngineThread(self.engine,
@@ -154,6 +160,8 @@ class MainWindow(QMainWindow):
         self._monaco = None  # the shared code editor, made when a sketch first shows
         self._part_boards = {}  # part id -> the boards whose Inspector shows it
         self._retired_sketches = {}
+        self._kept_sketches = {}  # deleted board: its sketch, until a save gives that a folder
+        self._dropped_sketches = {}  # deleted board: its sketch's folder to delete, and where a save moved it
         self._active_board = None
         self._targets = {}  # Uno -> the ATtiny whose sketch its Sketch and Build pages show
         self._uart_links, self._soft_lines, self._tx_pins = {}, {}, {}
@@ -249,9 +257,9 @@ class MainWindow(QMainWindow):
         # ── toolbar ──────────────────────────────────────────────────────────
         bar = self._toolbar = TopBar()
 
-        self._brand_icon = QLabel()
-        self._brand_icon.setFixedSize(26, 26)
-        self._brand_icon.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self._brand_icon = BrandMark()
+        self._brand_icon.clicked.connect(self._brand_clicked)
+        self._ticket_window = None
         bar.addWidget(self._brand_icon)
         beta = QLabel("BETA")
         beta.setObjectName("sim-beta")
@@ -264,6 +272,10 @@ class MainWindow(QMainWindow):
         self._project_btn.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
         self._project_btn.customContextMenuRequested.connect(lambda _: self.show_project_picker(native=True))
         bar.addWidget(self._project_btn)
+        self._cloud_btn = QPushButton("Cloud", bar)
+        self._cloud_btn.setToolTip("Upload, push or pull this project")
+        self._cloud_btn.clicked.connect(self.show_cloud)
+        bar.addWidget(self._cloud_btn)
         self._resources = None
         self._resources_btn = QPushButton("Resources", bar)
         self._resources_btn.clicked.connect(self._open_resources)
@@ -444,6 +456,7 @@ class MainWindow(QMainWindow):
         self._sketch_pages.addWidget(self._no_sketch)
         self._build_pages = QStackedWidget()
         self._build_pages.addWidget(self._no_sketch.build_page)
+        self._web_pages = QStackedWidget()
         self.pins_panel = PinsPanel()
         self._chip_page = ChipPage()
         self._chip_page.isp_wanted.connect(lambda: put_isp_sketch(self, self._active_board))
@@ -454,10 +467,16 @@ class MainWindow(QMainWindow):
         self._board_panel.own_changed.connect(lambda ma: self._set_own_current(self._active_board, ma))
         self._board_panel.page.clicked.connect(lambda: open_board_page(self.engine.air, self._active_board))
         for page, name in ((self._chip_page, "Program"), (self._sketch_pages, "Sketch"), (self._build_pages, "Build"), (self._serial_pages, "Serial"),
-                           (self.pins_panel, "Pins")):
+                           (self.pins_panel, "Pins"), (self._web_pages, "Web")):
             self._board_pages.addTab(page, name)
         self._board_pages.setTabToolTip(self._board_pages.indexOf(self._build_pages), "Build Console of this board")
+        self._board_pages.setTabToolTip(self._board_pages.indexOf(self._web_pages), "HTML Viewer: the sketch's page, and the one that the board serves")
         self._board_pages.setTabVisible(0, False)
+        self._board_pages.setTabVisible(self._board_pages.indexOf(self._web_pages), False)
+        self._web_timer = QTimer(self)  # a sketch that changes is looked at when the typing pauses
+        self._web_timer.setSingleShot(True)
+        self._web_timer.setInterval(350)
+        self._web_timer.timeout.connect(self._look_for_web_apps)
         self._board_pages.currentChanged.connect(lambda _index: self._refresh_live())
         self._board_pages.currentChanged.connect(lambda _index: self._show_targets())
 
@@ -510,7 +529,7 @@ class MainWindow(QMainWindow):
             shortcut.setContext(Qt.ShortcutContext.WidgetWithChildrenShortcut)
 
     def _connect_scene(self) -> None:
-        self.scene.part_deleted.connect(self._delete_part)
+        self.scene.part_deleted.connect(self._ask_delete_part)
         self.scene.part_properties.connect(self._edit_properties)
         self.scene.part_interact.connect(self._interact)
         self.scene.part_hold.connect(self._hold_button)
@@ -533,7 +552,8 @@ class MainWindow(QMainWindow):
         accent = theme.Theme.CYAN
         self.setWindowIcon(theme.sim_icon())
         self._brand_icon.setPixmap(theme.sim_icon().pixmap(24, 24))
-        for button, glyph in ((self._reset_btn, "reload"), (self._project_btn, "file"), (self._resources_btn, "package"),
+        for button, glyph in ((self._reset_btn, "reload"), (self._project_btn, "file"), (self._cloud_btn, "cloud"),
+                              (self._resources_btn, "package"),
                               (self._play_btn, "resume"), (self._pause_btn, "pause"), (self._stop_btn, "stop")):
             button.setIcon(dock_icon(glyph))
         self._print_btn.setIcon(icon("print", accent, size=16))
@@ -587,6 +607,8 @@ class MainWindow(QMainWindow):
         self._build_pages.removeWidget(program.sketch.build_page)
         program.sketch.build_page.deleteLater()
         self._serial_pages.removeWidget(program.serial)
+        self._drop_web_page(program)
+        self.engine.air.ports.pop(uid, None)
         program.sketch.deleteLater()
         program.serial.deleteLater()
 
@@ -603,12 +625,17 @@ class MainWindow(QMainWindow):
                 continue
             sketch = ArduinoSketchPanel(board_key=board.board_key)
             key, source, build, flash = self._retired_sketches.pop(uid, (None, None, None, None))
+            board_sketches.came_back(self, uid)
+            if source and source.folder and source.folder.root in {files.folder.root for files in self._sketch_files() if files.folder}:
+                source = replace(source, folder=None)  # another board took it meanwhile, and each edits its own
             source = sources.get(uid) or source or BoardSketch(empty_sketch(board.board_key, {
                 *(Path(files.sketch().name).stem for files in self._sketch_files()),
                 *(self._folder.names() if self._folder is not None else ())}))
             sketch.set_sketch(source.sketch, source.folder, source.origin)
             sketch.sketch_button.menu().aboutToShow.connect(lambda uid=uid: board_sketches.fill_menu(self, uid))
             sketch.files.secret_keys_requested.connect(self._open_secret_keys)
+            if board.esp:
+                sketch.files.edited.connect(self._web_timer.start)
             sketch.upload_requested.connect(lambda uid=uid: self._request_run((uid,), upload=True))
             sketch.compiling.connect(lambda busy, uid=uid: self._compile_changed(uid, busy))
             sketch.firmware_ready.connect(lambda path, uid=uid: self._start_compiled_firmware(uid, path))
@@ -644,6 +671,7 @@ class MainWindow(QMainWindow):
                 self._board_tabs.setTabToolTip(index, board.title)
                 if uid == active:
                     self._board_tabs.setCurrentIndex(index)
+        self._look_for_web_apps()
         self._board_row.setVisible(bool(self._programs))
         self._board_pages.setVisible(bool(self._programs))
         self._no_board.setVisible(not self._programs)
@@ -663,6 +691,7 @@ class MainWindow(QMainWindow):
         page = pages.currentWidget()
         for widget in (self._chip_page, self._sketch_pages, self._build_pages, self._serial_pages):
             pages.setTabVisible(pages.indexOf(widget), (widget is self._chip_page) == chip)
+        self._show_web_page()
         if page is not self.pins_panel and not pages.isTabVisible(pages.indexOf(page)):
             pages.setCurrentWidget(self._chip_page if chip else self._sketch_pages)
         self._show_targets()
@@ -680,6 +709,42 @@ class MainWindow(QMainWindow):
         elif edit and not self.assistant.working:  # its commands leave the person on the page that is open
             self._open_page(self._sketch_pages)
             self.sketch_panel.editor.setFocus()
+
+    def _look_for_web_apps(self) -> None:
+        """Give each ESP32 whose sketch is a web app its Web page, and take it away again when the sketch is none."""
+        for uid, program in self._programs.items():
+            if program.esp is None:
+                continue
+            sketch = program.sketch.current_sketch()
+            self.engine.air.ports[uid] = server_ports(sketch)
+            if not is_web_app(sketch):
+                self._drop_web_page(program)
+                continue
+            if program.web is None:
+                program.web = WebPage(self.engine.air, uid)
+                self._web_pages.addWidget(program.web)
+            program.web.set_sketch(sketch)
+        self._show_web_page()
+
+    def _drop_web_page(self, program) -> None:
+        if program.web is not None:
+            program.web.retire()
+            self._web_pages.removeWidget(program.web)
+            program.web.deleteLater()
+            program.web = None
+
+    def _show_web_page(self) -> None:
+        program, pages = self._programs.get(self._active_board), self._board_pages
+        web, index = program.web if program is not None else None, pages.indexOf(self._web_pages)
+        if web is not None:
+            self._web_pages.setCurrentWidget(web)
+        elif pages.currentWidget() is self._web_pages:
+            pages.setCurrentWidget(self._sketch_pages)
+        pages.setTabVisible(index, web is not None)
+        if pages.property("web") != (web is not None):  # it has a color of its own, so that nobody misses it
+            pages.setProperty("web", web is not None)
+            pages.tabBar().style().unpolish(pages.tabBar())
+            pages.tabBar().style().polish(pages.tabBar())
 
     def _show_targets(self) -> None:
         """The row above an Uno's sketch: the Uno itself, and every ATtiny on the map."""
@@ -871,6 +936,7 @@ class MainWindow(QMainWindow):
         preparing = any(session.state in ("preparing", "starting") or session._command for session in sessions)
         busy = self._compiling or preparing
         self._project_btn.setEnabled(not busy)
+        self._cloud_btn.setEnabled(not busy)
         self._play_btn.setEnabled(can_play and self._project_open and not busy)
         self._pause_btn.setEnabled(active and not paused and not preparing)
         self._stop_btn.setEnabled(active or busy)
@@ -935,7 +1001,32 @@ class MainWindow(QMainWindow):
         return self._compiling or any(program.esp and (program.esp.state in ("preparing", "starting")
                                                       or program.esp._command) for program in self._programs.values())
 
-    def show_project_picker(self, *, native=False) -> None:
+    def _brand_clicked(self, clicks: int) -> None:
+        if clicks == 1:
+            show_about(self)
+        elif clicks == 5:
+            self._ticket_window = show_tickets(self, self._ticket_window)
+
+    def show_cloud(self) -> None:
+        """The open project's Cloud. Without a project, or for another one, the project window lists them all."""
+        if self._project_picker is not None or self._project_action_busy():
+            return
+        if not self._project_open:
+            self.show_project_picker(cloud=True)
+            return
+        dialog = self._project_picker = CloudDialog(self)
+        dialog.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
+        dialog.finished.connect(lambda _: setattr(self, "_project_picker", None))
+
+        def show_all():
+            dialog.reject()
+            if self._project_picker is None:
+                self.show_project_picker(cloud=True)
+
+        dialog.panel.show_all.connect(show_all)
+        dialog.open()
+
+    def show_project_picker(self, *, native=False, cloud=False) -> None:
         if self._project_picker is not None or self._project_action_busy():
             return
         dialog = ProjectPicker(self, save=self._choose_save_project if self._save_schematic_action.isEnabled() else None)
@@ -948,6 +1039,8 @@ class MainWindow(QMainWindow):
 
         dialog.accepted.connect(choose)
         dialog.finished.connect(lambda _: setattr(self, "_project_picker", None))
+        if cloud:
+            dialog._tabs.setCurrentWidget(dialog._cloud_panel)
         if native and dialog.open_with_native_picker():
             if dialog.result() != dialog.DialogCode.Accepted:
                 dialog.reject()
@@ -1014,7 +1107,8 @@ class MainWindow(QMainWindow):
                 else:
                     self.assistant.leave(wait=True)
                     self._folder = ghost.publish(Path(chosen[0]), chosen[1], [folder for program in self._programs.values()
-                                                 for folder in (program.sketch.files.folder, program.replaced) if folder])
+                                                 for folder in (program.sketch.files.folder, program.replaced) if folder]
+                                                 + self._folders_of_deleted())
                     ghost.remove()
             except (OSError, ValueError, RuntimeError) as exc:
                 self.assistant.follow()
@@ -1050,6 +1144,7 @@ class MainWindow(QMainWindow):
         if uid == self._sketch_board:
             self._select_board(self._active_board)
         self._sync_links()
+        self._web_timer.start()
         self._update_window_title()
 
     def rename_board_sketch(self, uid, name) -> str:
@@ -1093,7 +1188,10 @@ class MainWindow(QMainWindow):
     def rename_project(self, name) -> dict:
         if self._project_action_busy() or not self._choose_save_project():
             return {"success": False, "error": "Save the project before renaming it."}
-        folders = [files.folder for files in self._sketch_files()]
+        if any(part.slot.image is not None for part in self.engine.parts.values() if isinstance(part, CardSlot)):
+            return {"success": False, "error": "Stop the simulation before renaming the project: it uses an SD card in there."}
+        folders = [files.folder for files in self._sketch_files()] + self._folders_of_deleted()
+        self._dropped_sketches = {uid: row for uid, row in self._dropped_sketches.items() if row[1] is None}
         self._drop_links()  # an open connection keeps a folder from being renamed on Windows
         self.assistant.leave(wait=True)  # and so does an assistant that works in it
         try:
@@ -1106,6 +1204,11 @@ class MainWindow(QMainWindow):
         self._project_label = name
         self._save_project()
         return {"success": True, "path": str(self._folder.root), "renamed": True}
+
+    def _folders_of_deleted(self) -> list:
+        """The sketch folders of deleted boards. Undo may need them, wherever the project goes."""
+        rows = *(row[1].folder for row in self._retired_sketches.values()), *(row[0] for row in self._dropped_sketches.values())
+        return list({id(folder): folder for folder in rows if folder and self._folder.root in folder.root.parents}.values())
 
     def _sketch_files(self) -> list:
         return [program.sketch.files for program in self._programs.values()]
@@ -1476,6 +1579,7 @@ class MainWindow(QMainWindow):
                 else:
                     files.folder.write(files.sketch())
                 files.mark_tabs()
+            board_sketches.settle_left(self)
             data = self._circuit_snapshot()
             schematic.save(self._folder.circuit, data)
         except (OSError, ValueError, RuntimeError) as exc:
@@ -1547,7 +1651,8 @@ class MainWindow(QMainWindow):
         self._frame_timer.stop()
         for uid in tuple(self._programs):
             self._close_program(uid)
-        self._retired_sketches.clear()
+        for left in (self._retired_sketches, self._kept_sketches, self._dropped_sketches):
+            left.clear()
         self._active_board = None
         self._install_scene(scene)
         self._drop_ghost_folder()
@@ -1897,6 +2002,8 @@ class MainWindow(QMainWindow):
                 self._set_status("Theme save failed", "The simulator could not write your theme preference.")
         for program in self._programs.values():
             program.sketch.refresh_theme()
+            if program.web is not None:
+                program.web.apply_theme()
         self.palette.refresh()
         self._schematic_canvas.viewport.set_colors(drawing_theme(mode))
         self._refresh_schematic()
@@ -1977,6 +2084,11 @@ class MainWindow(QMainWindow):
         if not self._programs and not keys:
             self._update_controls()
         self._queue_edit()
+
+    def _ask_delete_part(self, part_id: str) -> None:
+        """Somebody deletes a part on the map. A board takes a sketch with it, so that needs a word first."""
+        if part_id not in self.scene.boards or self.scene.editable and board_sketches.may_delete_board(self, part_id):
+            self._delete_part(part_id)
 
     def _delete_part(self, part_id: str) -> None:
         if not self.scene.editable:
@@ -2299,6 +2411,10 @@ class MainWindow(QMainWindow):
             lock.release()
         self.diagnostics.watch(alerts, references(self.scene) if alerts else {})
 
+        for uid, program in self._programs.items():
+            if program.web is not None:
+                program.web.refresh(program.web.isVisibleTo(self) and self.isVisible(), self.engine.air.status.get(uid))
+
         now = time.monotonic()
         elapsed = now - self._perf["t"]
         if elapsed >= 0.75:
@@ -2439,6 +2555,8 @@ class MainWindow(QMainWindow):
         self.assistant.shut_down()
         if self._resources is not None:
             self._resources.shut_down()
+        if self._ticket_window is not None:
+            self._ticket_window.close()
         if self._monaco is not None:
             self._monaco.retire()
         for uid in tuple(self._programs):

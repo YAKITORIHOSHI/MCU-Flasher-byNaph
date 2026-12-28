@@ -312,6 +312,8 @@ def stylesheet(name: str | None = None) -> str:
               f" border-bottom-color: {t['button_floor']};")
     pill = (f"background: {t['pill']}; color: {bright}; border: 1px solid {t['pill_rim']};"
             f" border-top-color: {t['pill_spec']}; border-bottom-color: {t['pill_floor']};")
+    web, web_on = ("#0a6cb4", "#ffffff") if light(name) else ("#62c4ff", "#06151f")
+    web_sheet, web_rim = ("rgba(10, 108, 180, 30)", "rgba(10, 108, 180, 90)") if light(name) else ("rgba(98, 196, 255, 34)", "rgba(98, 196, 255, 100)")
     sunken = (f"background: {t['well']}; border: 1px solid {t['rim']}; border-top-color: {t['well_top']};"
               f" border-bottom-color: {t['well_floor']};")
     off = (f"background: {t['button_disabled_liquid']}; color: {t['disabled_ink']};"
@@ -454,6 +456,10 @@ QTabWidget#workspace-tabs QTabWidget#sim-board-pages QTabBar::tab:hover:!selecte
     background: {t['hover']}; }}
 QTabWidget#workspace-tabs QTabWidget#sim-board-pages QTabBar::tab:selected {{ background: {t['sunk']}; color: {bright};
     border: 1px solid {t['sunk']}; border-top-color: {t['groove']}; border-bottom-color: {t['ridge']}; }}
+QTabWidget#workspace-tabs QTabWidget#sim-board-pages[web="true"] > QTabBar::tab:last {{ color: {web}; background: {web_sheet};
+    border: 1px solid {web_rim}; }}
+QTabWidget#workspace-tabs QTabWidget#sim-board-pages[web="true"] > QTabBar::tab:last:selected {{ color: {web_on}; background: {web};
+    border: 1px solid {web}; }}
 QTabBar#sim-board-tabs, QTabBar#sim-file-tabs {{ background: transparent; }}
 QScrollArea#sim-board-scroll {{ background: transparent; border: none; }}
 QScrollArea#sim-board-scroll QScrollBar:horizontal {{ height: 10px; }}

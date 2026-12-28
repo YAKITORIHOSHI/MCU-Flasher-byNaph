@@ -14,14 +14,14 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 os.environ.setdefault("MCU_SIM_EDITOR", "plain")
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from PySide6.QtCore import QSettings, Qt
+from PySide6.QtCore import QPointF, QSettings, Qt, QTimer
 from PySide6.QtGui import QCursor
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QFileDialog, QInputDialog, QMessageBox, QPushButton
 
 from gui import board_sketches, schematic, theme
 from gui.main_window import MainWindow
-from gui.projects import ProjectPicker, SaveProject, new_project, open_project
+from gui.projects import ProjectPicker, SaveProject, default_parent, new_project, open_project
 from main.core.cloud_sketch_service import LINK_NAME
 from main.qt.combo_popup import GlassMenu
 from gui.sketch_project import Sketch, SketchFolder, belongs
@@ -333,6 +333,71 @@ def check_board_folders(app, root: Path) -> None:
     assert open_project(folder / "sketches" / "Receiver").folder.root == folder, "A sketch inside opens its project"
 
 
+def check_deleting_a_board(app, root: Path) -> None:
+    """A board on the map goes only after a question about its sketch. A kept sketch can run on another board."""
+    window = MainWindow(project=new_project(board_key="uno"))
+    asked = []
+
+    def answer(label):
+        def press():
+            box = QApplication.activeModalWidget()
+            asked.append(f"{box.text()} {box.informativeText()}")
+            next(button for button in box.buttons() if button.text().replace("&", "") == label).click()
+        QTimer.singleShot(0, press)
+
+    def menu(uid):
+        board_sketches.fill_menu(window, uid)
+        return {action.text(): action for action in window._programs[uid].sketch.sketch_button.menu().actions() if action.text()}
+
+    def delete(uid, label):
+        window._history_timer.stop()
+        window._record_edit()
+        answer(label)
+        window.scene.part_deleted.emit(uid)
+        window._record_edit()
+
+    try:
+        window.show()
+        first, second = MCU, window.scene.add_board("esp32", QPointF(900, 0))
+        window._sync_programs()
+        window._programs[first].sketch.editor.setPlainText(MAIN + "// first\n")
+        delete(first, "Cancel")
+        assert first in window._programs and "Arduino Uno" in asked[-1] and "Arduino-UNO-R3" in asked[-1], asked
+
+        # In a project without a folder the sketch waits in the list.
+        delete(first, "Keep the sketch")
+        assert first not in window._programs
+        window._undo_edit()
+        assert first in window._programs and not window._kept_sketches
+        delete(first, "Keep the sketch")
+        menu(second)["Arduino-UNO-R3"].trigger()
+        assert "// first" in window._programs[second].sketch.current_sketch().text and not window._kept_sketches
+        with patch.object(SaveProject, "ask", return_value=(str(root), "Boards")):
+            assert window._choose_save_project()
+        sketches = root / "Boards" / "sketches"
+        assert [path.name for path in sketches.iterdir()] == ["Arduino-UNO-R3"]
+
+        # Kept and never used again: a save gives it a folder.
+        third = window.scene.add_board("uno", QPointF(0, 900))
+        window._sync_programs()
+        name = Path(window._programs[third].sketch.current_sketch().name).stem
+        delete(third, "Keep the sketch")
+        assert window._choose_save_project() and (sketches / name).is_dir() and name in menu(second)
+
+        # Deleted with its board: gone from the list at once, and in the bak folder after a save. Undo brings both back.
+        delete(second, "Delete both")
+        assert (sketches / "Arduino-UNO-R3").is_dir(), "Nothing moves before a save"
+        assert window._choose_save_project() and not (sketches / "Arduino-UNO-R3").exists()
+        assert "// first" in (root / "Boards" / "bak" / "Arduino-UNO-R3" / "Arduino-UNO-R3.ino").read_text()
+        window._undo_edit()
+        assert (sketches / "Arduino-UNO-R3" / "Arduino-UNO-R3.ino").is_file() and window._choose_save_project()
+        assert "// first" in window._programs[second].sketch.current_sketch().text
+        opened = open_project(root / "Boards")
+        assert not opened.note and [board.folder.root.name for board in opened.sketches.values()] == ["Arduino-UNO-R3"]
+    finally:
+        close(window)
+
+
 def check_old_files(app, root: Path) -> None:
     """Every .mcusim from before projects had their own folder still opens, and stays as it is."""
     sketch = make(root, "Older")
@@ -496,6 +561,30 @@ def check_picker(app, root: Path) -> None:
     picker.deleteLater()
 
 
+def check_places(app, root: Path) -> None:
+    """Saving starts in Documents, wherever the last project was. Projects that moved to Cloud/SIMULATOR stay known."""
+    from main.core.cloud_folders import organize
+
+    documents = root / "My documents"
+    documents.mkdir()
+    window = MainWindow(project=new_project(board_key="uno"))
+    try:
+        (root / "Cloud").mkdir()
+        with patch.object(SaveProject, "ask", return_value=(str(root / "Cloud"), "Robot")):
+            assert window._choose_save_project()
+    finally:
+        close(window)
+    old, new = root / "Cloud" / "Robot", root / "Cloud" / "SIMULATOR" / "Robot"
+    assert board_sketches.recent_projects()[0] == str(old)
+    with patch("gui.projects.QStandardPaths.writableLocation", return_value=str(documents)):
+        assert default_parent() == ProjectPicker()._new_parent_edit.text() == str(documents)
+        assert default_parent(sketch=True) == str(documents)
+        with patch.object(SaveProject, "exec", return_value=SaveProject.DialogCode.Accepted):
+            assert SaveProject.ask(None, "Robot") == (str(documents), "Robot")
+    assert organize(root / "Cloud", opened=lambda _folder: False) == {str(old): str(new)}
+    assert board_sketches.recent_projects()[0] == str(new) and open_project(new).folder.root == new
+
+
 def check_cloud_picker(app, root: Path) -> None:
     project = make(root, "CloudSketch")
     service = SimpleNamespace(configured=True, is_authenticated=True, account_info={"uid": "owner"},
@@ -511,14 +600,19 @@ def check_cloud_picker(app, root: Path) -> None:
     picker._tabs.setCurrentWidget(cloud)
     picker.show()
     for _ in range(200):
-        if cloud._open_btn.isEnabled():
+        if cloud._sketches.count():
             break
         QTest.qWait(20)
+    assert cloud._sketches.count() and not cloud._sketches.selectedItems() and not cloud._open_btn.isEnabled(), \
+        "Nothing is chosen until the person chooses it"
+    cloud._sketches.setCurrentRow(0)
     assert cloud._open_btn.isEnabled(), cloud._status.text()
     listed = lambda: [cloud._sketches.item(row).text().splitlines()[0] for row in range(cloud._sketches.count())]
     assert (listed(), cloud._open_btn.text()) == (["Robot"], "Open project")
     cloud._sections.setCurrentIndex(1)
     assert (listed(), cloud._open_btn.text()) == (["CloudSketch"], "Open sketch")
+    assert not cloud._open_btn.isEnabled()
+    cloud._sketches.setCurrentRow(0)
     cloud._open_btn.click()
     for _ in range(200):
         if not picker.isVisible():
@@ -526,6 +620,94 @@ def check_cloud_picker(app, root: Path) -> None:
         QTest.qWait(20)
     assert picker.result() and picker.project.label == "CloudSketch", cloud._status.text()
     picker.deleteLater()
+
+
+def check_about(app, root: Path) -> None:
+    """One click on the icon in the top bar tells who made it, and five open the developer's tickets."""
+    window = MainWindow(project=new_project(board_key="uno"))
+    window.show()
+
+    def click(times):
+        for _ in range(times):
+            QTest.mouseClick(window._brand_icon, Qt.MouseButton.LeftButton)
+        QTest.qWait(1000)
+
+    try:
+        click(1)
+        box = QApplication.activeModalWidget()
+        text = box.text() + box.informativeText()
+        assert all(word in text for word in ("MCU Simulator", "Developer", "Naphtali Williams F. Go", "Credits", "Disclaimer")), text
+        if folder := os.environ.get("MCU_SIM_SHOTS"):
+            box.grab().save(f"{folder}/about.png")
+        box.close()
+        click(3)
+        assert QApplication.activeModalWidget() is None and window._ticket_window is None
+        with patch("main.qt.owner_ticket_dialog.OwnerTicketDialog._initialize_service"):  # no network in a test
+            click(5)
+        tickets = window._ticket_window
+        assert tickets is not None and tickets.isVisible() and "ticket" in tickets.windowTitle().lower()
+        tickets.close()
+        click(5)
+        assert window._ticket_window is tickets and tickets.isVisible(), "The same window comes back"
+    finally:
+        close(window)
+    assert not tickets.isVisible(), "It closes with the Simulator's window"
+
+
+def check_cloud_button(app, root: Path) -> None:
+    """Upload an unsaved project from the top bar, then push and pull it there."""
+    uploaded, pushed = [], []
+
+    def upload(source, name="", **_options):
+        uploaded.append(Path(source))
+        return {"id": "robot", "name": name or Path(source).name, "revision": 1, "language": "Simulator project"}
+
+    def pull(_sketch, destination=None, **_options):
+        (Path(destination) / LINK_NAME).write_text(json.dumps({
+            "schema": 1, "uid": "owner", "provider": "test", "sketch_id": "robot", "revision": 1, "name": "Robot",
+            "files": []}))
+        return Path(destination)
+
+    service = SimpleNamespace(configured=True, is_authenticated=True, account_info={"uid": "owner"},
+                              secure_storage_status=(False, "Unavailable"), check_connection=lambda: True,
+                              list_sketches=lambda **_kwargs: [], saved_login=lambda: None, upload_project=upload,
+                              pull_project=pull, sketch=lambda _id: {"id": "robot", "name": "Robot", "revision": 1},
+                              push_project=lambda source, *_args, **_options: pushed.append(Path(source)) or {
+                                  "id": "robot", "name": "Robot", "revision": 2})
+    with patch("gui.projects.cloud_service", return_value=service):
+        window = MainWindow(project=new_project(board_key="uno"))
+        window.show()
+        try:
+            window._cloud_btn.click()
+            dialog = window._project_picker
+            panel, wait = dialog.panel, lambda ready: [QTest.qWait(20) for _ in range(200) if not ready()]
+            wait(lambda: panel._upload_btn.isEnabled())
+            shown = [button.text() for button in panel.findChildren(QPushButton) if button.isVisible()]
+            assert "Upload project" in shown and "All cloud projects…" in shown and "Push changes" not in shown, shown
+            assert not panel._sketches.isVisible()
+            with patch("gui.main_window.SaveProject.ask", return_value=None):
+                panel._upload_btn.click()
+                assert not uploaded, "Nothing is uploaded before the project has a folder"
+            with patch("gui.main_window.SaveProject.ask", return_value=(str(root), "Robot")):
+                panel._upload_btn.click()
+            wait(lambda: panel._push_btn.isVisible() and panel._push_btn.isEnabled())
+            assert uploaded == [root / "Robot"] and panel._push_btn.isEnabled(), panel._status.text()
+            assert not panel._upload_btn.isVisible()
+            if folder := os.environ.get("MCU_SIM_SHOTS"):
+                window.grab().save(f"{folder}/cloud-window.png")
+                dialog.grab().save(f"{folder}/cloud-dialog.png")
+            panel._push_btn.click()
+            wait(lambda: pushed and not panel._busy)
+            assert pushed == [root / "Robot"], panel._status.text()
+            panel._open_btn.click()
+            picker = window._project_picker
+            assert picker is not dialog and picker._tabs.currentWidget() is picker._cloud_panel
+            wait(lambda: not picker._is_busy())
+            picker.reject()
+            assert window._project_picker is None
+        finally:
+            close(window)
+        app.processEvents()
 
 
 def check_closing_during_scan(app, _root) -> None:
@@ -676,8 +858,8 @@ if __name__ == "__main__":
         theme.apply_application_theme(app)
         check_names()
         for check in (check_folder, check_flasher_link, check_original_sketch, check_board_names, check_board_folders,
-                      check_old_files,
-                      check_picker, check_cloud_picker,
+                      check_old_files, check_deleting_a_board,
+                      check_picker, check_places, check_cloud_picker, check_cloud_button, check_about,
                       check_closing_during_scan, check_tabs, check_resources):
             root = folder / check.__name__
             root.mkdir()

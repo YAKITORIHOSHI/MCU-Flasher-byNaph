@@ -802,9 +802,11 @@ def get_project_remembered_board(project_dir: str) -> str:
     if not project_dir:
         return ""
     try:
+        from main.core.cloud_folders import before
         data = _load_raw_config()
         p_str = str(Path(project_dir).resolve())
-        return data.get("shared", {}).get("project_board_map", {}).get(p_str, "") or data.get("shared", {}).get("selected_board", "")
+        boards = data.get("shared", {}).get("project_board_map", {})
+        return boards.get(p_str, "") or boards.get(before(p_str), "") or data.get("shared", {}).get("selected_board", "")
     except Exception:
         return ""
 
@@ -831,8 +833,12 @@ def load_recent_projects() -> list[str]:
     recent = data.get("shared", {}).get("recent_projects", [])
     valid_recent = []
     changed = False
+    from main.core.cloud_folders import current
     for p in recent:
         try:
+            place = current(p)  # a cloud sketch may have moved to Cloud/SKETCH since
+            changed = changed or place != p
+            p = place
             if Path(p).is_dir() and not is_application_codebase_dir(p):
                 valid_recent.append(p)
             else:

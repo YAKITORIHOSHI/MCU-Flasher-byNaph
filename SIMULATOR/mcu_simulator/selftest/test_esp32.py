@@ -585,6 +585,96 @@ def esp_window(key):
     return app, window
 
 
+def check_web_page(key) -> None:
+    """A web app: its page comes from the Web Bundle, the board joins the network of this computer, and the Web page of the
+    board shows Preview before Play and the running page, which switches the LED, after it."""
+    from sim import lan
+    from sim.pinhub import MCU
+    os.environ.setdefault("QTWEBENGINE_CHROMIUM_FLAGS", "--no-sandbox --disable-gpu")
+    from gui import theme  # finds MCU Flasher's modules
+    from main.qt.sketch_tools.browser import register_preview_scheme
+    register_preview_scheme()
+    assert theme.QApplication.instance() is None, "Qt takes the scheme before the application only"
+    app, window = esp_window(key)
+    from PySide6.QtCore import QPointF
+    home = lan.Lan("10.77.8.2", "10.77.8.1", 24, "test")
+    lan.current, lan.is_taken = (lambda: home), (lambda name: False)
+    shots = os.environ.get("MCU_SIM_SHOTS")
+
+    def until(condition, seconds=20):
+        deadline = time.monotonic() + seconds
+        while not condition():
+            assert time.monotonic() < deadline, (window.engine.air.status, program.serial.view.toPlainText()[-500:], program.sketch.console.toPlainText()[-2000:],
+                                                 web and (viewer.status.text(), viewer.address.text()))
+            app.processEvents()
+            time.sleep(.005)
+
+    def ask(script):
+        found = []
+        viewer.live.browser_page.runJavaScript(script, found.append)
+        until(lambda: found)
+        return found[0]
+
+    program, pages, web = window._programs[MCU], window._board_pages, None
+    tab = pages.indexOf(window._web_pages)
+    try:
+        assert not pages.isTabVisible(tab), "An ordinary sketch has no Web page"
+        window._add_part("wifi-router", QPointF(400, 0))
+        source = program.sketch.current_sketch()
+        program.sketch.set_sketch(type(source)(r'''#include <WiFi.h>
+#include <WebServer.h>
+#include <LittleFS.h>
+WebServer server(80), second(8123);
+void setup() {
+  Serial.begin(115200);
+  Serial.println(LittleFS.begin(false) ? "files" : "no files");
+  WiFi.begin("Simulator", "12345678");
+  while (WiFi.status() != WL_CONNECTED) delay(50);
+  server.on("/api/led", [] { server.send(200, "text/plain", "on"); });
+  server.on("/", [] { File page = LittleFS.open("/index.html", "r"); server.streamFile(page, "text/html"); page.close(); });
+  server.serveStatic("/", LittleFS, "/");
+  second.on("/", [] { second.sendHeader("Access-Control-Allow-Origin", "*"); second.send(200, "text/plain", "second"); });
+  server.begin(); second.begin();
+  Serial.printf("http://%s via %s\n", WiFi.localIP().toString().c_str(), WiFi.gatewayIP().toString().c_str());
+}
+void loop() { server.handleClient(); second.handleClient(); }
+''', source.name, {
+            "data/index.html": '<!doctype html><title>Lamp</title><link rel="stylesheet" href="style.css"><h1>Lamp <span id=s>?</span></h1><script src="app.js"></script>',
+            "data/style.css": "h1 { color: rgb(1, 2, 3) }",
+            "data/app.js": "fetch('/api/led').then(r => r.text()).then(t => document.getElementById('s').textContent = t)"}))
+        window._look_for_web_apps()
+        web = program.web
+        assert pages.isTabVisible(tab) and window.engine.air.ports[MCU] == (80, 8123), str(window.engine.air.ports)
+        viewer = web.viewer
+        window._open_page(window._web_pages)
+        until(lambda: viewer.preview is not None and viewer.has_preview)
+        assert viewer.page_picker.count() == 1 and "rgb(1, 2, 3)" in viewer._rendered, "Preview has the style and the script in place"
+        if shots:
+            [app.processEvents() or time.sleep(.01) for _ in range(150)]
+            window.grab().save(shots + "/preview.png")
+        window._play_btn.click()
+        until(lambda: "http://" in program.serial.view.toPlainText(), 300)
+        assert "The Web Bundle is in the board" in program.sketch.console.toPlainText(), program.sketch.console.toPlainText()
+        log = program.serial.view.toPlainText()
+        address = re.search(r"http://(10\.77\.8\.\d+) via 10\.77\.8\.1\b", log)
+        assert address and "no files" not in log, log
+        until(lambda: viewer.view_button.isChecked() and viewer.status.text() == "Device controls enabled", 30)
+        assert viewer.address.text() == address[0].split()[0] + "/", viewer.address.text()
+        until(lambda: ask("document.getElementById('s').textContent") == "on")
+        assert ask("getComputedStyle(document.querySelector('h1')).color") == "rgb(1, 2, 3)" and ask("location.host") == address[1]
+        ask("fetch('http://' + location.host + ':8123/').then(r => r.text()).then(t => window.other = t); 1")
+        until(lambda: ask("window.other || ''") == "second")
+        if shots:
+            [app.processEvents() or time.sleep(.01) for _ in range(100)]
+            window.grab().save(shots + "/view.png")
+        window._stop_btn.click()
+        until(lambda: viewer.live is None and "no page" in viewer.status.text())
+        print(f"{ESP_BOARDS[key].label}: a web app from its Web Bundle, in Preview and at its address in the network")
+    finally:
+        window._saved_schematic = window._circuit_snapshot()
+        window.close()
+
+
 def check_card_and_touch(key) -> None:
     """A 2.8" board with its screen, touch layer and SD card on one bus: the sketch reads and writes files, tells what the
     screen says of itself, and draws where a finger is. The card has the files again after Stop."""
@@ -772,3 +862,5 @@ if __name__ == "__main__":
         check_card_and_touch(key)
     for key in (name for name in ESP_BOARDS if "--pixels" in sys.argv or f"--pixels={name}" in sys.argv):
         check_pixels(key)
+    for key in (name for name in ("esp32", "esp32s3") if "--web" in sys.argv or f"--web={name}" in sys.argv):
+        check_web_page(key)

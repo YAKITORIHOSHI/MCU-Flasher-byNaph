@@ -24,6 +24,7 @@ from gui.board_tabs import BoardTabs
 from gui.build_cache import Firmware, Workspace
 from gui.code_editor import CodeEditor
 from gui.sketch_project import ENTRY_EXTENSIONS, BoardSketch, Sketch, is_web_bundle_file
+from gui.web_bundle import add_web_bundle
 from main.core import secret_keys
 from main.core.file_utils import ORGANIZED_FOLDERS, WEB_FOLDER, get_sketch_files_fast, is_app_instruction_note
 from main.core.sketch_project import duplicate_main_message
@@ -47,7 +48,7 @@ def empty_sketch(board_key, taken=()) -> Sketch:
 
 
 RADIO_FILE = "src/mcu_simulator/link.c"
-ROOMY = "PartitionScheme=huge_app"
+ROOMY = ",PartitionScheme=huge_app"  # Arduino CLI cannot join --board-options to a board that has options already
 # The core's own link options without the one that warns about sections at every build.
 MICROBIT_LINK = "-mcpu={build.mcu} -mthumb -Wl,--cref -Wl,--check-sections -Wl,--gc-sections -Wl,--unresolved-symbols=report-all"
 
@@ -644,6 +645,8 @@ class ArduinoSketchPanel(QWidget):
                 fqbn = "esp32:esp32:" + self.board.machine
                 if self.board.machine != "esp32":
                     fqbn += ":CDCOnBoot=default"
+                else:  # with four data lines, the emulator loses the first byte of everything that a sketch reads from flash
+                    fqbn += ":FlashMode=dio"
                 core_source = env.value("ARDUINO_DIRECTORIES_DATA")
                 platforms = Path(core_source).glob("packages/esp32/hardware/esp32/*")
             elif tiny:
@@ -674,6 +677,7 @@ class ArduinoSketchPanel(QWidget):
             image = root / self._firmware_name()
             if (report := self._stored.restore(image)) is not None:
                 self._append(f"{report.strip()}\n\nThis sketch was already compiled, so that build is used.\n")
+                self._add_web_bundle(image)
                 self.firmware_ready.emit(str(image))
                 self._release()
                 return
@@ -717,10 +721,8 @@ class ArduinoSketchPanel(QWidget):
         self._process.setWorkingDirectory(str(sketch))
         # An ESP32's first build with WiFi and Bluetooth takes minutes on a slow computer.
         self._deadline.start(900_000 if self.board else 180_000)
-        arguments = ["compile", "--config-file", str(config), "--fqbn", fqbn,
+        arguments = ["compile", "--config-file", str(config), "--fqbn", fqbn + ROOMY * bool(self._roomy),
                      "--jobs", str(jobs), "--no-color", "--build-path", str(root / "build")]
-        if self._roomy:
-            arguments.extend(("--board-options", ROOMY))
         if secret_flags:
             for language in ("cpp", "c"):
                 arguments.extend(("--build-property", f"compiler.{language}.extra_flags={secret_flags}"))
@@ -744,6 +746,11 @@ class ArduinoSketchPanel(QWidget):
                          str(hardware), program, *arguments]
             program = sys.executable
         self._process.start(program, arguments)
+
+    def _add_web_bundle(self, firmware: Path) -> None:
+        if self.board:
+            folder = self.files.folder or self.files.origin
+            self._append(add_web_bundle(firmware, self._compile_source.all(), folder.root if folder is not None else None))
 
     def _firmware_name(self) -> str:
         return f"{self._compile_source.name}.{'merged.bin' if self.board else 'hex'}"
@@ -771,7 +778,9 @@ class ArduinoSketchPanel(QWidget):
             self._append("\nThe sketch needs more room than the usual 1.25 MB, as WiFi and Bluetooth together do. It is compiled "
                          "again with the partitions Huge APP (3 MB, no OTA). Choose them for the real board as well.\n\n")
             self._deadline.start()
-            self._process.start(self._process.program(), [*self._process.arguments(), "--board-options", ROOMY])
+            arguments = self._process.arguments()
+            arguments[arguments.index("--fqbn") + 1] += ROOMY
+            self._process.start(self._process.program(), arguments)
             return
         if finished and code != 0 and not self._retried and "libsdetect.d: No such file" in self._report:
             # On Windows, Arduino CLI can look into a library before it has made the folder for what it finds there.
@@ -798,6 +807,7 @@ class ArduinoSketchPanel(QWidget):
                     if self._workspace is not None:
                         # The next build reuses this folder, so the board gets its own copy.
                         firmware = Path(shutil.copy(firmware, self._scratch.name))
+                    self._add_web_bundle(firmware)
                     self.firmware_ready.emit(str(firmware))
                 else:
                     self._append(f"\nArduino CLI returned no {self._firmware_name()} for {self.board_name}.\n")

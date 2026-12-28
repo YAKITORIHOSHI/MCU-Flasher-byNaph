@@ -749,11 +749,13 @@ def number_field(kind):
 
 
 class FolderField(QLineEdit):
-    """A folder or drive to type or to choose. Empty stands for the usual one."""
+    """A folder or drive to type or to choose. Empty stands for the ``usual`` one."""
 
-    def __init__(self, folder: str):
+    def __init__(self, folder: str, usual: Path):
         super().__init__(folder)
-        self.setPlaceholderText(str(default_folder()))
+        self._usual = usual
+        self.setPlaceholderText(str(usual))
+        self.setToolTip(f"Empty: {usual}")
         browse = self.addAction(icon("project", theme.muted_color(), size=16), QLineEdit.ActionPosition.TrailingPosition)
         browse.setToolTip("Choose a drive or folder")
         browse.triggered.connect(self._browse)
@@ -764,7 +766,7 @@ class FolderField(QLineEdit):
         self.setPlaceholderText(self.fontMetrics().elidedText(str(default_folder()), Qt.TextElideMode.ElideLeft, self.width() - 44))
 
     def _browse(self) -> None:
-        start = self.text().strip() or str(default_folder().parent)
+        start = self.text().strip() or str(next(place for place in (self._usual, *self._usual.parents) if place.is_dir()))
         chosen = QFileDialog.getExistingDirectory(self.window(), "Keep the card's file in", start)
         if chosen:
             self.setText(chosen)
@@ -809,7 +811,7 @@ class NoteField(QPlainTextEdit):
         self.editingFinished.emit()
 
 
-def property_editor(pd, current) -> QWidget:
+def property_editor(pd, current, part=None) -> QWidget:
     """The field for one property of a part, with its value now."""
     if pd.ptype == "choice":
         editor = QComboBox()
@@ -828,7 +830,7 @@ def property_editor(pd, current) -> QWidget:
     elif pd.ptype == "note":
         editor = NoteField(str(current))
     elif pd.ptype in ("str", "folder"):
-        editor = FolderField(str(current)) if pd.ptype == "folder" else QLineEdit(str(current))
+        editor = FolderField(str(current), part.usual_folder()) if pd.ptype == "folder" else QLineEdit(str(current))
         editor.setMaxLength(TEXT_LIMIT)
     else:
         editor = number_field(QDoubleSpinBox)
@@ -886,7 +888,7 @@ class PropertyDialog(QDialog):
         self.values: dict = {}
         for name, pd in sorted(part.prop_defs().items(), key=lambda kv: kv[1].label):
             current = part.props.get(name, pd.default)
-            editor = property_editor(pd, current)
+            editor = property_editor(pd, current, part)
             form.addRow(pd.label, editor)
             self._editors[name] = (pd, editor)
         for name in part.LEADS:

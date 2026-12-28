@@ -14,7 +14,8 @@ from tempfile import TemporaryDirectory
 
 from test_new_parts import FREQ, G, MCU, V, bench, near, out, programmed, settle
 
-from sim.parts import CATALOG
+from sim.engine import SimulatorEngine
+from sim.parts import CATALOG, create_part
 from sim.parts.neopixels import NEOPIXELS
 from sim.parts.probes import GAS_SERIES
 
@@ -371,6 +372,58 @@ def test_sd_card():
         finally:
             shutil.disk_usage = real
             card.close()
+
+
+def test_part_files():
+    """A project holds its cards. An unsaved one uses the reserve, and what it made there moves in with the first use."""
+    from sim import card_image
+    from sim.part_files import PartFiles
+    from sim.parts import storage
+    usual = card_image.default_folder
+    with TemporaryDirectory() as place:
+        reserve, project, saved = Path(place, "reserve"), Path(place, "Robot"), []
+        reserve.mkdir()
+        project.mkdir()
+        storage.default_folder = lambda: reserve
+        try:
+            engine = SimulatorEngine()
+            engine.files = PartFiles(lambda: saved[0] if saved else None)
+            part = create_part("sd-card", "c", {"card": "notes"})
+            engine.add_part(part)
+            slot = part.slot
+
+            def card(mark=None):
+                slot.insert()
+                assert slot.image is not None, slot.problem
+                if mark:
+                    slot.image.write(9000, mark * 512)
+                found = slot.image.path, slot.image.read(9000)[:1]
+                slot.eject()
+                return found
+
+            image = "notes 4 GB.img"
+            assert card(b"a") == (reserve / image, b"a") and part.usual_folder() == reserve
+            saved.append(project)
+            home = project / ".components" / "sd_card"
+            assert part.usual_folder() == home and not home.exists(), "Nothing is made before a card is used"
+            assert card() == (home / image, b"a") and not (reserve / image).exists(), "Its own card moved in"
+
+            # A card from before projects held theirs is copied, since another project may use it.
+            (home / image).replace(reserve / image)
+            engine.files._made.clear()
+            assert card(b"b") == (home / image, b"b") and (reserve / image).is_file()
+            assert [path.name for path in home.iterdir()] == [image]
+            assert card() == (home / image, b"b"), "The project's own card stays"
+
+            # The project was moved, or came from Windows: its own folder, written out, is still its own folder.
+            for old in str(Path(place, "Old name", ".components", "sd_card")), r"C:\Users\me\Robot\.components\sd_card":
+                part.set_prop("folder", old)
+                assert card() == (home / image, b"b"), old
+            part.set_prop("folder", str(Path(place, "gone")))
+            slot.insert()
+            assert "is not there" in slot.problem
+        finally:
+            storage.default_folder = usual
 
 
 def test_touch_tft():

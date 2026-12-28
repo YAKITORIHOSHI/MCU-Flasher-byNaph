@@ -39,7 +39,7 @@ On Windows the Python is `python.exe` in the local runtime named by `sim/host.py
 | `selftest/test_solver.py` | The circuit solver against the answers of spice-lite in `selftest/spice_reference.json`, diodes in series, and how many tries a supply's limit takes | Python only |
 | `selftest/test_diagnostics.py` | What Diagnostics finds, and that it is silent about circuits that work, then its tab | Python, and PySide6 for the tab |
 | `selftest/test_graphics_card.py` | The map drawn by the graphics card against the one drawn by the processor | PySide6. On Linux `xvfb-run`, which gives it a hidden screen. On Windows it opens a window |
-| `selftest/test_radio.py` | The ESP32's WiFi, Bluetooth, I2C and SPI link: the router's network, two boards and the phone | Python only. It uses sockets of this computer and no internet |
+| `selftest/test_radio.py` | The ESP32's WiFi, Bluetooth, I2C and SPI link: the router's network, a stand-in for the real one, two boards and the phone | Python only. It uses sockets of this computer and no internet |
 | `selftest/test_bootstrap.py` | Setup: updates, checksums, repair, refused systems, shipped files | Python only |
 | `selftest/test_assistant.py` | The AI tab: the commands of an assistant, its instructions, and what it may not do | PySide6 and Arduino CLI |
 | `selftest/test_projects.py` | Project and sketch folders, the project window with a stand-in Cloud, file tabs, Resources | PySide6 |
@@ -49,7 +49,7 @@ On Windows the Python is `python.exe` in the local runtime named by `sim/host.py
 | `selftest/test_builds.py` | Play, uploads, stored builds, Secret Keys, with a stand-in compiler | PySide6 |
 | `selftest/test_uno_sketch.py` | Board and part pictures, editor, Properties | PySide6. `--compile`, `--pwm`, `--fade`, `--servo` and `--servo-360` also need Arduino CLI |
 | `selftest/test_editor.py` | Sketch editor: typing, brackets, indents, suggestions, undo, saving, several boards, font and width | PySide6. Monaco is skipped where Qt WebEngine is missing, and `--monaco` makes that a failure |
-| `selftest/test_esp32.py` | Flash images | `--qemu` needs the emulator, `--sketches`, `--radio`, `--card` and `--pixels` also the ESP32 compiler. `--card` is the touch TFT with its SD card, and `--pixels` are NeoPixels. `--radio=esp32`, `--card=esp32` and `--pixels=esp32` run one chip |
+| `selftest/test_esp32.py` | Flash images | `--qemu` needs the emulator, `--sketches`, `--radio`, `--card`, `--pixels` and `--web` also the ESP32 compiler. `--web` is the Web page with its Web Bundle. `--card` is the touch TFT with its SD card, and `--pixels` are NeoPixels. `--radio=esp32`, `--card=esp32` and `--pixels=esp32` run one chip |
 | `selftest/screenshot.py` | Makes pictures of the window to look at | PySide6 |
 
 ## What to run

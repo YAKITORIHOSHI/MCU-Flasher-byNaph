@@ -6,7 +6,8 @@ import os
 from binascii import crc_hqx
 from pathlib import Path
 
-from ..card_image import SECTOR, SIZES, CardImage, CardProblem, default_folder
+from ..card_image import KEEP_FREE, KIND, SECTOR, SIZES, CardImage, CardProblem, default_folder, file_name
+from ..part_files import PartFiles
 from ..spi import SpiDevice
 from .base import CATALOG, PoweredPart, PropDef
 
@@ -53,10 +54,15 @@ class SdCard(SpiDevice):
         self.eject()
         props = self.part.props
         try:
-            folder = Path(os.path.expanduser(props["folder"].strip())) if props["folder"].strip() else default_folder()
-            self.image, self.problem = CardImage(folder, props["card"], int(props["capacity"])), ""
+            files, usual = self.part.files, self.part.usual_folder()
+            folder = files.chosen(props["folder"], KIND, default_folder())
+            if folder == usual:
+                files.fetch(KIND, file_name(props["card"], int(props["capacity"])), default_folder(), KEEP_FREE)
+            self.image, self.problem = CardImage(folder, props["card"], int(props["capacity"]), make=folder == usual), ""
         except CardProblem as problem:
             self.problem = str(problem)
+        except OSError as error:
+            self.problem = f"Its file cannot be brought into the project: {error.strerror or error}."
 
     def follow_power(self) -> None:
         """Open its file with the first power, keep it for as long as the circuit runs, and start over whenever power is lost."""
@@ -250,6 +256,11 @@ class CardSlot:
     capacity = PropDef("choice", 4, "Card size (GB)", choices=list(SIZES))
     folder = PropDef("folder", "", "Drive or folder")
     card = PropDef("str", "", "Card name")
+    files = PartFiles()  # the engine gives it those of the window's project
+
+    def usual_folder(self) -> Path:
+        """Where the card is while no folder is chosen."""
+        return self.files.folder(KIND, default_folder())
 
     def new_card(self, pins) -> SdCard:
         if not self.props["card"]:

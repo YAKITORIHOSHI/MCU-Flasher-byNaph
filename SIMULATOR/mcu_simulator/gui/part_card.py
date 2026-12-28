@@ -61,7 +61,7 @@ class PartCard(_Sheet, QWidget):
         for name, info in part.prop_defs().items() if not isinstance(part, WIRELESS) else ():
             if name in HAVE_CONTROLS:
                 continue
-            editor = property_editor(info, part.props.get(name, info.default))
+            editor = property_editor(info, part.props.get(name, info.default), part)
             editor.setAccessibleName(info.label)
             editor.setMinimumWidth(90)  # a long choice or path is cut in its field, not at the edge of the card
             self._editors[name] = info, editor

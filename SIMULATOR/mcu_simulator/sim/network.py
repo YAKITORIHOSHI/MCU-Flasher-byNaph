@@ -17,6 +17,8 @@ import threading
 import time
 from collections import deque
 
+from sim.lan import find_free
+
 ARP, IPV4 = b"\x08\x06", b"\x08\x00"
 BROADCAST = b"\xff" * 6
 FIN, SYN, RST, PSH, ACK = 1, 2, 4, 8, 16
@@ -357,13 +359,18 @@ class Knock(Connection):
 
 
 class Host:
-    """The address in a WiFi network that stands for this computer, and for the router with everything behind it."""
+    """The address in a WiFi network that stands for this computer, and for the router with everything behind it.
+
+    With ``lan`` the network is the real one that this computer is in (sim/lan.py). Then the address is the real
+    router's, the boards get free addresses beside the real devices, and what they send to those devices arrives there."""
 
     def __init__(self, loop: Loop, address: str, mac: bytes, send, *, router=False, internet=False, busy=lambda address: False,
-                 learned=lambda: None):
+                 learned=lambda: None, lan=None):
         self.loop, self.mac, self.send = loop, mac, send  # send(frame) brings one to the boards
         self.address = socket.inet_aton(address)
-        self.router, self.internet = router, internet
+        self.router, self.internet, self.lan = router, internet, lan
+        self.network = lan.network if lan else ipaddress.IPv4Network((self.address, 24), strict=False)
+        self._searching = set()  # MACs of boards for which a free address is looked for
         self.busy = busy  # busy(address): whether that board has frames it did not take yet, as while it is paused
         self.learned = learned  # called when a board has a new address
         self.known = {}  # address: MAC, for every board that said something
@@ -401,8 +408,8 @@ class Host:
         if kind == ARP and len(frame) >= 42:
             operation, sender, asked = int.from_bytes(frame[20:22], "big"), frame[28:32], frame[38:42]
             self.learn(sender, source)
-            if operation == 1 and asked == self.address:
-                self.send(source + self.mac + ARP + struct.pack("!HHBBH6s4s6s4s", 1, 0x800, 6, 4, 2, self.mac, self.address,
+            if operation == 1 and (asked == self.address or sender not in (asked, bytes(4)) and self._is_real(asked)):
+                self.send(source + self.mac + ARP + struct.pack("!HHBBH6s4s6s4s", 1, 0x800, 6, 4, 2, self.mac, asked,
                                                                 source, sender))
         elif kind == IPV4 and len(frame) >= 34:
             size, length = (frame[14] & 15) * 4, int.from_bytes(frame[16:18], "big")
@@ -427,12 +434,20 @@ class Host:
             for data in self._waiting.pop(address, ()):
                 self.send_ip(address, data)
 
+    def _is_real(self, address: bytes) -> bool:
+        """Whether an address of this network belongs to the real one: to its router or to a device beside the boards."""
+        place = ipaddress.ip_address(address)
+        return (self.lan is not None and place in self.network and place not in (self.network[0], self.network[-1])
+                and address not in self.known and address not in self.leases.values())
+
     def _outside(self, target: bytes) -> str | None:
         """Where a packet of a board goes from this computer, or None. Never to services on this computer that only
         it may use: a board of its own could not reach them either."""
         address = ipaddress.ip_address(target)
+        if self.router and self._is_real(target):
+            return str(address)  # also while the cable to the internet is out
         if (not self.router or not self.internet or address.is_multicast or address.is_unspecified or address.is_loopback
-                or address.is_link_local or target[:3] == self.address[:3] or target[3:] == b"\xff"):
+                or address.is_link_local or address in self.network or target[3:] == b"\xff"):
             return None
         return str(address)
 
@@ -472,6 +487,24 @@ class Host:
     def answer_udp(self, source, port, target, target_port, data) -> None:
         self.send_ip(target, packet(17, source, target, struct.pack("!HHHH", port, target_port, 8 + len(data), 0) + data, at=6))
 
+    def prepare(self, mac: bytes) -> None:
+        """Look for a free address in the real network. It takes a moment, in which a board asks again."""
+        if self.lan is None or mac in self.leases or mac in self._searching:
+            return
+        self._searching.add(mac)
+        taken = {socket.inet_ntoa(address) for address in (*self.leases.values(), *self.known)}
+
+        def found(address):
+            self._searching.discard(mac)
+            if address is None:
+                return
+            if (place := socket.inet_aton(address)) in self.leases.values():
+                self.prepare(mac)  # two boards that looked at the same time
+            else:
+                self.leases[mac] = place
+
+        threading.Thread(target=lambda: self.loop.call(found, find_free(self.lan, mac, taken)), name="esp-lease", daemon=True).start()
+
     def lease(self, mac: bytes) -> bytes:
         if mac not in self.leases:
             taken = set(self.leases.values())
@@ -489,10 +522,13 @@ class Host:
         kind = options.get(53, b"\0")[0]
         if len(data) < 240 or kind not in (1, 3):
             return
+        if self.lan is not None and data[28:34] not in self.leases:
+            self.prepare(data[28:34])
+            return
         address = self.lease(data[28:34])
         wanted = options.get(50) or data[12:16]
         refused = kind == 3 and wanted != address
-        mask = b"\xff\xff\xff\0"
+        mask = self.network.netmask.packed
         reply = [(53, bytes([2 if kind == 1 else 6 if refused else 5])), (54, self.address)]
         if not refused:
             reply += [(51, struct.pack("!I", 86400)), (1, mask), (3, self.address), (6, self.address)]

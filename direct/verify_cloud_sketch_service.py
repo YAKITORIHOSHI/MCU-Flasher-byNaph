@@ -731,7 +731,7 @@ class CloudChecks(unittest.TestCase):
         self.assertEqual(self.service.push_project(folder, meta["id"], 2)["revision"], 3)
         self.assertNotEqual(folder, self.local)
         self.assertEqual(self.service.working_directory(meta["id"]),
-                         self.folder / "_MCUFlasherByNaph_src" / "Cloud" / meta["name"])
+                         self.folder / "_MCUFlasherByNaph_src" / "Cloud" / "SKETCH" / meta["name"])
 
     def test_edit_time_follows_changed_sources_only(self):
         saved = 1_700_000_000
@@ -893,7 +893,7 @@ class CloudChecks(unittest.TestCase):
         self.login()
         meta = self.service.upload_project(self.local, "My Arduino Sketch")
         working = self.service.pull_project(meta["id"])
-        self.assertEqual(working, self.folder / "_MCUFlasherByNaph_src" / "Cloud" / "My Arduino Sketch")
+        self.assertEqual(working, self.folder / "_MCUFlasherByNaph_src" / "Cloud" / "SKETCH" / "My Arduino Sketch")
         (working / "Sketch.ino").write_bytes(b"// saved unsynced edits\n")
         self.http.calls.clear()
         self.assertEqual(self.service.working_directory(meta["id"], "Renamed on cloud"), working)
@@ -914,7 +914,7 @@ class CloudChecks(unittest.TestCase):
         with patch.object(board_catalog, "_get_download_dir", return_value=str(configured)) as download_root:
             working = self.service.pull_project(meta["id"])
         download_root.assert_called_once_with()
-        self.assertEqual(working, configured / "Cloud" / "Sketch one")
+        self.assertEqual(working, configured / "Cloud" / "SKETCH" / "Sketch one")
         self.assertEqual({entry.name for entry in configured.iterdir()}, {"Boards", "Libs", "Cloud"})
         for name in ("Boards", "Libs"):
             self.assertEqual((configured / name / "keep.txt").read_bytes(), b"owned existing content")
@@ -923,7 +923,7 @@ class CloudChecks(unittest.TestCase):
         self.login()
         first = self.service.upload_project(self.local, "../CON:<bad>\\Sketch")
         one = self.service.pull_project(first["id"])
-        self.assertEqual(one.parent, self.folder / "_MCUFlasherByNaph_src" / "Cloud")
+        self.assertEqual(one.parent, self.folder / "_MCUFlasherByNaph_src" / "Cloud" / "SKETCH")
         self.assertNotIn(first["id"], one.name)
         self.assertNotIn("..", one.name)
         two_meta = self.service.upload_project(self.local, first["name"].upper(), duplicate=True)
@@ -983,7 +983,7 @@ class CloudChecks(unittest.TestCase):
         (legacy / "asset.png").write_bytes(b"user asset")
         self.http.calls.clear()
         working = self.service.working_directory(meta["id"], meta["name"])
-        self.assertEqual(working, self.folder / "_MCUFlasherByNaph_src" / "Cloud" / "Legacy sketch")
+        self.assertEqual(working, self.folder / "_MCUFlasherByNaph_src" / "Cloud" / "SKETCH" / "Legacy sketch")
         self.assertEqual((working / "Sketch.ino").read_bytes(), b"// saved legacy edit\n")
         self.assertEqual((working / "New.cpp").read_bytes(), b"// newly added source\n")
         self.assertFalse((working / "Header.h").exists())
@@ -999,7 +999,7 @@ class CloudChecks(unittest.TestCase):
         (first / "Sketch.ino").write_bytes(b"// unpushed relocation edit\n")
         self.service._source_root_provider = lambda: self.folder / "Relocated sources"
         moved = self.service.working_directory(meta["id"], meta["name"])
-        self.assertEqual(moved, self.folder / "Relocated sources" / "Cloud" / meta["name"])
+        self.assertEqual(moved, self.folder / "Relocated sources" / "Cloud" / "SKETCH" / meta["name"])
         self.assertEqual((moved / "Sketch.ino").read_bytes(), b"// unpushed relocation edit\n")
         self.assertEqual((first / "Sketch.ino").read_bytes(), b"// unpushed relocation edit\n")
         reopened = self.make_service()
@@ -1041,7 +1041,7 @@ class CloudChecks(unittest.TestCase):
         with patch.object(cloud.os, "fsync", side_effect=add_source_on_copy):
             with self.assertRaisesRegex(cloud.CloudError, "original folder and saved edits were preserved"):
                 self.service.working_directory(meta["id"], meta["name"])
-        cloud_root = self.folder / "_MCUFlasherByNaph_src" / "Cloud"
+        cloud_root = self.folder / "_MCUFlasherByNaph_src" / "Cloud" / "SKETCH"
         self.assertFalse(any(cloud_root.iterdir()))
         self.assertEqual((legacy / "Added.cpp").read_bytes(), b"// saved while copying\n")
         working = self.service.working_directory(meta["id"], meta["name"])
@@ -1054,7 +1054,7 @@ class CloudChecks(unittest.TestCase):
         legacy = (self.folder / "user-cloud" / "projects" / self.service._scope()[:16]
                   / self.service._account_folder() / meta["id"])
         self.service.pull_project(meta["id"], legacy)
-        destination = self.folder / "_MCUFlasherByNaph_src" / "Cloud" / "Copy race"
+        destination = self.folder / "_MCUFlasherByNaph_src" / "Cloud" / "SKETCH" / "Copy race"
         sync = cloud.os.fsync
         def change_destination(descriptor):
             sync(descriptor)
@@ -1074,7 +1074,7 @@ class CloudChecks(unittest.TestCase):
     def test_unknown_folder_and_empty_reservation_never_overwrite_user_material(self):
         self.login()
         meta = self.service.upload_project(self.local, "Occupied sketch")
-        occupied = self.folder / "_MCUFlasherByNaph_src" / "Cloud" / meta["name"]
+        occupied = self.folder / "_MCUFlasherByNaph_src" / "Cloud" / "SKETCH" / meta["name"]
         occupied.mkdir(parents=True)
         (occupied / "Sketch.ino").write_bytes(b"unrelated user project")
         with self.assertRaises(cloud.CloudLocalConflict) as caught:
@@ -1095,7 +1095,7 @@ class CloudChecks(unittest.TestCase):
     def local_conflict(self, name="Collision"):
         self.login()
         meta = self.service.upload_project(self.local, name)
-        occupied = self.folder / "_MCUFlasherByNaph_src" / "Cloud" / name
+        occupied = self.folder / "_MCUFlasherByNaph_src" / "Cloud" / "SKETCH" / name
         occupied.mkdir(parents=True)
         (occupied / "Sketch.ino").write_bytes(b"// saved local source\n")
         with self.assertRaises(cloud.CloudLocalConflict) as caught:
