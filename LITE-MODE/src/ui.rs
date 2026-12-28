@@ -4234,7 +4234,11 @@ impl LiteApp {
     }
 
     fn fit_viewport(&mut self, ctx: &egui::Context) {
-        if self.offline_preview {
+        // A maximized window already fits, and any size command makes it smaller than its screen on
+        // Windows (winit counts no frame for it). The fit waits until the window is restored.
+        if self.offline_preview
+            || ctx.input(|input| input.viewport().maximized.unwrap_or(false))
+        {
             return;
         }
         let screen = ctx.input(|input| {
@@ -4253,12 +4257,10 @@ impl LiteApp {
                 let maximum = (monitor - egui::vec2(32.0, 96.0)).max(egui::vec2(320.0, 200.0));
                 let current = ctx.content_rect().size();
                 let fitted = current.min(maximum);
-                let maximized = ctx.input(|input| input.viewport().maximized.unwrap_or(false));
                 ctx.send_viewport_cmd(egui::ViewportCommand::MinInnerSize(
                     egui::vec2(360.0, 240.0).min(maximum),
                 ));
-                // A window left maximized already fits; resizing would restore it.
-                if fitted != current && !maximized {
+                if fitted != current {
                     ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(fitted));
                 }
             }
@@ -6300,6 +6302,18 @@ mod verification {
                     .any(|command| matches!(command, egui::ViewportCommand::InnerSize(_))),
                 "Ordinary frames must not pin user resizing"
             );
+        }
+        // Windows starts a window that was left maximized at its full size: no command may touch it.
+        let mut app = LiteApp::with_context(&ctx, true);
+        app.offline_preview = false;
+        for maximized in [true, true, false] {
+            let mut raw = egui::RawInput::default();
+            let viewport = raw.viewports.get_mut(&egui::ViewportId::ROOT).unwrap();
+            viewport.monitor_size = Some(egui::vec2(1920.0, 1080.0));
+            viewport.maximized = Some(maximized);
+            let output = ctx.run(raw, |ctx| app.fit_viewport(ctx));
+            let commands = &output.viewport_output[&egui::ViewportId::ROOT].commands;
+            assert_eq!(commands.is_empty(), maximized, "{commands:?}");
         }
     }
 
