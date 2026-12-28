@@ -54,6 +54,13 @@ This is a part of `simulator-user-rules`. The same goes here: only the owner can
 - **Guard:** `selftest/test_bootstrap.py::test_window`.
 - **Ours:** the circuit board, its colors from the simulator's icon, and a light and a dark version that follow the saved theme.
 
+### The window and its dialogs have the app's own title bar
+
+- **Asked:** 2026-12-27, with a picture of a Windows title bar, "Time to get rid of this, make the MCU Flasher MAIN/LITE and Simulator windows undecorated and make it app design aligned one for it respectively."
+- **Where:** `gui/main_window.py::MainWindow`, `gui/panels.py::PropertyDialog` and `gui/theme.py::application`, with MCU Flasher's `../main/qt/window_frame.py`.
+- **Guard:** `selftest/test_wiring.py::check_title_bar` and MCU Flasher's `../direct/verify_window_frame.py`.
+- **Ours:** dragging the bar moves the window, a double click maximizes it and its edges resize it. A new window or dialog takes its bar from there; the system's file choosers stay as they are.
+
 ### Setup windows have round corners and no title bar
 
 - **Asked:** 2026-12-23, "Make the Bootstrap Windows for All Simulator, LITE, and MAIN no window decoration - meaning there will be no close button or minimize, make it smooth and decent to look at. Make it a circular edge."

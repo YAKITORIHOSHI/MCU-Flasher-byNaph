@@ -20,6 +20,7 @@ import sys
 from PySide6.QtCore import QEvent, QObject, QPoint, QPointF, QRect, QRectF, QSize, Qt, QTimer
 from PySide6.QtGui import QColor, QImage, QLinearGradient, QPainter, QPainterPath, QPen, QPixmap
 from PySide6.QtWidgets import QDialog, QStackedWidget, QTabBar, QTabWidget, QWidget
+from main.qt.window_frame import FramedDialog
 try:
     from shiboken6 import isValid
 except ImportError:
@@ -67,7 +68,7 @@ def pane_gutters(width: int, height: int) -> tuple[int, int, int]:
     """Clear space around panes: (window side, half the gap between rows, splitter handle)."""
     if height < 500:
         return 2, 0 if height < 350 else 1, 4
-    side = 4 if width < 640 else 6 if height < 800 else 8
+    side = 4 if width < 660 else 6 if height < 800 else 8
     return (side, 2, 6) if height < 800 else (side, 3, 6)
 
 
@@ -652,20 +653,28 @@ class PageBackdrop(QObject):
 
 
 class GlassWorkspace(QWidget):
-    """A plain container that shows the backdrop, for windows whose content sits inside it."""
+    """A plain container that shows the backdrop, for windows whose content sits inside it.
+
+    A window with the app's own title bar paints one backdrop under the bar and this alike."""
+
+    def _painter(self):
+        window = self.window()
+        return window if getattr(window, "title_bar", None) is not None else self
 
     def invalidate_cache(self):
-        invalidate_scene(self)
+        invalidate_scene(self._painter())
+
+    def paintEvent(self, event):
+        if self._painter() is self:
+            paint_scene(self, veiled=True)
+
+
+class GlassDialog(FramedDialog, QDialog):
+    """A dialog that is one sheet of smoked glass over the theme's scene, under the app's own bar."""
 
     def paintEvent(self, event):
         paint_scene(self, veiled=True)
-
-
-class GlassDialog(QDialog):
-    """A dialog that is one sheet of smoked glass over the theme's scene."""
-
-    def paintEvent(self, event):
-        paint_scene(self, veiled=True)
+        self.finish_frame()
 
 
 class _RepaintsWindow:

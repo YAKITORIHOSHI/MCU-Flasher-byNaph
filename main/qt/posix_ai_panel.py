@@ -12,6 +12,7 @@ from PySide6.QtWebChannel import QWebChannel
 from PySide6.QtWebEngineWidgets import QWebEngineView
 from PySide6.QtWidgets import QWidget, QFrame, QLabel, QVBoxLayout, QHBoxLayout, QStackedLayout, QSizePolicy
 
+from main.core.agent_updates import RestartLimit, UpdateWatch
 from main.core.ai_agents import (DEFAULT_AGENT, agent as agent_spec, agent_argv, agent_environment,
                                  codex_daemon_start_failed, find_agent, last_agent, remember_agent)
 from main.core.theme import Theme, get_palette, is_light_theme
@@ -75,6 +76,7 @@ class OpenCodeSession(TerminalInteractionBridge):
         self._output_seen = False
         self._dimensions = (24, 80)
         self._policy = OpenCodeRestartPolicy()
+        self._update_watch, self._update_restarts = UpdateWatch(executable), RestartLimit()
         self._intentional_exit = False
         self._exit_requested_at = 0.0
         self._line_pasted = False
@@ -115,6 +117,7 @@ class OpenCodeSession(TerminalInteractionBridge):
         if self.agent.keeps_rows:
             child.extra_environment["XTERM_VERSION"] = "MCUFlasher"  # Its "rows stay in place" signal
         child.assistant_active = True
+        self._update_watch = UpdateWatch(self.executable)
         child.prompt_source = "assistant"
         child.prompt_agent = self.agent.id
         self._child = child
@@ -172,6 +175,11 @@ class OpenCodeSession(TerminalInteractionBridge):
                                             f"as {moved[0].name} and a fresh one starts.")
                 self._restart_timer.start()
                 return
+        if not intentional and self._update_watch.updated(self._diagnostic_tail) and self._update_restarts.allow():
+            self._diagnostic_tail = ""
+            self.status.emit("loading", f"{self.agent.name} was updated. Starting it again…")
+            self._restart_timer.start()
+            return
         if intentional or child.finished_cleanly and self._interface_seen:
             self.left.emit()
             return

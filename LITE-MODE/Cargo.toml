@@ -17,6 +17,7 @@ resvg = { version = "0.45", default-features = false }
 rfd = { version = "0.15", default-features = false, features = ["xdg-portal", "async-std"] }
 image = { version = "0.25", default-features = false, features = ["png"] }
 unicode-width = "=0.2.3"
+pulldown-cmark = { version = "=0.13.0", default-features = false }
 alacritty_terminal = { version = "=0.26.0", default-features = false }
 
 [target.'cfg(windows)'.dependencies]

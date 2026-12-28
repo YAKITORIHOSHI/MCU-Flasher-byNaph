@@ -36,6 +36,7 @@ if sys.platform == "win32":
 else:
     user32 = None
 
+from main.core.agent_updates import RestartLimit
 from main.core.ai_agents import DEFAULT_AGENT, agent as agent_spec, last_agent, remember_agent
 from main.core.log_colors import glass_inks
 from main.core.theme import Theme, get_palette, is_light_theme
@@ -98,6 +99,7 @@ class AIPanel(QWidget):
         self._agent = agent_spec(DEFAULT_AGENT)
         self._codex_no_daemon = False
         self._session_project = None
+        self._update_restarts = RestartLimit()
         self._badge = ("info", "Ready", "TEXT_DIM")
         self._font_scale = get_ai_assistant_scale()
         signals.ai_assistant_scale_changed.connect(self.set_assistant_scale)
@@ -424,7 +426,8 @@ class AIPanel(QWidget):
                 cmd.append("--codex-no-daemon")
             if sys.platform == "win32":
                 from src.modules.windows_tool_session import WindowsToolSession
-                self._tool_session = WindowsToolSession()
+                # Hermes's gateway stays for its next start, as it does after a terminal closes.
+                self._tool_session = WindowsToolSession(breakaway=self._agent.background)
                 self._publish_font_size()
                 self._proc = self._tool_session.start(cmd, cwd=str(_project_root))
             else:
@@ -580,8 +583,22 @@ class AIPanel(QWidget):
 
     def _poll_tool_view(self, directory: Path) -> None:
         phase, error = self._read_tool_view(directory)
-        if phase == "left":
+        if phase == "updating" and self._view_phase != phase:
+            self._view_phase = phase
+            self._set_badge("time", "Updating…", "TEXT_DIM")
+            self._show_page(self._loader_card)
+            self._loader_card.show_progress(f"{self._agent.name} is updating. It starts again by itself.", 2)
+        if phase == "updated" and self._update_restarts.allow():
+            project = self._session_project
+            self._stop_ai()
+            self._start_ai(project, check_network=False)
+            return
+        if phase in ("left", "updated"):
             self._switch_agent()
+            return
+        if phase == "updating":
+            if error or self._proc is None or self._proc.poll() is not None:
+                self._assistant_start_failed(error or "The assistant process ended while it was updating.")
             return
         if error:
             self._assistant_start_failed(error)

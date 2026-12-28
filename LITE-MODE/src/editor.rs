@@ -1,6 +1,7 @@
 //! The Code editor tab: the sketch's files, and the chosen one to read and change. The worker does the
 //! reading and writing (`edit_source` in python/worker.py); nothing else in Lite changes a sketch.
 use super::code::{CodeView, Language};
+use super::markdown::Page;
 use super::resource_browser::file_row;
 use super::{LiteApp, Palette, Tone, action_row, ask, bold, button, caption};
 use eframe::egui::{self, Align, RichText, Stroke};
@@ -26,6 +27,8 @@ struct OpenFile {
     /// it was deleted) and base.
     outside: Option<(Option<String>, String)>,
     error: String,
+    /// A Markdown file shown as a page instead of its text.
+    page: Option<Page>,
 }
 
 impl OpenFile {
@@ -89,6 +92,7 @@ impl Editor {
         for (name, text) in [
             ("Blink.ino", BLINK),
             ("pins.h", "#pragma once\n\n#define LED LED_BUILTIN\n"),
+            ("PINOUT.md", PINOUT),
         ] {
             let mut file = OpenFile::new(source, name);
             file.load(text.into(), "preview".into());
@@ -96,8 +100,17 @@ impl Editor {
         }
         self.current = "Blink.ino".into();
     }
+
+    /// The sketch's notes as a page.
+    pub fn preview_page(&mut self) {
+        self.current = "PINOUT.md".into();
+        if let Some(file) = self.open.get_mut(&self.current) {
+            file.page = Some(Page::default());
+        }
+    }
 }
 
+const PINOUT: &str = "# Blink's pins\n\nThe **board's own LED** and one button, *no other parts*. See [pins.h](pins.h).\n\n| Part | Pin | Mode |\n|:-----|:---:|-----:|\n| LED | `LED_BUILTIN` | Output |\n| Button | `2` | Input with pull-up |\n\n## Wiring\n\n1. Button to **GND**\n2. Button to pin `2`\n   - no resistor needed\n   - 10 cm of wire is enough\n\n- [x] LED blinks\n- [ ] Button read\n\n> Keep the button wire away from the antenna.\n\n```cpp\npinMode(2, INPUT_PULLUP); // reads LOW when pressed\n```\n\n---\n\nMore at https://docs.arduino.cc or <https://www.arduino.cc>.\n";
 const BLINK: &str = "#include <Arduino.h>\n#include \"pins.h\"\n\n// Blinks the board's own LED and says so.\nconst unsigned long PAUSE = 500;\n\nvoid setup() {\n  Serial.begin(115200);\n  pinMode(LED, OUTPUT);\n}\n\nvoid loop() {\n  digitalWrite(LED, HIGH);\n  Serial.println(\"LED on\");\n  delay(PAUSE);\n  digitalWrite(LED, LOW);\n  delay(PAUSE);\n}\n";
 
 /// Which part of the file list a file belongs to: `GROUPS`, in their order.
@@ -115,6 +128,25 @@ fn group(name: &str, main: &str) -> usize {
     } else {
         1
     }
+}
+
+/// The sketch file a link in `name` leads to: its path from the sketch's folder, or none outside it.
+fn beside(name: &str, link: &str) -> Option<String> {
+    let link = link.split(['#', '?']).next().unwrap_or_default();
+    if link.is_empty() || link.contains(':') || link.starts_with('/') {
+        return None;
+    }
+    let mut parts: Vec<_> = name.split('/').collect();
+    parts.pop();
+    let link = link.replace("%20", " ");
+    for part in link.split('/') {
+        match part {
+            "" | "." => (),
+            ".." => drop(parts.pop()?),
+            part => parts.push(part),
+        }
+    }
+    Some(parts.join("/"))
 }
 
 const GROUPS: [&str; 4] = ["Main sketch", "Source files", "Data folder", "Notes"];
@@ -350,6 +382,26 @@ impl LiteApp {
                     self.save_files();
                 }
             });
+            if let Some(file) = self.editor.open.get_mut(&name)
+                && file.view.language == Language::Markdown
+                && file.base.is_some()
+            {
+                let (label, hint) = if file.page.is_some() {
+                    ("Edit", "Back to the text")
+                } else {
+                    ("Preview", "Show this file as a page")
+                };
+                if button(ui, label, "", Tone::Secondary, egui::vec2(82.0, 34.0))
+                    .on_hover_text(hint)
+                    .clicked()
+                {
+                    file.page = match file.page {
+                        Some(_) => None,
+                        None => Some(Page::default()),
+                    };
+                    self.editor.finding = false;
+                }
+            }
             if button(ui, "Find", "", Tone::Secondary, egui::vec2(64.0, 34.0))
                 .on_hover_text("Find in this file (Ctrl+F)")
                 .clicked()
@@ -381,6 +433,8 @@ impl LiteApp {
             return;
         };
         if self.editor.finding {
+            // Find works in the text.
+            file.page = None;
             file.view.focus_find |= find;
             file.view.tools(ui, !modal);
             if !modal && ui.input(|input| input.key_pressed(egui::Key::Escape)) {
@@ -398,7 +452,24 @@ impl LiteApp {
         let reading = (height - (ui.cursor().top() - top) - chrome)
             .max(32.0)
             .floor();
-        file.view.code(ui, reading, false, true);
+        let Some(page) = &mut file.page else {
+            file.view.code(ui, reading, false, true);
+            return;
+        };
+        let Some(target) = page.show(ui, &file.view, reading) else {
+            return;
+        };
+        if let Some(path) = beside(&name, &target)
+            && self.files.contains(&path)
+        {
+            self.open_file(path);
+        } else if target.starts_with("https://") || target.starts_with("http://") {
+            if let Err(error) = crate::desktop::open_url(&target) {
+                self.error = error;
+            }
+        } else {
+            self.error = format!("{target} is not one of this sketch's files.");
+        }
     }
 
     /// Why the file could not be read or saved, or the choice between two versions of it.
@@ -459,6 +530,7 @@ impl LiteApp {
     pub(super) fn code_status(&self, ui: &mut egui::Ui) {
         if let Some(file) = self.editor.open.get(&self.editor.current)
             && file.base.is_some()
+            && file.page.is_none()
         {
             let (line, column) = file.view.cursor;
             ui.label(format!("Line {line}, column {column}"));
@@ -549,6 +621,48 @@ mod tests {
             .1
             .center();
         show(Some(place));
+    }
+
+    #[test]
+    fn a_markdown_file_shows_as_a_page_and_its_links_open() {
+        let ctx = egui::Context::default();
+        let mut app = opened(&ctx);
+        let texts = |app: &mut LiteApp| {
+            let shown = frame_of(&ctx, SIZE, None, |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| app.code_editor(ui, 460.0));
+            });
+            shown.into_iter().map(|(text, _)| text).collect::<Vec<_>>()
+        };
+        assert!(
+            !texts(&mut app).contains(&"Preview".into()),
+            "a sketch has no page"
+        );
+        app.open_file("README.md".into());
+        let source = "# Pins\n\n[pins.h](./pins.h)\n\n[out](../secret.h)\n";
+        send(
+            &mut app,
+            "source",
+            json!({"name": "README.md", "base": "1", "text": source}),
+        );
+        click(&ctx, &mut app, "Preview");
+        assert!(app.editor.open["README.md"].page.is_some());
+        let shown = texts(&mut app);
+        assert!(
+            shown.contains(&"Pins".into()) && shown.contains(&"Edit".into()),
+            "{shown:?}"
+        );
+        assert!(!app.editor.unsaved(), "looking changes nothing");
+        app.requests.clear();
+        click(&ctx, &mut app, "out");
+        assert!(app.requests.is_empty() && app.error.contains("not one of this sketch's files"));
+        click(&ctx, &mut app, "pins.h"); // The file list's own row comes first.
+        assert_eq!(app.editor.current, "pins.h");
+        app.open_file("README.md".into());
+        click(&ctx, &mut app, "Edit");
+        assert_eq!(app.editor.text(), source);
+        assert_eq!(beside("docs/a.md", "../pins.h#x"), Some("pins.h".into()));
+        assert_eq!(beside("a.md", "../pins.h"), None);
+        assert_eq!(beside("a.md", "https://example.com"), None);
     }
 
     #[test]

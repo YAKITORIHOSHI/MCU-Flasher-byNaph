@@ -589,6 +589,9 @@ class Worker:
                 if name in {"compat_confirm:requested", "ota_password:requested"} and isinstance(data, dict):
                     owner.ask(name, data)
                     return
+                if name == "serial_access:needed" and isinstance(data, dict):
+                    owner.offer_serial_access(str(data.get("port", "")), str(data.get("group", "")))
+                    return
                 if name not in {"console:log", "serial:log", "console:clear", "serial:clear", "operation:phase", "serial:status", "console:progress", "notification", "port:reset"}:
                     return
                 if name == "notification" and isinstance(data, dict):
@@ -819,18 +822,51 @@ class Worker:
         return True
 
     def ask(self, name, data):
-        """Show a Wi-Fi upload question in the window; `answer` returns the reply to the waiting upload."""
+        """Show a question in the window; `answer` returns the reply to what waits for it."""
         kind = "confirm" if name == "compat_confirm:requested" else "password"
         with self._question_lock:
             ident = self._question[0] + 1
             self._question = (ident, kind, data.get("callback"))
         if kind == "confirm":
             self.output.send("question", {"id": ident, "kind": kind, "title": str(data.get("title", ""))[:200],
-                                          "message": str(data.get("message", ""))[:4096]})
+                                          "message": str(data.get("message", ""))[:4096],
+                                          "accept": str(data.get("accept", ""))[:24]})
         else:
             self.output.send("question", {"id": ident, "kind": kind, "failed": data.get("failed") is True,
                                           "title": (f"{'WebREPL' if data.get('webrepl') else 'OTA'} password for "
                                                     f"{data.get('hostname') or data.get('address')}")[:200]})
+
+    def offer_serial_access(self, port, group):
+        """Linux: this account may not open the board's port. Offer to change that, with the system's own password question."""
+        from src.modules.platform_runtime import serial_access_command
+        manual = f"sudo usermod -aG {group} $USER"
+        command = serial_access_command(group)
+        if command is None:
+            self.log(f"Lite cannot open {port}: your account is not in the {group} group. Run this in a terminal, "
+                     f"then close Lite and open it again: {manual}", "warning")
+            return
+
+        def allow(accepted):
+            if accepted:
+                threading.Thread(target=work, name="LiteSerialAccess", daemon=True).start()
+
+        def work():
+            try:
+                code = subprocess.run(command, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                                      stderr=subprocess.DEVNULL, check=False).returncode
+            except OSError:
+                code = -1
+            if code == 0:
+                self.log(f"Your account is now in the {group} group. Close Lite and open it again to use {port}.", "success")
+            else:
+                self.log(f"Your account was not added to {group}. To allow it later, run this in a terminal, then close "
+                         f"Lite and open it again: {manual}", "warning")
+
+        self.ask("compat_confirm:requested", {
+            "title": "Allow USB access?", "accept": "Allow", "callback": allow,
+            "message": f"Lite cannot open {port} because your account is not in the {group} group, which owns the "
+                       "boards' serial ports.\n\nAdd your account to it now? Your system asks for your password. "
+                       "Afterwards, close Lite and open it again."})
 
     def answer(self, request):
         with self._question_lock:

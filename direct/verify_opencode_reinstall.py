@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import os
 from pathlib import Path
+from unittest.mock import patch
 import sys
 import tempfile
 import unittest
@@ -60,7 +61,10 @@ class OpenCodeRepair(unittest.TestCase):
                         "dpkg-query": (0, ["bash\n", "opencode-desktop\n"])},
                        install=(lambda command: command[:2] == ["bash", "-c"], reinstall))
         tools = {"npm": "/usr/bin/npm", "curl": "/usr/bin/curl", "dpkg-query": "/usr/bin/dpkg-query"}
-        result = opencode_repair.repair(home=home, environ={}, windows=False, which=tools.get, run=run)
+        from src.modules import elevation
+        with patch.object(elevation, "run", side_effect=elevation.ElevationDeclined("no")) as elevated:
+            result = opencode_repair.repair(home=home, environ={}, windows=False, which=tools.get, run=run)
+        self.assertEqual(elevated.call_args_list[0].args[0], ["/usr/bin/apt-get", "purge", "-y", "opencode-desktop"])
         self.assertEqual((result.backup / "auth.json").read_text(), "keys")
         self.assertTrue((result.backup / "config" / "opencode.json").is_file())
         for gone in (".config/opencode", ".local/share/opencode", ".local/state/opencode", ".cache/opencode",
@@ -75,7 +79,7 @@ class OpenCodeRepair(unittest.TestCase):
         self.assertNotIn(["/usr/bin/npm", "uninstall", "-g", "@opencode/cli"], run.commands)
         self.assertEqual(run.commands[-1], ["bash", "-c", opencode_repair.LINUX_INSTALL])
         self.assertTrue(any("sudo apt-get purge -y opencode-desktop" in note for note in result.notes),
-                        "a system package is left to the person, never run with sudo")
+                        "a declined password prompt leaves the step to the person")
         self.assertTrue(any("AppImage" in note for note in result.notes))
         self.assertFalse(any("sudo" in " ".join(command) for command in run.commands))
 

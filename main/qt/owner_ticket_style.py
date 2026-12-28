@@ -7,6 +7,7 @@ from pathlib import Path
 
 from PySide6.QtCore import QEvent, QSize, QRectF, Qt, QTimer
 from PySide6.QtGui import QColor, QPainter, QPalette, QPen, QPixmap, QTextDocument, QTextOption
+from PySide6.QtSvg import QSvgRenderer
 from PySide6.QtWidgets import (
     QApplication, QBoxLayout, QComboBox, QDialog, QFrame, QGridLayout, QHBoxLayout, QLabel, QLineEdit,
     QPushButton, QScrollArea, QSizePolicy, QStyle, QStyleOptionComboBox, QTextEdit, QVBoxLayout, QWidget,
@@ -17,8 +18,10 @@ from main.qt.circular_spinner import CircularSpinner
 from main.qt.icons import icon
 from main.qt.responsive import ScreenWatcher, clamp_window, fit_dialog
 from main.qt.setup_components import VectorGlyph
+from main.qt.window_frame import FramedDialog
 
 SHADOW_OFFSET = 7
+_ICONS = Path(__file__).resolve().parents[2] / "src/assets/icons"
 
 
 def portal_colors(mode: str) -> dict[str, str]:
@@ -34,8 +37,8 @@ def portal_colors(mode: str) -> dict[str, str]:
 
 def portal_stylesheet(mode: str) -> str:
     c = portal_colors(mode)
-    arrow = (Path(__file__).resolve().parents[2] / "src/assets/icons/developer-chevron.svg").as_posix()
-    check = (Path(__file__).resolve().parents[2] / "src/assets/icons/developer-check.svg").as_posix()
+    arrow = (_ICONS / "developer-chevron.svg").as_posix()
+    check = (_ICONS / "developer-check.svg").as_posix()
     return f"""
         QDialog, QWidget#developer-portal-surface {{ background: #fffdf5; }}
         QWidget {{ font-family: 'Montserrat', 'Segoe UI', sans-serif; font-size: 12px; color: #141414; }}
@@ -651,7 +654,7 @@ def offer_native_close(window) -> None:
         pass
 
 
-class PortalDialog(QDialog):
+class PortalDialog(FramedDialog, QDialog):
     """Developer dialogs share a solid paper surface and neobrutalist controls."""
 
     def __init__(self, parent=None, *, preferred=(880, 740)):
@@ -659,7 +662,7 @@ class PortalDialog(QDialog):
         self._theme_name = Theme.active_theme
         self.setWindowFlag(Qt.WindowType.WindowContextHelpButtonHint, False)
         outer = QVBoxLayout(self)
-        outer.setContentsMargins(0, 0, 0, 0)
+        outer.setContentsMargins(2, 0, 2, 2)     # The ink outline.
         self.backdrop = QWidget(self)
         self.backdrop.setObjectName("developer-portal-surface")
         self.backdrop.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
@@ -670,6 +673,22 @@ class PortalDialog(QDialog):
         fit_dialog(self, preferred=preferred, minimum=(360, 300))
         clamp_window(self)
         self._screen_watcher = ScreenWatcher(self)
+
+    @staticmethod
+    def title_colors():
+        return "#141414", "#ffe65c"
+
+    def paintEvent(self, _event):
+        """Paper with an ink outline and square corners, and an ink line under the title."""
+        painter = QPainter(self)
+        painter.fillRect(self.rect(), QColor("#fffdf5"))
+        painter.setPen(QPen(QColor("#141414"), 2))
+        if not self.isMaximized():
+            painter.drawRect(self.rect().adjusted(1, 1, -1, -1))
+        bar = getattr(self, "title_bar", None)
+        if bar is not None:
+            painter.drawLine(0, bar.height(), self.width(), bar.height())
+        painter.end()
 
     def showEvent(self, event):
         super().showEvent(event)
@@ -697,12 +716,29 @@ class PortalDialog(QDialog):
             self.content.setContentsMargins(margin, 16, margin, 16)
 
 
+class DeveloperArtwork(QWidget):
+    """Static original vectors painted at the monitor's native resolution."""
+
+    def __init__(self, asset, parent=None):
+        super().__init__(parent)
+        self.renderer = QSvgRenderer(str(_ICONS / asset), self)
+        self.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
+        self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+
+    def paintEvent(self, event):
+        painter = QPainter(self)
+        self.renderer.render(painter, QRectF(self.rect()))
+
+
 def heading(parent: QWidget, title: str, subtitle: str = "") -> QWidget:
     widget = QWidget(parent)
     row = QHBoxLayout(widget)
     row.setContentsMargins(0, 0, 0, 0)
     row.setSpacing(14)
-    row.addWidget(VectorGlyph("brand", widget, size=38))
+    logo = DeveloperArtwork("developer-access-chip.svg", widget)
+    logo.setFixedSize(44, 44)
+    row.addWidget(logo)
     text = QVBoxLayout()
     text.setSpacing(5)
     text.addWidget(label(title, widget, "heading", wrap=True))

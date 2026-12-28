@@ -192,9 +192,6 @@ class AgentPicker(QObject):
             plan, error = None, ""
             try:
                 plan = agent_removal.plan(agent_id)
-                busy = agent_removal.running(plan) if plan.paths else []
-                if busy:
-                    error = f"{name} is running ({', '.join(busy[:3])}). Close it, then uninstall it again."
             except agent_removal.RemovalError as exc:
                 error = str(exc)
             except Exception as exc:
@@ -211,8 +208,8 @@ class AgentPicker(QObject):
     def _confirm_removal(self, job, agent_id, plan, error) -> None:
         if job != self._job or self._closed:
             return
-        if error or plan is None or not plan.paths:
-            # Not here, the built-in one, running, or installed in a way left to its own tools.
+        if error or plan is None or not (plan.paths or plan.command):
+            # Not here, the built-in one, or installed in a way left to its own tools.
             self._removal = None
             self._chooser.show_message(error or (plan.manual if plan is not None else ""), error=bool(error))
             return
@@ -306,7 +303,7 @@ class AgentPicker(QObject):
                 result = opencode_repair.repair(on_line=line)
                 parts = [f"{name} is repaired. Its old settings and auth.json are in {result.backup}."]
                 if result.notes:
-                    parts.append("Still to do (needs an administrator): " + " ".join(result.notes))
+                    parts.append("Still to do: " + " ".join(result.notes))
                 message = " ".join(parts)
             except opencode_repair.RepairError as exc:
                 message = f"!{exc}"

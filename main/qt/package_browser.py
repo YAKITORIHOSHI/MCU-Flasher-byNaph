@@ -32,10 +32,11 @@ from PySide6.QtWidgets import (QAbstractItemView, QApplication, QCheckBox, QComb
                                QStackedWidget, QTabWidget, QVBoxLayout, QWidget)
 
 from main.core.theme import Theme
-from main.qt.glass import GlassDialog, GlassWorkspace
+from main.qt.glass import GlassDialog, GlassWorkspace, paint_scene
 from main.qt.icons import ActionButton, IconLabel, icon
 from main.qt.responsive import ScreenWatcher, fit_dialog
 from main.qt.taskbar import window_hidden, window_shown
+from main.qt.window_frame import FramedWindow, TitleBar, frame_message_boxes, frame_window
 from main.qt.theme import build_stylesheet, glass_tokens, install_no_focus_lines, register_fonts, shortcut_tip, tips_only_when_cut
 from main.core.config import get_monitor_font_size
 from src.modules import app_identity
@@ -1010,7 +1011,7 @@ QPushButton[packageDanger="true"]:enabled {{ background: {btn_stop}; color: #fff
 """
 
 
-class ArduinoBrowser(engine.BrowserEngine, QMainWindow):
+class ArduinoBrowser(FramedWindow, engine.BrowserEngine, QMainWindow):
     """Libraries, Boards and Installed, retained in memory while hidden."""
 
     def __init__(self, *, linux_channel=None):
@@ -1019,6 +1020,7 @@ class ArduinoBrowser(engine.BrowserEngine, QMainWindow):
         QMainWindow.__init__(self)
         self._linux_channel = linux_channel
         self.setWindowTitle("Arduino Library & Board Browser")
+        self.setMenuWidget(frame_window(self, TitleBar(self)))
         self._tasks = QtTasks(self)
         self._busy = False
         self._active_download_tab = None
@@ -1055,6 +1057,10 @@ class ArduinoBrowser(engine.BrowserEngine, QMainWindow):
         self._start_manager_listener()
 
     # ── Window ───────────────────────────────────────────────────────────
+    def paintEvent(self, event):
+        paint_scene(self, veiled=True)
+        self.finish_frame()
+
     def _build_ui(self):
         central = GlassWorkspace()
         self._central = central
@@ -1800,6 +1806,7 @@ def main() -> int:
         from main.qt.interface_size import prepare_interface_size, settle_interface_size
         interface_factor = prepare_interface_size()
         app = QApplication.instance() or QApplication(sys.argv)
+        frame_message_boxes()
         from main.qt.garbage_collection import install_gui_garbage_collector
         cycle_collector = install_gui_garbage_collector(app)
         settle_interface_size(app, interface_factor)

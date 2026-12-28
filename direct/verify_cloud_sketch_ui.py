@@ -991,7 +991,9 @@ class CloudUIChecks(unittest.TestCase):
         from main.qt.responsive import work_area
         from src.modules.ui_metrics import preferred_size
         fitted_size = preferred_size(work_area(dialog), 540, 360)
-        self.assert_native_size(dialog, fitted_size)
+        from main.qt.window_frame import DIALOG_BAR
+        # The app's own title bar stands above the room the page asked for.
+        self.assert_native_size(dialog, (fitted_size[0], fitted_size[1] + DIALOG_BAR))
         self.assertTrue(dialog.screen().availableGeometry().contains(dialog.frameGeometry()))
         if fitted_size == (540, 360):
             self.assertEqual(panel._scroll.verticalScrollBar().maximum(), 0)

@@ -500,9 +500,14 @@ class SecretKeysWindow(GlassDialog):
         if self._wayland:
             self._set_page_progress(self._page_progress)
 
+    def _bar(self) -> int:
+        """The title bar's height, once the window has one: every size here is the room below it."""
+        bar = getattr(self, "title_bar", None)
+        return bar.height() if bar is not None else 0
+
     def _lock(self) -> None:
         if self._unlocked and self.pages.currentWidget() is self.keys_page and self._grow is None:
-            self._keys_size = (self.width(), self.height())
+            self._keys_size = (self.width(), self.height() - self._bar())
         if self.cloud_picker is not None:
             self.cloud_picker.reject()
         self._opening += 1
@@ -522,14 +527,15 @@ class SecretKeysWindow(GlassDialog):
             self._grow = None
         animate = animate and motion_enabled()
         preferred, minimum = (self._keys_size, _KEYS_MINIMUM) if unlocked else (_GATE_SIZE, _GATE_MINIMUM)
-        area = work_area(self)
+        area, bar = work_area(self), self._bar()
+        preferred, minimum = (preferred[0], preferred[1] + bar), (minimum[0], minimum[1] + bar)
         width, height = preferred_size(area, *preferred)
         handle = self.windowHandle()
         margins = handle.frameMargins() if handle else QMargins()
         width = min(width, max(1, area.width - margins.left() - margins.right()))
         height = min(height, max(1, area.height - margins.top() - margins.bottom()))
         target = QSize(width, height)
-        self.setMinimumSize(min(_GATE_MINIMUM[0], width), min(_GATE_MINIMUM[1], height))
+        self.setMinimumSize(min(_GATE_MINIMUM[0], width), min(_GATE_MINIMUM[1] + bar, height))
 
         def finish():
             if self._wayland and not unlocked:
@@ -571,7 +577,7 @@ class SecretKeysWindow(GlassDialog):
     def _set_page_progress(self, progress: float) -> None:
         self._page_progress = progress
         horizontal = round(max(0, self.width() - _GATE_SIZE[0]) * (1.0 - progress))
-        vertical = round(max(0, self.height() - _GATE_SIZE[1]) * (1.0 - progress))
+        vertical = round(max(0, self.height() - self._bar() - _GATE_SIZE[1]) * (1.0 - progress))
         self.layout().setContentsMargins(horizontal // 2, vertical // 2,
                                          horizontal - horizontal // 2, vertical - vertical // 2)
 

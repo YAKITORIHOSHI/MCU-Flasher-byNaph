@@ -15,10 +15,11 @@ from PySide6.QtCore import Signal, QTimer, QEvent
 from PySide6.QtGui import QIcon, QCloseEvent
 from PySide6.QtWidgets import QMainWindow, QWidget
 
+from main.qt.window_frame import FramedWindow, TitleBar, frame_window
 from main.qt.glass import bar_pane, paint_scene, pane_gutters, pane_radius
 
 
-class DetachedEditorWindow(QMainWindow):
+class DetachedEditorWindow(FramedWindow, QMainWindow):
     """Independent standalone window hosting the detached Monaco Code Editor."""
 
     closing = Signal()
@@ -27,6 +28,7 @@ class DetachedEditorWindow(QMainWindow):
         super().__init__(parent)
         self.setWindowTitle("MCU Flasher — Code Editor")
         self.setObjectName("detached-editor-window")
+        self.setMenuWidget(frame_window(self, TitleBar(self)))
         self._primary_toolbar = None
         self._toolbar_layout_timer = QTimer(self)
         self._toolbar_layout_timer.setSingleShot(True)
@@ -70,6 +72,7 @@ class DetachedEditorWindow(QMainWindow):
         toolbar = self._primary_toolbar
         visible = toolbar is not None and toolbar.isVisible() and toolbar.window() is self
         paint_scene(self, ((bar_pane(toolbar, self), pane_radius(self.height())),) if visible else ())
+        self.finish_frame()
 
     def event(self, event):
         result = super().event(event)

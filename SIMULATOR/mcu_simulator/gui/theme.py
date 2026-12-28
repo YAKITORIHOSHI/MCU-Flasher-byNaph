@@ -52,6 +52,8 @@ def application(arguments: list[str]) -> QApplication:
     except ImportError:
         pass  # a runtime without Qt WebEngine
     app = QApplication(arguments)
+    from main.qt.window_frame import frame_message_boxes
+    frame_message_boxes()
     app.setApplicationName("MCU Simulator")
     app.setOrganizationName("Naph")
     app.setDesktopFileName(host.DESKTOP_FILE)

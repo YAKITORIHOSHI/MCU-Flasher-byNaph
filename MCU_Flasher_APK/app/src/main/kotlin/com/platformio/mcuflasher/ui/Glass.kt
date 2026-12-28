@@ -244,7 +244,7 @@ internal fun GlassSpinner(
 internal fun FlasherMark(size: Dp) {
     Box(Modifier.size(size).glassSheet(RoundedCornerShape(size / 3), raised = true)) {
         Image(
-            painterResource(R.drawable.ic_launcher_foreground),
+            painterResource(R.drawable.ic_flasher_mark),
             contentDescription = null,
             modifier = Modifier.matchParentSize(),
         )

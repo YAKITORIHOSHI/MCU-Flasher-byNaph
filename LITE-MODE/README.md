@@ -120,7 +120,8 @@ native executables.
 
 The **Code editor** tab, or **View files** in the Sketch card, lists the sketch's
 sources, notes and `data/` files and shows the chosen one with syntax colors, line
-numbers, undo and **Find** (Ctrl+F). A dot marks a file with unsaved changes.
+numbers, undo and **Find** (Ctrl+F). **Preview** beside Find shows a `.md` file as a page,
+and **Edit** goes back to its text. A dot marks a file with unsaved changes.
 **Save** (Ctrl+S) writes every changed file; Compile and Upload save first, and
 closing Lite asks. When another program changed a file you are editing, Lite asks
 which version to keep. **Show in folder** opens the sketch's folder. The editor opens
@@ -341,7 +342,7 @@ reading settings, enumerating ports or touching hardware. The capture options
 `--preview-projects` and `--preview-boards` dialogs.
 `--preview-dark` captures the alternate palette without changing the remembered theme.
 `--preview-sketch` displays synthetic files for checking the Sketch card.
-`--preview-code` shows the Code editor and `--preview-terminal` the terminal.
+`--preview-code` shows the Code editor (`--preview-page` its notes as a page) and `--preview-terminal` the terminal.
 `--preview-controls` selects the compact controls view and `--preview-error`
 shows a synthetic long diagnostic. `--preview-resource-boards` opens board tools.
 `tools/verify_layout.py` captures the actual
