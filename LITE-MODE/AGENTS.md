@@ -140,7 +140,8 @@ opaque one as the fallback. Dialogs stand below the header (`dialog_bounds`) whe
 area above the modal layer keeps the header's buttons and handle working while one is open. After StartDrag or
 BeginResize the window manager owns the pointer, so `raw_input_hook` sends egui the release it never sees.
 A maximized window takes no size command, not even a smallest size: winit counts no frame for it, so Windows would leave it
-smaller than its screen. `fit_viewport` waits until the window is restored.
+smaller than its screen. `fit_viewport` waits until the window is restored. X11 drops a maximized start, so the first frame asks
+once more (`start_maximized`).
 **AI edits wait for Accept or Reject** (owner, December 28: "without the AI History and just simply the AI Snackbar below and
 nothing more and it must work just like on main"). `python/review.py` runs Main's `AIReviewManager` and
 `AIEditWatcher._scan_project` as they are, with the journal in Lite's `state/reviews/`; change the counting or the rules in

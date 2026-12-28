@@ -1485,6 +1485,8 @@ pub struct LiteApp {
     preferences_changed: Option<Instant>,
     compact_controls: bool,
     last_monitor: Option<(Vec2, f32)>,
+    /// The window was left maximized; the first frame checks that it is.
+    start_maximized: bool,
     phase: String,
     error: String,
     source: String,
@@ -1691,6 +1693,7 @@ impl LiteApp {
         self.preferences = preferences::load(&folder);
         self.preferences_folder = Some(folder);
         let left = &self.preferences;
+        self.start_maximized = left.maximized;
         self.code_tab = left.code_tab;
         self.terminal.open = left.terminal;
         self.terminal.height = left.terminal_height;
@@ -1797,6 +1800,7 @@ impl LiteApp {
             preferences_changed: None,
             compact_controls: false,
             last_monitor: None,
+            start_maximized: false,
             phase: STARTING_TOOLS.into(),
             error: String::new(),
             source: String::new(),
@@ -4262,6 +4266,12 @@ impl LiteApp {
     }
 
     fn fit_viewport(&mut self, ctx: &egui::Context) {
+        // X11 drops a maximized state asked for before the window shows, so ask once more after its first frame.
+        if std::mem::take(&mut self.start_maximized)
+            && ctx.input(|input| input.viewport().maximized != Some(true))
+        {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Maximized(true));
+        }
         // A maximized window already fits, and any size command makes it smaller than its screen on
         // Windows (winit counts no frame for it). The fit waits until the window is restored.
         if self.offline_preview || ctx.input(|input| input.viewport().maximized.unwrap_or(false)) {
@@ -6337,6 +6347,7 @@ mod verification {
         // Windows starts a window that was left maximized at its full size: no command may touch it.
         let mut app = LiteApp::with_context(&ctx, true);
         app.offline_preview = false;
+        app.start_maximized = true;
         for maximized in [true, true, false] {
             let mut raw = egui::RawInput::default();
             let viewport = raw.viewports.get_mut(&egui::ViewportId::ROOT).unwrap();
@@ -6345,6 +6356,14 @@ mod verification {
             let output = ctx.run(raw, |ctx| app.fit_viewport(ctx));
             let commands = &output.viewport_output[&egui::ViewportId::ROOT].commands;
             assert_eq!(commands.is_empty(), maximized, "{commands:?}");
+        }
+        // X11 starts it at its ordinary size: ask for the other once.
+        app.start_maximized = true;
+        for asked in [true, false] {
+            let output = ctx.run(egui::RawInput::default(), |ctx| app.fit_viewport(ctx));
+            let commands = &output.viewport_output[&egui::ViewportId::ROOT].commands;
+            let maximize = egui::ViewportCommand::Maximized(true);
+            assert_eq!(commands.contains(&maximize), asked);
         }
     }
 

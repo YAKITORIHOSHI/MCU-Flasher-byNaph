@@ -29,7 +29,7 @@ uses the same build tools, boards and libraries. To open and use it, see the
   changed ones blue and deleted ones red. Compile, Upload and Save to Cloud wait until you decided.
 - **Its own window frame.** Drag the header to move the window, double-click it to
   maximize, and resize the window at its edges. Minimize, Maximize and Close are at its right.
-  A window left maximized fills the screen again at the next start on Windows.
+  A window left maximized fills the screen again at the next start.
 - **Terminal.** The button at the monitor's bottom-right, or Ctrl+`, shows or hides
   a shell in the sketch's folder: your own shell on Linux, PowerShell or CMD on
   Windows, with colors, scrollback, copy and paste. It keeps running while hidden,
