@@ -14,7 +14,7 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 os.environ.setdefault("MCU_SIM_EDITOR", "plain")
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from PySide6.QtCore import QSettings, Qt
+from PySide6.QtCore import QPointF, QSettings, Qt, QTimer
 from PySide6.QtGui import QCursor
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QFileDialog, QInputDialog, QMessageBox, QPushButton
@@ -331,6 +331,71 @@ def check_board_folders(app, root: Path) -> None:
         opened = open_project(circuit)
         assert bad in opened.note and opened.sketches[uno].folder is None, bad
     assert open_project(folder / "sketches" / "Receiver").folder.root == folder, "A sketch inside opens its project"
+
+
+def check_deleting_a_board(app, root: Path) -> None:
+    """A board on the map goes only after a question about its sketch. A kept sketch can run on another board."""
+    window = MainWindow(project=new_project(board_key="uno"))
+    asked = []
+
+    def answer(label):
+        def press():
+            box = QApplication.activeModalWidget()
+            asked.append(f"{box.text()} {box.informativeText()}")
+            next(button for button in box.buttons() if button.text().replace("&", "") == label).click()
+        QTimer.singleShot(0, press)
+
+    def menu(uid):
+        board_sketches.fill_menu(window, uid)
+        return {action.text(): action for action in window._programs[uid].sketch.sketch_button.menu().actions() if action.text()}
+
+    def delete(uid, label):
+        window._history_timer.stop()
+        window._record_edit()
+        answer(label)
+        window.scene.part_deleted.emit(uid)
+        window._record_edit()
+
+    try:
+        window.show()
+        first, second = MCU, window.scene.add_board("esp32", QPointF(900, 0))
+        window._sync_programs()
+        window._programs[first].sketch.editor.setPlainText(MAIN + "// first\n")
+        delete(first, "Cancel")
+        assert first in window._programs and "Arduino Uno" in asked[-1] and "Arduino-UNO-R3" in asked[-1], asked
+
+        # In a project without a folder the sketch waits in the list.
+        delete(first, "Keep the sketch")
+        assert first not in window._programs
+        window._undo_edit()
+        assert first in window._programs and not window._kept_sketches
+        delete(first, "Keep the sketch")
+        menu(second)["Arduino-UNO-R3"].trigger()
+        assert "// first" in window._programs[second].sketch.current_sketch().text and not window._kept_sketches
+        with patch.object(SaveProject, "ask", return_value=(str(root), "Boards")):
+            assert window._choose_save_project()
+        sketches = root / "Boards" / "sketches"
+        assert [path.name for path in sketches.iterdir()] == ["Arduino-UNO-R3"]
+
+        # Kept and never used again: a save gives it a folder.
+        third = window.scene.add_board("uno", QPointF(0, 900))
+        window._sync_programs()
+        name = Path(window._programs[third].sketch.current_sketch().name).stem
+        delete(third, "Keep the sketch")
+        assert window._choose_save_project() and (sketches / name).is_dir() and name in menu(second)
+
+        # Deleted with its board: gone from the list at once, and in the bak folder after a save. Undo brings both back.
+        delete(second, "Delete both")
+        assert (sketches / "Arduino-UNO-R3").is_dir(), "Nothing moves before a save"
+        assert window._choose_save_project() and not (sketches / "Arduino-UNO-R3").exists()
+        assert "// first" in (root / "Boards" / "bak" / "Arduino-UNO-R3" / "Arduino-UNO-R3.ino").read_text()
+        window._undo_edit()
+        assert (sketches / "Arduino-UNO-R3" / "Arduino-UNO-R3.ino").is_file() and window._choose_save_project()
+        assert "// first" in window._programs[second].sketch.current_sketch().text
+        opened = open_project(root / "Boards")
+        assert not opened.note and [board.folder.root.name for board in opened.sketches.values()] == ["Arduino-UNO-R3"]
+    finally:
+        close(window)
 
 
 def check_old_files(app, root: Path) -> None:
@@ -737,7 +802,7 @@ if __name__ == "__main__":
         theme.apply_application_theme(app)
         check_names()
         for check in (check_folder, check_flasher_link, check_original_sketch, check_board_names, check_board_folders,
-                      check_old_files,
+                      check_old_files, check_deleting_a_board,
                       check_picker, check_cloud_picker, check_cloud_button,
                       check_closing_during_scan, check_tabs, check_resources):
             root = folder / check.__name__

@@ -158,6 +158,8 @@ class MainWindow(QMainWindow):
         self._monaco = None  # the shared code editor, made when a sketch first shows
         self._part_boards = {}  # part id -> the boards whose Inspector shows it
         self._retired_sketches = {}
+        self._kept_sketches = {}  # deleted board: its sketch, until a save gives that a folder
+        self._dropped_sketches = {}  # deleted board: its sketch's folder to delete, and where a save moved it
         self._active_board = None
         self._targets = {}  # Uno -> the ATtiny whose sketch its Sketch and Build pages show
         self._uart_links, self._soft_lines, self._tx_pins = {}, {}, {}
@@ -515,7 +517,7 @@ class MainWindow(QMainWindow):
             shortcut.setContext(Qt.ShortcutContext.WidgetWithChildrenShortcut)
 
     def _connect_scene(self) -> None:
-        self.scene.part_deleted.connect(self._delete_part)
+        self.scene.part_deleted.connect(self._ask_delete_part)
         self.scene.part_properties.connect(self._edit_properties)
         self.scene.part_interact.connect(self._interact)
         self.scene.part_hold.connect(self._hold_button)
@@ -610,6 +612,9 @@ class MainWindow(QMainWindow):
                 continue
             sketch = ArduinoSketchPanel(board_key=board.board_key)
             key, source, build, flash = self._retired_sketches.pop(uid, (None, None, None, None))
+            board_sketches.came_back(self, uid)
+            if source and source.folder and source.folder.root in {files.folder.root for files in self._sketch_files() if files.folder}:
+                source = replace(source, folder=None)  # another board took it meanwhile, and each edits its own
             source = sources.get(uid) or source or BoardSketch(empty_sketch(board.board_key, {
                 *(Path(files.sketch().name).stem for files in self._sketch_files()),
                 *(self._folder.names() if self._folder is not None else ())}))
@@ -1082,7 +1087,8 @@ class MainWindow(QMainWindow):
                 else:
                     self.assistant.leave(wait=True)
                     self._folder = ghost.publish(Path(chosen[0]), chosen[1], [folder for program in self._programs.values()
-                                                 for folder in (program.sketch.files.folder, program.replaced) if folder])
+                                                 for folder in (program.sketch.files.folder, program.replaced) if folder]
+                                                 + self._folders_of_deleted())
                     ghost.remove()
             except (OSError, ValueError, RuntimeError) as exc:
                 self.assistant.follow()
@@ -1164,7 +1170,8 @@ class MainWindow(QMainWindow):
             return {"success": False, "error": "Save the project before renaming it."}
         if any(part.slot.image is not None for part in self.engine.parts.values() if isinstance(part, CardSlot)):
             return {"success": False, "error": "Stop the simulation before renaming the project: it uses an SD card in there."}
-        folders = [files.folder for files in self._sketch_files()]
+        folders = [files.folder for files in self._sketch_files()] + self._folders_of_deleted()
+        self._dropped_sketches = {uid: row for uid, row in self._dropped_sketches.items() if row[1] is None}
         self._drop_links()  # an open connection keeps a folder from being renamed on Windows
         self.assistant.leave(wait=True)  # and so does an assistant that works in it
         try:
@@ -1177,6 +1184,11 @@ class MainWindow(QMainWindow):
         self._project_label = name
         self._save_project()
         return {"success": True, "path": str(self._folder.root), "renamed": True}
+
+    def _folders_of_deleted(self) -> list:
+        """The sketch folders of deleted boards. Undo may need them, wherever the project goes."""
+        rows = *(row[1].folder for row in self._retired_sketches.values()), *(row[0] for row in self._dropped_sketches.values())
+        return list({id(folder): folder for folder in rows if folder and self._folder.root in folder.root.parents}.values())
 
     def _sketch_files(self) -> list:
         return [program.sketch.files for program in self._programs.values()]
@@ -1508,6 +1520,7 @@ class MainWindow(QMainWindow):
                 else:
                     files.folder.write(files.sketch())
                 files.mark_tabs()
+            board_sketches.settle_left(self)
             data = self._circuit_snapshot()
             schematic.save(self._folder.circuit, data)
         except (OSError, ValueError, RuntimeError) as exc:
@@ -1578,7 +1591,8 @@ class MainWindow(QMainWindow):
         self._frame_timer.stop()
         for uid in tuple(self._programs):
             self._close_program(uid)
-        self._retired_sketches.clear()
+        for left in (self._retired_sketches, self._kept_sketches, self._dropped_sketches):
+            left.clear()
         self._active_board = None
         self._install_scene(scene)
         self._drop_ghost_folder()
@@ -1995,6 +2009,11 @@ class MainWindow(QMainWindow):
         if not self._programs and not keys:
             self._update_controls()
         self._queue_edit()
+
+    def _ask_delete_part(self, part_id: str) -> None:
+        """Somebody deletes a part on the map. A board takes a sketch with it, so that needs a word first."""
+        if part_id not in self.scene.boards or self.scene.editable and board_sketches.may_delete_board(self, part_id):
+            self._delete_part(part_id)
 
     def _delete_part(self, part_id: str) -> None:
         if not self.scene.editable:
