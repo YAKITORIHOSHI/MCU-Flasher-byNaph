@@ -20,7 +20,7 @@ import sys
 import time
 
 from main.core import ai_agents
-from src.modules import elevation
+from src.modules import elevation, opencode_npm
 
 
 class RemovalError(RuntimeError):
@@ -143,9 +143,15 @@ def _maker_layout(spec, launcher: Path):
     return None
 
 
+def _package_file(launcher: Path) -> str:
+    """The file a command starts, with /. npm links it, but on Windows it writes a script that names it."""
+    shim = opencode_npm.shim_target(launcher) if _windows() else None
+    return os.path.realpath(shim or launcher).replace("\\", "/")
+
+
 def _packaged(spec, launcher: Path) -> tuple:
     """The npm or Homebrew command that removes an install made with it, or ()."""
-    target = os.path.realpath(launcher).replace("\\", "/")
+    target = _package_file(launcher)
     found = re.match(r"(.*)/node_modules/((?:@[^/]+/)?[^/]+)/", target)
     if found:
         folder, package = Path(found.group(1)), found.group(2)
@@ -172,7 +178,7 @@ def _packaged(spec, launcher: Path) -> tuple:
 
 def _manual(spec, launcher: Path) -> str:
     """How to remove an install MCU Flasher did not make and cannot remove by itself."""
-    target = os.path.realpath(launcher).replace("\\", "/")
+    target = _package_file(launcher)
     found = re.search(r"/node_modules/((?:@[^/]+/)?[^/]+)/", target)
     if found:
         return (f"{spec.name} at {launcher} was installed with npm, which was not found. "

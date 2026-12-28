@@ -283,6 +283,22 @@ class AgentRemoval(unittest.TestCase):
             plan = self.plan("codex", self.link(self.base / "opt/homebrew/bin/codex", brew))
         self.assertEqual(plan.command, ("/opt/homebrew/bin/brew", "uninstall", "codex"))
 
+    def test_npm_on_windows_is_recognized_by_its_command_script(self):
+        # npm links nothing there: codex.cmd is a script that names the package's file.
+        prefix = self.home / "AppData/Roaming/npm"
+        script = self.write(prefix / "node_modules/@openai/codex/bin/codex.js")
+        launcher = self.write(prefix / "codex.cmd", '@ECHO off\r\n"%_prog%"  "%dp0%\\node_modules\\@openai\\codex\\bin\\codex.js" %*\r\n')
+        npm = self.write(prefix / "npm.cmd", "@echo off\r\n")
+        with patch.object(self.removal, "_windows", return_value=True):
+            plan = self.plan("codex", launcher)
+            self.assertEqual(plan.command, (str(npm), "uninstall", "--global", "--prefix",
+                                            os.path.realpath(prefix).replace("\\", os.sep), "@openai/codex"))
+            npm.unlink()
+            with patch.object(self.removal.shutil, "which", return_value=None), \
+                    patch.object(ai_agents, "node_directory", return_value=None):
+                self.assertIn("npm uninstall -g @openai/codex", self.plan("codex", launcher).manual)
+        self.assert_kept(script)
+
     def test_what_this_account_may_not_delete_is_given_back_once(self):
         launcher, settings, _config = self.claude()
         share = self.home / ".local/share/claude"
