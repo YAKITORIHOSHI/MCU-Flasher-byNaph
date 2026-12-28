@@ -5,7 +5,7 @@ This folder is MCU Simulator, a PySide6 desktop app that runs Arduino sketches o
 ## Before you change anything
 
 1. Read `.agents/skills/simulator-start-here/SKILL.md`. It has the map of the code, how to run the app and how to work safely.
-2. Read `.agents/skills/simulator-user-rules/SKILL.md`, `.agents/skills/simulator-window-rules/SKILL.md` for the window, `.agents/skills/simulator-map-rules/SKILL.md` for anything drawn on the map, `.agents/skills/simulator-wire-rules/SKILL.md` for wires and the schematic, `.agents/skills/simulator-circuit-rules/SKILL.md` for current and power, `.agents/skills/simulator-part-rules/SKILL.md` for parts, `.agents/skills/simulator-device-rules/SKILL.md` for displays and the radio, and `.agents/skills/simulator-app-rules/SKILL.md` for setup, systems and speed. These are the owner's own decisions. Keep every one of them unless the owner asks for something else.
+2. Read `.agents/skills/simulator-user-rules/SKILL.md`, `.agents/skills/simulator-window-rules/SKILL.md` for the window, `.agents/skills/simulator-map-rules/SKILL.md` for anything drawn on the map, `.agents/skills/simulator-wire-rules/SKILL.md` for wires and the schematic, `.agents/skills/simulator-circuit-rules/SKILL.md` for current and power, `.agents/skills/simulator-part-rules/SKILL.md` for parts, `.agents/skills/simulator-look-rules/SKILL.md` for how they look, `.agents/skills/simulator-device-rules/SKILL.md` for displays and the radio, and `.agents/skills/simulator-app-rules/SKILL.md` for setup, systems and speed. These are the owner's own decisions. Keep every one of them unless the owner asks for something else.
 3. Read the skill for the area you touch, from the list below.
 
 ## The skills
@@ -19,6 +19,7 @@ This folder is MCU Simulator, a PySide6 desktop app that runs Arduino sketches o
 | `.agents/skills/simulator-wire-rules/SKILL.md` | The same for wires, joints and the schematic |
 | `.agents/skills/simulator-circuit-rules/SKILL.md` | The same for current, power and damage |
 | `.agents/skills/simulator-part-rules/SKILL.md` | The same for the parts themselves |
+| `.agents/skills/simulator-look-rules/SKILL.md` | The same for how parts look: pictures, names, legs, black ICs |
 | `.agents/skills/simulator-device-rules/SKILL.md` | The same for displays, WiFi and Bluetooth |
 | `.agents/skills/simulator-app-rules/SKILL.md` | The same for setup, updates, systems, speed and how to work on the app |
 | `.agents/skills/simulator-electrical/SKILL.md` | Nets, supplies, USB power and undervolt, current, overload, damage, warnings |

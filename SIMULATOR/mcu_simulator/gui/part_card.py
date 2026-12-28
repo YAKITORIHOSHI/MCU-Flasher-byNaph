@@ -5,7 +5,7 @@ from PySide6.QtWidgets import QComboBox, QFormLayout, QLabel, QLineEdit, QPushBu
 
 from gui import theme
 from gui.build_status import _Sheet, _ink
-from gui.panels import PartsPanel, property_editor, property_value
+from gui.panels import NoteField, PartsPanel, property_editor, property_value
 from main.qt.icons import icon
 from sim.card_image import default_folder
 from sim.parts.base import choice_text
@@ -48,6 +48,7 @@ class PartCard(_Sheet, QWidget):
         """Show one part, or nothing."""
         if part is self.part:
             return
+        self.commit()
         self.part, self._editors = part, {}
         self.panel.sync([("", [part])] if part is not None else ())
         self.setVisible(part is not None)
@@ -64,10 +65,10 @@ class PartCard(_Sheet, QWidget):
             editor.setAccessibleName(info.label)
             editor.setMinimumWidth(90)  # a long choice or path is cut in its field, not at the edge of the card
             self._editors[name] = info, editor
-            change = lambda *_, name=name: self._changed(name)
+            change = lambda *_, name=name, editor=editor: self._changed(name, editor)
             if isinstance(editor, QComboBox):
                 editor.activated.connect(change)
-            elif isinstance(editor, QLineEdit):
+            elif isinstance(editor, (NoteField, QLineEdit)):
                 editor.editingFinished.connect(change)
             else:
                 editor.setKeyboardTracking(False)  # a number counts when it is complete
@@ -83,8 +84,25 @@ class PartCard(_Sheet, QWidget):
         self.refresh(editable, live)
         self._place()
 
-    def _changed(self, name) -> None:
-        info, editor = self._editors[name]
+    def commit(self) -> None:
+        """Hand on the last words of a note, which may still wait for a pause."""
+        for name, (_, editor) in self._editors.items():
+            if isinstance(editor, NoteField):
+                self._changed(name, editor)
+
+    def write(self) -> bool:
+        """Put the cursor into the words of a note, all of them chosen, so that typing replaces them."""
+        field = next((editor for _, editor in self._editors.values() if isinstance(editor, NoteField)), None)
+        if field is None or self.isHidden() or not field.isEnabled():
+            return False
+        field.setFocus(Qt.FocusReason.OtherFocusReason)
+        field.selectAll()
+        return True
+
+    def _changed(self, name, editor) -> None:
+        info, shown = self._editors.get(name, (None, None))
+        if shown is not editor:
+            return  # the field of a part that was chosen before
         if (value := property_value(info, editor)) != self.part.props.get(name, info.default):
             self.edited.emit(self.part.id, name, value)
 
@@ -102,7 +120,7 @@ class PartCard(_Sheet, QWidget):
                 editor.blockSignals(True)
                 if isinstance(editor, QComboBox):
                     editor.setCurrentText(choice_text(value))
-                elif isinstance(editor, QLineEdit):
+                elif isinstance(editor, (NoteField, QLineEdit)):
                     editor.setText(str(value))
                 else:
                     editor.setValue(value)

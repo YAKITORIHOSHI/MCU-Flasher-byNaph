@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import codecs
 
-from PySide6.QtCore import QSize, Qt, Signal
+from PySide6.QtCore import QSize, Qt, QTimer, Signal
 from PySide6.QtGui import QTextCursor
 from PySide6.QtWidgets import (QCheckBox, QComboBox, QDialog, QDoubleSpinBox, QFormLayout,
                                QFileDialog, QFrame, QGridLayout, QGroupBox, QHBoxLayout,
@@ -20,7 +20,7 @@ from main.core.constants import MONITOR_BAUD_RATES
 from main.qt.combo_popup import install_combo_popup
 from main.qt.icons import icon
 from sim.card_image import default_folder
-from sim.parts.base import TEXT_LIMIT, choice_text
+from sim.parts.base import NOTE_LIMIT, TEXT_LIMIT, choice_text
 from sim.parts.basic import BreadboardPart
 from sim.parts.capacitors import CAPACITORS
 from sim.parts.diodes import DiodePart
@@ -550,7 +550,7 @@ class PartsPanel(QWidget):
                 prefix = "Angle " if p.KIND == "servo" else ""
                 s.setText(IDLE if not p.live else f"{prefix}{servo_readout(state)}" if state["powered"]
                           else "Connect 5V and GND")
-        elif kind == "buzzer":
+        elif kind in ("buzzer", "buzzer-active"):
             def update(p=part, s=status):
                 state = p.state()
                 if not p.live:
@@ -771,6 +771,39 @@ class FolderField(QLineEdit):
             self.editingFinished.emit()
 
 
+class NoteField(QPlainTextEdit):
+    """Words of several lines. Like the field of one line, it says when they are complete: after a pause, or as it is left."""
+
+    editingFinished = Signal()
+
+    def __init__(self, words: str):
+        super().__init__(words)
+        self.setProperty("look", "field")
+        self.setTabChangesFocus(True)
+        self.setFixedHeight(84)
+        self._pause = QTimer(self, singleShot=True, interval=350)
+        self._pause.timeout.connect(self.editingFinished)
+        self.textChanged.connect(self._typed)
+
+    def _typed(self) -> None:
+        if len(self.text()) > NOTE_LIMIT:
+            self.setText(self.text()[:NOTE_LIMIT])
+            self.moveCursor(QTextCursor.MoveOperation.End)
+        elif not self.signalsBlocked():
+            self._pause.start()
+
+    def text(self) -> str:
+        return self.toPlainText()
+
+    def setText(self, words: str) -> None:
+        self.setPlainText(words)
+
+    def focusOutEvent(self, event) -> None:
+        super().focusOutEvent(event)
+        self._pause.stop()
+        self.editingFinished.emit()
+
+
 def property_editor(pd, current) -> QWidget:
     """The field for one property of a part, with its value now."""
     if pd.ptype == "choice":
@@ -787,6 +820,8 @@ def property_editor(pd, current) -> QWidget:
                         int(pd.maximum if pd.maximum is not None else 9999))
         editor.setSpecialValueText(pd.lowest)
         editor.setValue(int(current))
+    elif pd.ptype == "note":
+        editor = NoteField(str(current))
     elif pd.ptype in ("str", "folder"):
         editor = FolderField(str(current)) if pd.ptype == "folder" else QLineEdit(str(current))
         editor.setMaxLength(TEXT_LIMIT)

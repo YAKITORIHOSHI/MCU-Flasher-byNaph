@@ -43,7 +43,7 @@ def _chips() -> dict:
 
 CATEGORIES = {
     "Boards": ("board:uno", *(f"board:{key}" for key in (*ESP_BOARDS, *MICROBITS, *reversed(ATTINYS)))),
-    "Basic": ("led", "rgbled", "resistor", "button", "slide-switch", "pot", *(part.KIND for part in DIP_SWITCHES), "inductor", "buzzer", "header-8"),
+    "Basic": ("led", "rgbled", "resistor", "button", "slide-switch", "pot", *(part.KIND for part in DIP_SWITCHES), "inductor", "buzzer", "buzzer-active", "header-8", "text"),
     "Capacitors": tuple(capacitor.KIND for capacitor in CAPACITORS),
     "Diodes": tuple(diode.KIND for diode in DIODES),
     "Transistors": tuple(part.KIND for part in TRANSISTORS),

@@ -1063,8 +1063,8 @@ class CircuitScene(QGraphicsScene):
         for uid, wire in self.wire_items.items():
             wire.set_trace(paths[uid], junctions.get(uid, ()), bridges.get(uid))
         self._bridge_layer.show_bridges(self.wire_items.values())
-        parts = [(item.mapRectToScene(item.wire_body()), item.body()[0], item.sceneTransform().inverted()[0])
-                 for item in self.part_items.values() if not isinstance(item, BreadboardItem)]
+        parts = [(item.mapRectToScene(item.wire_body()), item.body(), item.sceneTransform().inverted()[0])
+                 for item in self.part_items.values() if not isinstance(item, BreadboardItem) and not item.part.ONLY_WORDS]
         for wire in self.wire_items.values():
             wire.lie_under(parts)
 
@@ -1113,7 +1113,7 @@ class CircuitScene(QGraphicsScene):
         bodies = [board.mapRectToScene(board.wire_body()).adjusted(-margin, -margin, margin, margin)
                   for board in self.boards.values()]
         bodies.extend(on_grid(item.mapRectToScene(item.routing_body())) for item in self.part_items.values()
-                      if not isinstance(item, BreadboardItem))
+                      if not isinstance(item, BreadboardItem) and not item.part.ONLY_WORDS)
         return [(box.left(), box.top(), box.right(), box.bottom()) for box in bodies]
 
     def _anchor(self, endpoint):
@@ -2235,7 +2235,7 @@ class CircuitView(QGraphicsView):
         for board in scene.boards.values():
             area |= board.mapRectToScene(board.wire_body() | board.usb_hit_rect())
         for item in scene.part_items.values():
-            area |= item.mapRectToScene(item.body()[0].boundingRect() | item.wire_body())
+            area |= item.mapRectToScene(item.body().boundingRect() | item.wire_body())
         for wire in scene.wire_items.values():
             room = wire.MARKER_PADDING - 6  # its joints and moving charges are still seen
             area |= wire.sceneBoundingRect().adjusted(room, room, -room, -room)

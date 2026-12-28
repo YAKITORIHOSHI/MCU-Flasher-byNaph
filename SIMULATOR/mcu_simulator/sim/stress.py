@@ -8,7 +8,7 @@ from .parts.capacitors import CAPACITORS
 from .parts.diodes import DiodePart
 from .parts.analog import OptocouplerIC, Regulator, Warms
 from .parts.batteries import BatteryPart
-from .parts.basic import RESISTIVE_SENSORS, SlideSwitchPart
+from .parts.basic import RESISTIVE_SENSORS, BuzzerPart, SlideSwitchPart
 from .parts.instruments import OscilloscopePart
 from .parts.integrated import ACSupply, LogicIC
 from .parts.motors import MotorPart, RelayPart
@@ -200,8 +200,8 @@ def stress_readings(engine):
                     if pin not in ("VCC", "VCCB", "GND") and not pin.startswith(("NO", "NC", "COM")):  # a relay's contacts stand 250 V
                         name = role["label"] if isinstance(part, LogicIC) else pin
                         check_voltage(uid, name, rail(nets.get((uid, pin)), ground), tolerance, tolerance)
-        elif part.KIND == "buzzer":
-            warning, limit = part.RATED_VOLTS[part.props["kind"]]
+        elif isinstance(part, BuzzerPart):
+            warning, limit = part.RATED_VOLTS
             volts = rail(nets.get((uid, "S")), nets.get((uid, "GND")))
             record(uid, "Overvoltage", "S", max(map(abs, volts)), warning, limit, "V")
         elif isinstance(part, SlideSwitchPart):

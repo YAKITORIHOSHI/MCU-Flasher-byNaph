@@ -28,8 +28,8 @@ This is a part of `simulator-user-rules`. The map itself is in `simulator-map-ru
 
 ### A chosen wire is highlighted as a whole
 
-- **Asked:** 2026-12-26, "Have the highlight of the whole wire when selected only."
-- **Where:** `gui/canvas_items.py::WireItem.paint`, a band in the accent color from one end to the other.
+- **Asked:** 2026-12-26, "Have the highlight of the whole wire when selected only." On 2026-12-27: "for the wires - the higlight was too thick".
+- **Where:** `gui/canvas_items.py::WireItem.paint`, a band in the accent color from one end to the other, only a little wider than the wire (`gui/canvas_items.py::WireItem.CHOSEN_WIDTH`).
 - **Guard:** `selftest/test_wiring.py::check_round_bends`.
 - **Ours:** hovering a wire highlights nothing.
 

@@ -7,6 +7,7 @@ from sim.pinhub import MCU
 # Filled in by basic/sensors/displays imports at the bottom of this file.
 CATALOG: dict[str, type] = {}
 TEXT_LIMIT = 200  # characters of a property that is a text
+NOTE_LIMIT = 1000  # and of one with several lines
 
 
 class PropDef:
@@ -14,7 +15,7 @@ class PropDef:
 
     def __init__(self, ptype: str, default, label: str, minimum=None, maximum=None,
                  choices: list | None = None, step=None, lowest: str = ""):
-        self.ptype = ptype  # int | float | bool | choice | str | folder
+        self.ptype = ptype  # int | float | bool | choice | str | note (several lines) | folder
         self.default = default
         self.label = label
         self.minimum = minimum
@@ -44,6 +45,7 @@ class Part:
     LEADS = ()  # the properties that bring others along, see follow()
     LIVE = ()  # the properties that a person changes on the map or in the Inspector while the circuit runs
     HUNGRY = False  # a coil or a filament, which can take more than a pin of a board gives
+    ONLY_WORDS = False  # a note for whoever reads the map, and no component of the circuit
     WATCHES = False  # acts at the moment when a charging net gets to one of its thresholds()
 
     def __init__(self, pid: str, props: dict | None = None):

@@ -13,7 +13,7 @@
 <linearGradient id="gBlack" x1="0" y1="0" x2="0" y2="1">
 <stop offset="0" stop-color="#4a4a4a"/><stop offset=".25" stop-color="#2b2b2b"/><stop offset="1" stop-color="#141414"/></linearGradient>
 <linearGradient id="gChip" x1="0" y1="0" x2="0" y2="1">
-<stop offset="0" stop-color="#565656"/><stop offset="1" stop-color="#2d2d2d"/></linearGradient>
+<stop offset="0" stop-color="#2a2b2d"/><stop offset="1" stop-color="#0d0e0f"/></linearGradient>
 <linearGradient id="gGold" x1="0" y1="0" x2="0" y2="1">
 <stop offset="0" stop-color="#f7de8f"/><stop offset="1" stop-color="#c99c2c"/></linearGradient>
 <linearGradient id="gGrey" x1="0" y1="0" x2="0" y2="1">

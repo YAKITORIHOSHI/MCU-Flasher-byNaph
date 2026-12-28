@@ -23,6 +23,7 @@ Here are the rules about building, running and projects. The others have their o
 - `simulator-wire-rules`: wires, joints and the schematic
 - `simulator-circuit-rules`: current, power and damage
 - `simulator-part-rules`: the parts themselves
+- `simulator-look-rules`: how parts look
 - `simulator-device-rules`: displays, WiFi and Bluetooth
 - `simulator-app-rules`: systems, setup, speed and how to work on the app
 

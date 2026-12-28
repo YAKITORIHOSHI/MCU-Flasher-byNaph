@@ -288,8 +288,8 @@ def on_pitch(points) -> list[QPointF]:
                     snap(start.y()) + PITCH * round((point.y() - start.y()) / PITCH)) for point in points]
 
 
-def _silhouette(paint, rect: QRectF) -> tuple[QPainterPath, QPainterPath]:
-    """What a drawing covers, as an area to click on and as an outline. Shadows and glows do not count."""
+def _silhouette(paint, rect: QRectF) -> QPainterPath:
+    """What a drawing covers, as an area to click on. Shadows and glows do not count."""
     image = QImage(math.ceil(rect.width()), math.ceil(rect.height()), QImage.Format.Format_ARGB32_Premultiplied)
     image.fill(Qt.GlobalColor.transparent)
     with QPainter(image) as painter:
@@ -300,23 +300,53 @@ def _silhouette(paint, rect: QRectF) -> tuple[QPainterPath, QPainterPath]:
     area.setFillRule(Qt.FillRule.WindingFill)
     area.addRegion(QRegion(QBitmap.fromImage(image.createAlphaMask(Qt.ImageConversionFlag.ThresholdDither))))
     area.translate(rect.topLeft())
-    return area, area.simplified()
+    return area
 
 
 @lru_cache(maxsize=128)
-def _part_silhouette(kind: str, props: tuple) -> tuple[QPainterPath, QPainterPath]:
+def _part_silhouette(kind: str, props: tuple) -> QPainterPath:
     item = make_part_item(create_part(kind, "", dict(props)))  # a new one: nothing glows or reads out
     return _silhouette(lambda painter: item.draw_body(painter, item.wire_body()), item.body_bounds())
 
 
-def _outline_chosen(item, painter: QPainter, outline: QPainterPath) -> None:
-    """Outline a chosen part or board along its own drawing. Its readings are in the Inspector."""
+RIM = 1.25  # how wide the line around a chosen part is
+
+
+@lru_cache(maxsize=24)
+def _rim(key: tuple, resolution: int, color: str) -> tuple[QPixmap, QRectF]:
+    """A line around a drawing, in one color and with soft edges at any size: the drawing itself, spread out on all sides."""
+    paint, rect = _RIM_DRAWINGS.pop(key)
+    rect = rect.adjusted(-RIM - 1, -RIM - 1, RIM + 1, RIM + 1)
+    shape = QImage(math.ceil(rect.width() * resolution), math.ceil(rect.height() * resolution), QImage.Format.Format_ARGB32_Premultiplied)
+    shape.fill(Qt.GlobalColor.transparent)
+    with QPainter(shape) as painter:
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        painter.scale(resolution, resolution)
+        painter.translate(-rect.topLeft())
+        paint(painter)
+    with QPainter(shape) as painter:
+        painter.setCompositionMode(QPainter.CompositionMode.CompositionMode_SourceIn)
+        painter.fillRect(shape.rect(), QColor(color))
+    image = QPixmap(shape.size())
+    image.fill(Qt.GlobalColor.transparent)
+    with QPainter(image) as painter:
+        for step in range(24):
+            angle = math.tau * step / 24
+            painter.drawImage(QPointF(math.cos(angle), math.sin(angle)) * RIM * resolution, shape)
+    return image, rect
+
+
+_RIM_DRAWINGS = {}  # what `_rim` has to draw when it does not have it yet
+
+
+def _paint_rim(item, painter: QPainter, key: tuple, paint, rect: QRectF, finest: int = 4) -> None:
+    """Mark a chosen part or board along its own drawing, from below it. Its readings are in the Inspector."""
     if item.isSelected():
-        pen = QPen(QColor(theme.accent()), 2.2)
-        pen.setJoinStyle(Qt.PenJoinStyle.RoundJoin)
-        painter.setPen(pen)
-        painter.setBrush(Qt.BrushStyle.NoBrush)
-        painter.drawPath(outline)
+        _RIM_DRAWINGS[key] = paint, rect
+        image, place = _rim(key, min(finest, _raster_resolution(painter)), theme.accent())
+        _RIM_DRAWINGS.pop(key, None)
+        painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
+        painter.drawPixmap(place, image, QRectF(image.rect()))
 
 
 class PartItem(StressMarks, QGraphicsObject):
@@ -396,8 +426,8 @@ class PartItem(StressMarks, QGraphicsObject):
         w, h = self.part.SIZE
         return QRectF(0, 0, snap(w), snap(h))
 
-    def body(self) -> tuple[QPainterPath, QPainterPath]:
-        """What the drawing covers: the area that a click takes hold of, and its outline."""
+    def body(self) -> QPainterPath:
+        """What the drawing covers: the area that a click takes hold of."""
         return _part_silhouette(self.part.KIND, self._look())
 
     def _look(self) -> tuple:
@@ -416,7 +446,7 @@ class PartItem(StressMarks, QGraphicsObject):
         """The drawing itself and the reach of its pins, so a press beside the part does not take it."""
         look = self._look()
         if self._hit is None or self._hit[0] != look:
-            area = QPainterPath(self.body()[0])
+            area = QPainterPath(self.body())
             area.addPath(self._pin_reach())
             self._hit = look, area
         return self._hit[1]
@@ -494,13 +524,26 @@ class PartItem(StressMarks, QGraphicsObject):
     def paint(self, painter: QPainter, option, widget=None) -> None:
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
         w, h = self.part.SIZE
+        if self.isSelected():
+            self._paint_chosen(painter)
         if self.rotation() % 90 and not self.DRAWS_LEGS:
             painter.setPen(QPen(QColor("#8d9296"), 2.4, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
             for pad, spot in zip(self._pads, self._straight):
                 painter.drawLine(spot, pad.pos)
         self.draw_body(painter, QRectF(0, 0, w, h))
         self.paint_stress(painter, self.stress_area())
-        _outline_chosen(self, painter, self.body()[1])
+
+    def _paint_chosen(self, painter: QPainter) -> None:
+        if self.rotation() % 90:  # its legs bend to the next holes, which the drawing does not know
+            painter.setPen(QPen(QColor(theme.accent()), 2.4 + 2 * RIM, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
+            for pad, spot in zip(self._pads, self._straight):
+                painter.drawLine(spot, pad.pos)
+        kind, props = self.part.KIND, self._look()
+
+        def draw(target):
+            item = make_part_item(create_part(kind, "", dict(props)))  # a new one: nothing glows or reads out
+            item.draw_body(target, item.wire_body())
+        _paint_rim(self, painter, (kind, props), draw, self.body_bounds())
 
     def paint_pin_focus(self, painter: QPainter, pad: Pad) -> None:
         _terminal_focus(painter, pad.pos)
@@ -570,7 +613,7 @@ class LedItem(PartItem):
 
     @staticmethod
     def _lead(pad: Pad) -> QRectF:
-        return QRectF(pad.pos.x() - 3, pad.pos.y() - 13, 6, 13)
+        return QRectF(pad.pos.x() - 3, 52, 6, max(13, pad.pos.y() - 52))
 
     def _pin_reach(self) -> QPainterPath:
         reach = super()._pin_reach()
@@ -582,7 +625,7 @@ class LedItem(PartItem):
         return super().body_bounds().adjusted(-12, -27, 12, 0)
 
     def routing_body(self) -> QRectF:
-        return super().routing_body().adjusted(0, 0, 0, -15)
+        return super().routing_body().adjusted(0, 0, 0, -30)  # its wires pass between the legs
 
     def draw_body(self, painter, rect):
         state, key = self._last_state or self.part.state(), self.art_key()
@@ -1865,14 +1908,14 @@ class BoardItem(StressMarks, QGraphicsObject):
     def fits_holes(self) -> bool:
         return self.PLUGS
 
-    def body(self) -> tuple[QPainterPath, QPainterPath]:
+    def body(self) -> QPainterPath:
         """What the drawn board covers: the area that a click takes hold of, and its outline."""
         return _board_silhouette(self.board_key)
 
     def shape(self) -> QPainterPath:
         usb = self.usb_hit_rect()
         if self._hit is None or self._hit[0] != usb:
-            path = QPainterPath(self.body()[0])
+            path = QPainterPath(self.body())
             path.addRect(usb)
             self._hit = usb, path
         return self._hit[1]
@@ -2016,8 +2059,9 @@ class BoardItem(StressMarks, QGraphicsObject):
                 painter.setPen(QPen(QColor(theme.accent()), 1.6))
                 painter.setBrush(Qt.BrushStyle.NoBrush)
                 painter.drawRoundedRect(self.usb_hit_rect(), 4, 4)
+        _paint_rim(self, painter, ("board", self.board_key), lambda target: BoardItem(board_key=self.board_key)._paint_body(target),
+                   self._board_bounds, finest=2)
         self._paint_body(painter)
-        _outline_chosen(self, painter, self.body()[1])
         self.paint_stress(painter, self.stress_area())
         self._paint_lamps(painter)
         self._paint_reset_button(painter)
@@ -2186,7 +2230,7 @@ class BoardItem(StressMarks, QGraphicsObject):
 
 
 @lru_cache(maxsize=16)
-def _board_silhouette(board_key: str) -> tuple[QPainterPath, QPainterPath]:
+def _board_silhouette(board_key: str) -> QPainterPath:
     board = BoardItem(board_key=board_key)
     return _silhouette(board._paint_body, board._board_bounds)
 
@@ -2198,7 +2242,7 @@ class WireItem(QGraphicsItem):
     CHARGE_SPEED = 45  # units in a second
     MARKER_MARGIN = 10
     MARKER_PADDING = 18
-    CHOSEN_WIDTH, CHOSEN_ALPHA = 8.5, 150  # the band around a wire that is selected
+    CHOSEN_WIDTH, CHOSEN_ALPHA = 4.8, 235  # the band around a wire that is selected, about one unit on each side
 
     def __init__(self, uid: str, description: str):
         super().__init__()
@@ -2415,4 +2459,4 @@ class BridgeLayer(QGraphicsItem):
                 wire.paint_bridges(painter)
 
 
-from gui import coil_items, light_items, part_items, probe_items, storage_items  # noqa: E402,F401  they add their parts to PART_ITEM_CLASSES
+from gui import coil_items, light_items, note_items, part_items, probe_items, storage_items  # noqa: E402,F401  they add their parts to PART_ITEM_CLASSES

@@ -1099,12 +1099,12 @@ def test_damage_isolation():
     eng.run_slice(20)
     check("the repaired Uno drives GPIO", eng.hub.mcu[13]["level"] == 1)
 
-    for kind, volts, survives in (("buzzer", 5, True), ("buzzer", 40, False)):
+    for kind, volts, survives in (("buzzer-active", 5, True), ("buzzer-active", 40, False), ("buzzer", 5, True)):
         supply = create_part("dc-supply", "psu", {"voltage": volts})
-        part = create_part(kind, "part", {"kind": "active"})
+        part = create_part(kind, "part")
         eng.replace_circuit([supply, part], [(positive, ("part", "S")), (ground, ("part", "GND"))], board_keys={})
         eng.advance_stress(6)
-        check(f"{kind} at {volts} V", part.broken != survives and part.state()["active"] == survives)
+        check(f"{kind} at {volts} V", part.broken != survives and part.state()["active"] == (survives and part.TONE > 0))
     supply, button = create_part("dc-supply", "psu"), create_part("button", "part")
     eng.replace_circuit([supply, button], [(positive, ("part", "P"))], board_keys={})
     eng.advance_stress(6)

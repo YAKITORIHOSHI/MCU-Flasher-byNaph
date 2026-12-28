@@ -1,13 +1,16 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="56" height="72" viewBox="0 0 56 72" data-pins='{"A": [20, 65], "K": [35, 65]}' data-lens="[27.5, 19.5]">
+<svg xmlns="http://www.w3.org/2000/svg" width="56" height="87" viewBox="0 0 56 87" data-pins='{"A": [20, 80], "K": [35, 65]}' data-lens="[27.5, 19.5]">
 <defs>
-<linearGradient id="lead" x1="0" x2="1" y1="0" y2="0"><stop offset="0" stop-color="#6d767d"/><stop offset=".4" stop-color="#eef2f4"/><stop offset="1" stop-color="#7b848b"/></linearGradient>
-<linearGradient id="side" x1="0" x2="1" y1="0" y2="0"><stop offset="0" stop-color="#000" stop-opacity=".34"/><stop offset=".2" stop-color="#000" stop-opacity=".04"/><stop offset=".7" stop-color="#fff" stop-opacity=".06"/><stop offset="1" stop-color="#000" stop-opacity=".38"/></linearGradient>
+<linearGradient id="lead" x1="0" x2="1" y1="0" y2="0"><stop offset="0" stop-color="#5f686f"/><stop offset=".35" stop-color="#f3f6f7"/><stop offset=".6" stop-color="#b9c1c6"/><stop offset="1" stop-color="#6b747a"/></linearGradient>
+<linearGradient id="side" x1="0" x2="1" y1="0" y2="0"><stop offset="0" stop-color="#000" stop-opacity=".36"/><stop offset=".22" stop-color="#000" stop-opacity=".03"/><stop offset=".7" stop-color="#fff" stop-opacity=".03"/><stop offset="1" stop-color="#000" stop-opacity=".4"/></linearGradient>
+<linearGradient id="deep" x1="0" x2="0" y1="0" y2="1"><stop offset="0" stop-color="#fff" stop-opacity=".16"/><stop offset=".45" stop-color="#fff" stop-opacity="0"/><stop offset="1" stop-color="#000" stop-opacity=".26"/></linearGradient>
+<linearGradient id="shine" x1="0" x2="0" y1="0" y2="1"><stop offset="0" stop-color="#fff" stop-opacity=".75"/><stop offset="1" stop-color="#fff" stop-opacity=".12"/></linearGradient>
 <radialGradient id="heart" cx=".5" cy=".42" r=".62"><stop offset="0" stop-color="#fff"/><stop offset=".35" stop-color="#a20304"/><stop offset="1" stop-color="#a10203"/></radialGradient>
 </defs>
 <path d="M13.0 45V17.5A14.5 14.5 0 0 1 42.0 17.5V45Z" fill="url(#heart)"/>
-<path d="M12.5 44H42.8V50H12.5Q10.5 50 10.5 48V46Q10.5 44 12.5 44Z" fill="#a20304"/>
-<path d="M12.5 44H42.8V50H12.5Q10.5 50 10.5 48V46Q10.5 44 12.5 44Z" fill="url(#side)"/>
-<path d="M11.9 45.1H42.2" stroke="#fff" stroke-width=".8" stroke-opacity=".45"/>
-<path d="M17.0 42V17.5Q17.0 10.0 22.5 7.0" fill="none" stroke="#fff" stroke-width="2.4" stroke-linecap="round" stroke-opacity="0.7"/>
-<ellipse cx="32.0" cy="8.4" rx="3.6" ry="1.5" transform="rotate(28 32.0 8.4)" fill="#fff" fill-opacity="0.6"/>
+<path d="M12.4 44H42.9V49.6H12.4Q10.4 49.6 10.4 47.6V46Q10.4 44 12.4 44Z" fill="#a20304"/>
+<path d="M12.4 44H42.9V49.6H12.4Q10.4 49.6 10.4 47.6V46Q10.4 44 12.4 44Z" fill="url(#side)"/>
+<path d="M12.0 45H42.3" stroke="#fff" stroke-width=".8" stroke-opacity=".5" stroke-linecap="round"/>
+<path d="M11.4 49H42.5" stroke="#000" stroke-width=".7" stroke-opacity=".25" stroke-linecap="round"/>
+<path d="M15.60 41V17.5Q15.60 9.40 21.20 6.40Q19.20 11.00 18.20 18.5V41Q16.90 42.4 15.60 41Z" fill="url(#shine)"/>
+<ellipse cx="32.50" cy="7.90" rx="3.90" ry="1.60" transform="rotate(26 32.50 7.90)" fill="#fff" fill-opacity=".5"/>
 </svg>

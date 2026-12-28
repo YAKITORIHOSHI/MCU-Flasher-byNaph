@@ -30,6 +30,8 @@ def parts_rows(scene) -> list[Row]:
     """The boards first, then every other component in the order it was placed."""
     names, groups = references(scene), defaultdict(list)
     for uid, item in (*scene.boards.items(), *scene.part_items.items()):
+        if not isinstance(item, BoardItem) and item.part.ONLY_WORDS:
+            continue
         if isinstance(item, BoardItem):
             key = f"board:{item.board_key}", item.name, ""
         else:

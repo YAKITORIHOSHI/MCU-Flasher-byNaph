@@ -11,11 +11,12 @@ from PySide6.QtCore import QIODevice, QPointF, QSaveFile
 from PySide6.QtGui import QColor, QTransform
 
 from gui.circuit_canvas import CircuitScene, MAP_REACH, MAX_BOARDS
+from gui.canvas_items import on_pitch
 from gui.sketch_project import Sketch
 from gui.wire_routes import PITCH, route_through, route_via, snap
 from sim.parts import create_part
-from sim.parts.base import TEXT_LIMIT
-from sim.pinhub import JUNCTION, MCU
+from sim.parts.base import NOTE_LIMIT, TEXT_LIMIT
+from sim.pinhub import JUNCTION, MCU, net_roots
 
 FILE_LIMIT = 2 * 1024 * 1024
 TRACE_POINT_LIMIT = 2048
@@ -143,6 +144,9 @@ def _read_parts(scene: CircuitScene, rows) -> None:
         if (not isinstance(pid, str) or not pid or pid in (MCU, JUNCTION) or pid in scene.boards or pid in scene.part_items
                 or not isinstance(kind, str) or not isinstance(props, dict)):
             raise ValueError("Invalid or duplicate component.")
+        if kind == "buzzer" and "kind" in props:  # one part with a type until 2026-12-28
+            kind = "buzzer-active" if props["kind"] == "active" else kind
+            props = {}
         part = create_part(kind, pid)
         if part is None:
             raise ValueError(f"Unknown component: {kind}")
@@ -167,6 +171,8 @@ def _valid_property(prop, value) -> bool:
         return value in prop.choices
     if prop.ptype == "bool":
         return type(value) is bool
+    if prop.ptype == "note":
+        return type(value) is str and len(value) <= NOTE_LIMIT
     if prop.ptype in ("str", "folder"):
         return type(value) is str and len(value) <= TEXT_LIMIT
     numeric_types = (int,) if prop.ptype == "int" else (int, float)
@@ -401,10 +407,42 @@ def _in_holes(scene: CircuitScene) -> list:
     return [joint for joint in scene._find_joints() if joint[1][0] in boards]
 
 
+def _lengthen_legs(scene: CircuitScene, uid: str, item, breadboards) -> None:
+    """An LED had two short legs of one length. Its cathode stays where it was, and so does what its anode was joined to."""
+    middle, center = QPointF(30, 35), item.pos() + QPointF(30, 35)
+    turn = item.sceneTransform()
+    turn = QTransform(turn.m11(), turn.m12(), turn.m21(), turn.m22(), 0, 0)
+    old = {name: center + turn.map(QPointF(*spot) - middle) for name, spot in (("A", (20, 65)), ("K", (35, 65)))}
+    if item.rotation() % 90:
+        old = dict(zip(old, on_pitch(old.values())))
+    holes = {name: scene.hole_under(spot, breadboards) for name, spot in old.items()}
+    item.setPos(scene.snap(item.pos() + old["K"] - item.mapToScene(item.pad_named("K").pos)))
+    if not any(holes.values()):
+        return
+
+    nets = net_roots(((board, a), (board, b)) for board, _ in breadboards
+                     for a, b in scene.part_items[board].part.fixed_connections()) if breadboards else {}
+    for name, hole in holes.items():
+        now = scene.hole_under(item.mapToScene(item.pad_named(name).pos), breadboards)
+        if hole is None and now is None or hole is not None and now is not None and nets.get(hole, hole) == nets.get(now, now):
+            continue
+        break
+    else:
+        return
+    item.moveBy(5, 5)  # its legs do not fit there any more, so it stands beside the breadboard with wires
+    for name, hole in holes.items():
+        if hole is not None:
+            scene._insert_wire((uid, name), hole)
+
+
 def _replace_old_pins(scene: CircuitScene, drawings: int) -> None:
     """Some parts had their pins elsewhere before they were drawn anew. One that stood in a breadboard comes off it, and
     keeps its connections through wires to the holes that it stood in."""
     breadboards = scene.breadboards()
+    if drawings < 4:
+        for uid, item in scene.part_items.items():
+            if item.part.KIND == "led":
+                _lengthen_legs(scene, uid, item, breadboards)
     for uid, item in scene.part_items.items():
         until, pins, middle = _OLD_PINS.get(item.part.KIND, (-1, {}, (0, 0)))
         if drawings > until:

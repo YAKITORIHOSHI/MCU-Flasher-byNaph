@@ -62,7 +62,7 @@ A sketch of MCU Flasher opens here as a copy, and the copy follows when you save
 2. Click a pin and then another pin to wire them. Click the map in between to place bends.
 3. Write the sketch in **MCU → Sketch**, and press **Play**. An ATtiny gets its sketch [through an Uno](#esp32-and-attiny).
 
-Parts, ESP32 boards, the ATtiny and the micro:bit's breakout also stand in a breadboard: drop one on the holes and its pins are connected.
+Parts, ESP32 boards, the ATtiny and the micro:bit's breakout also stand in a breadboard: drop one on the holes and its pins are connected. Two parts whose pins touch are connected too, without a wire.
 
 | To do this | Use |
 | --- | --- |
@@ -95,7 +95,7 @@ Parts, ESP32 boards, the ATtiny and the micro:bit's breakout also stand in a bre
 - Click a part to see its card at the top right of the map: what it does now, its controls and its settings.
 - **Inspector** shows the chosen board and every part wired to it, with the volts, amperes and watts that each one receives or delivers.
 - **Serial** shows and sends text at the baud rate you choose. It follows `Serial.begin()` until then. At another rate the text is unreadable, as on a real board.
-- **Schematic** draws the same circuit as a diagram, which you can rearrange and rewire. **Components** beside it lists what the circuit is made of.
+- **Schematic** draws the same circuit as a diagram, which you can rearrange and rewire. It runs from left to right: supplies, boards, then what they drive. **Components** beside it lists what the circuit is made of.
 - **Print** saves the circuit, the schematic and the table as one PDF. Each time you choose the default folder, `Exports` beside your Arduino libraries (`_MCUFlasherByNaph_src`), or another one.
 - **Resources** shows the installed Arduino libraries and the library index, and installs more.
 
@@ -114,7 +114,7 @@ You see each step on the circuit, and **Undo** takes back what it changed there.
 
 | Component | Pads | Typical wiring | Interaction |
 | --- | --- | --- | --- |
-| **LED** | `A` (anode), `K` (cathode) | Digital or PWM output → series resistor → `A`. Connect `K` to `GND`. | Brightness follows the current: the resistor, the PWM duty and the voltage of an overloaded board. Sustained overcurrent or excessive reverse voltage can burn it out. Choose its color, 3 or 5 mm, forward voltage, wavelength and highest current in **Properties**; a color brings its usual data along. |
+| **LED** | `A` (anode, the longer leg), `K` (cathode) | Digital or PWM output → series resistor → `A`. Connect `K` to `GND`. | Brightness follows the current: the resistor, the PWM duty and the voltage of an overloaded board. Sustained overcurrent or excessive reverse voltage can burn it out. Choose its color, 3 or 5 mm, forward voltage, wavelength and highest current in **Properties**; a color brings its usual data along. |
 | **RGB LED** | `R`, `G`, `B`, `COM` | `R`/`G`/`B` → a resistor each → three PWM pins (e.g. D9/D10/D11). `COM` → `GND`, or 5 V for common anode. | `analogWrite` mixes any color, and Inspector shows the mix as three numbers from 0 to 255. Choose common cathode or anode in **Properties**. |
 | **Pushbutton** | `1.l`, `1.r`, `2.l`, `2.r`. Both legs of a side always connect. | One side → D2, the other → `GND` with `INPUT_PULLUP`, or → 5 V with a pull-down resistor from D2 to `GND` | Hold the body on the canvas or the **Hold to press** button in Inspector. A right click keeps it down. |
 | **Diodes**: 1N4007, 1N4148, 1N5819 Schottky, Zener, TVS | `A` (anode), `K` (cathode, the end with the band) | In series, `A` toward the plus side. A Zener or TVS diode goes backward across the voltage it limits, behind a resistor. | Inspector shows the current. Set the voltage of a Zener or TVS diode in **Properties**. Too much current or reverse voltage burns it out. |
@@ -122,7 +122,9 @@ You see each step on the circuit, and **Undo** takes back what it changed there.
 | **Photoresistor module** | `S`, `VCC`, `GND` | `S` → an analog pin, `VCC` → 3.3 V or 5 V, `GND` → GND | The light slider changes the analog output within the selected supply. |
 | **Resistor** | `1`, `2` | Any net. Works as a series, pull-up, pull-down or divider resistor. | Set resistance and power rating (0.125 to 50 W) in **Properties**. The resistor opens if it has to turn more watts into heat than its rating. |
 | **Breadboards** | Rows `A`–`J` with 17, 30, or 63 columns. Small and full-size boards include `T+`, `T-`, `B+`, and `B-` rails. | Feed each rail with the required supply or ground. Attach signal and component leads to the strip holes. | Groups `A`–`E` and `F`–`J` each connect five holes per column. The full-size split model disconnects rail holes 25 and 26. |
-| **Piezo buzzer** | `S`, `GND` | `S` → a digital/PWM pin, `GND` → GND | Passive or Active type in Properties. It trembles and sends out waves while it sounds, without a sound here, and Inspector shows its frequency. |
+| **Passive buzzer** | `S`, `GND` | `S` → a digital/PWM pin, `GND` → GND | Sounds only on a changing signal, such as from `tone()`. It trembles and sends out waves while it sounds, without a sound here, and Inspector shows its frequency. |
+| **Active buzzer** | `S`, `GND` | `S` → a digital pin, `GND` → GND | Has its own tone of 2300 Hz, so HIGH is enough. More than 8 V destroys it. |
+| **Text** | None | Anywhere on the map | A note or a label. Click it on the map, type in its card, and choose size, color and a paper behind it. It is saved and printed with the circuit. |
 | **Servo motor** | `SIG`, `VCC`, `GND` | `SIG` → D9 (or another GPIO), `VCC` → 5V, `GND` → GND | Measures the command pulse (544–2400 µs) and turns the horn toward the resulting angle at up to 360°/s. Slows down below 5 V and shows **no power** below 3.5 V, or when `VCC` or `GND` is missing. |
 | **Servo 360°** | `SIG`, `VCC`, `GND` | `SIG` → D9 (or another GPIO), `VCC` → 5V, `GND` → GND | Uses pulse width to set continuous speed and direction. Slows down below 5 V. Stops near 1,500 µs or when the signal or power drops. |
 | **DHT11**, **DHT22** | `DATA`, `VCC`, `GND` | `DATA` → a digital pin with pull-up, `VCC` → 3.3 V or 5 V, `GND` → GND | Set the temperature and the humidity. The DHT22 measures −40 to 80 °C and 0 to 100 % in steps of 0.1, every 2 seconds. The DHT11 measures 0 to 50 °C and 20 to 90 % in whole numbers, every second. |

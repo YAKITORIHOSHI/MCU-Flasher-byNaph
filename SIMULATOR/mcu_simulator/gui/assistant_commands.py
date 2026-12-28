@@ -33,7 +33,7 @@ from main.core.ghost_sketch import sketch_name_problem
 from main.qt.sketch_tools.wiring_theme import drawing_theme
 from sim.bluetooth import uuid_name
 from sim.parts import create_part
-from sim.parts.base import TEXT_LIMIT, choice_text
+from sim.parts.base import NOTE_LIMIT, TEXT_LIMIT, choice_text
 from sim.parts.basic import BreadboardPart
 from sim.parts.integrated import SUPPLIES
 from sim.pinhub import JUNCTION, MCU, board_pin
@@ -275,6 +275,7 @@ class Commands:
         for name, prop in props.items():
             choice = (f"one of {', '.join(map(choice_text, prop.choices))}" if prop.ptype == "choice" else "true or false"
                       if prop.ptype == "bool" else "text" if prop.ptype == "str" else
+                      r"text, with \n for a new line" if prop.ptype == "note" else
                       f"{prop.minimum if prop.minimum is not None else 'any'} to "
                       f"{prop.maximum if prop.maximum is not None else 'any'}")
             lines.append(f"property {name} ({prop.label}): {choice}, starts as {prop.default}")
@@ -659,6 +660,8 @@ class Commands:
                              ((prop.minimum, -1e6), (prop.maximum, 1e6)))
                 value = _number(text, low, high)
                 value = int(value) if prop.ptype == "int" else value
+            elif prop.ptype == "note":
+                value = text.replace("\\n", "\n")[:NOTE_LIMIT]
             else:
                 value = text[:TEXT_LIMIT]
             parsed[name] = value

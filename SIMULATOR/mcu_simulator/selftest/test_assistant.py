@@ -214,7 +214,7 @@ def check_session(app, folder) -> None:
         assert "turned 90°" in sim("schematic", "turn", lamp) and "mirrored" in sim("schematic", "mirror", lamp)
         rows = sim("schematic", "align", "row", lamp, resistor).splitlines()[:2]
         assert len({row.partition(" at ")[2].partition(",")[2].partition(" ")[0].strip(",") for row in rows}) == 1, rows
-        assert "360,400" in (led := sim("schematic", "route", f"{resistor}.2", "360,400", "500,400")) and "by hand" in led, led
+        assert "800,400" in (led := sim("schematic", "route", f"{resistor}.2", "800,400", "900,300")) and "by hand" in led, led
         across = sim("schematic", "route", f"{resistor}.2", "2000,40", "-60,40")
         assert "cross at" in across, across
         assert "by hand" not in sim("schematic", "route", f"{resistor}.2", "auto")

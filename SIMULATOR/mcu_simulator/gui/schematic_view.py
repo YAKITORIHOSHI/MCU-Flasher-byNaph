@@ -77,7 +77,7 @@ _LEAD_ART = {
     "battery-cr2032": "Source-COM-Battery-Single",
     **{motor.KIND: "Motor-COM-DC" for motor in (*MOTORS, VibrationMotorPart)},
     "pot": "Resistor-IEEE-Potentiometer",
-    "buzzer": "Audio-COM-Buzzer",
+    **dict.fromkeys(("buzzer", "buzzer-active"), "Audio-COM-Buzzer"),
     DCSupply.KIND: "Source-COM-DC",
     ACSupply.KIND: "Source-COM-AC",
     FunctionGeneratorPart.KIND: "Source-COM-AC",
@@ -98,7 +98,7 @@ _PIN_LABELS = {
 _UNO_POWER = (UNO_VIN, UNO_VCC, UNO_3V3, UNO_RESET, UNO_GROUND)  # on the left, where supplies come in
 _REFERENCES = {"resistor": "R", "ldr": "R", "pot": "R", "led": "D", "rgbled": "D",
                **{diode.KIND: "D" for diode in DIODES}, **{capacitor.KIND: "C" for capacitor in CAPACITORS},
-               "button": "SW", "slide-switch": "SW", "servo": "M", "servo-360": "M", "buzzer": "BZ", "header-8": "J",
+               "button": "SW", "slide-switch": "SW", "servo": "M", "servo-360": "M", "buzzer": "BZ", "buzzer-active": "BZ", "header-8": "J",
                **{part.KIND: "R" for part in RESISTIVE_SENSORS}, **{part.KIND: "Q" for part in TRANSISTORS},
                "inductor": "L", "light-bulb": "LA", "photodiode": "D", "phototransistor": "Q", "usb-cable": "JP",
                **{part.KIND: "SW" for part in DIP_SWITCHES}, "tilt": "SW", **{part.KIND: "D" for part in NEOPIXELS},
@@ -340,7 +340,7 @@ def references(circuit) -> dict[str, str]:
     names = {uid: board.reference for uid, board in circuit.boards.items()}
     counts = Counter({"U": max((int(name[1:]) for name in names.values()), default=0)})
     for uid, item in circuit.part_items.items():
-        if not isinstance(item.part, BreadboardPart):
+        if not isinstance(item.part, BreadboardPart) and not item.part.ONLY_WORDS:
             prefix = _REFERENCES.get(item.part.KIND, "U")
             counts[prefix] += 1
             names[uid] = f"{prefix}{counts[prefix]}"

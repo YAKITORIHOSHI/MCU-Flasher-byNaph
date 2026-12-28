@@ -1,0 +1,55 @@
+---
+name: simulator-look-rules
+description: The owner's own decisions about how the parts of MCU Simulator look, such as their pictures, their names, black ICs, the legs of an LED, servos and coils, each with their words, the code and the test that holds it. Read before drawing or changing the picture of any part, and add new decisions about looks here.
+---
+
+# What the owner decided about the looks of parts
+
+This is a part of `simulator-user-rules`. What a part does is in `simulator-part-rules`, and the line around a chosen part in `simulator-map-rules`. The same goes here: only the owner can change a rule, the newest word wins, and every rule has the same lines.
+
+### Every picture of a part is a file in one folder
+
+- **Asked:** 2026-12-26, "Replace everything here with the current ones we have '.../src/assets/simulator_models' this will be the folder for all components assets for Simulator."
+- **Where:** `../src/assets/simulator_models/COMPONENTS`, read by `gui/canvas_items.py::picture`, `gui/canvas_items.py::_component_svg` and `gui/component_art.py`.
+- **Guard:** `selftest/test_uno_sketch.py::check_component_pictures`.
+- **Ours:** what changes with a value, such as the bands of a resistor, is a place to fill in within its file. Light, digits and pointers are painted over the picture.
+
+### The name of a part reads like a name
+
+- **Asked:** 2026-12-26, about "Ultrasonic PING))) 3 pins" on a card of Components: "WHAT'S WITH THAT NAME?"
+- **Where:** `sim/parts/base.py::Part.LABEL`. That sensor is now "Ultrasonic 3-pin".
+- **Guard:** `selftest/test_uno_sketch.py::check_component_pictures` refuses a name with odd signs.
+
+### Every IC is black
+
+- **Asked:** 2026-12-27, with a picture of the logic gates and digital ICs in dark grey: "Redefine all IC by turning them into black".
+- **Where:** the drawings in `../src/assets/simulator_models/COMPONENTS/INTEGRATED-CIRCUITS`, and the chip on the Uno's own drawing.
+- **Guard:** `selftest/test_uno_sketch.py::check_black_chips`.
+- **Ours:** near black with a faint shine at the top, so the notch and the white print stay readable. Qt draws no SVG filters, and the grain that was meant to darken them came out as grey, so a drawing uses plain colors and gradients alone.
+
+### An LED has one longer leg, the anode
+
+- **Asked:** 2026-12-27, with a picture of an LED whose legs were the same: "Rework LED, there should have a longer pin".
+- **Where:** `sim/parts/basic.py::LedPart` has the size, `../src/assets/simulator_models/COMPONENTS/BASIC` the drawings and `gui/canvas_items.py::LedItem` the light. `gui/schematic.py::_lengthen_legs` keeps older circuits joined as they were.
+- **Guard:** `selftest/test_wiring.py::check_led_legs`.
+- **Ours:** the anode is one hole longer. Upright in a breadboard its legs reach two rows of holes, one below the other.
+
+### Servos look like the real ones
+
+- **Asked:** 2026-12-27, with a picture of the two servos drawn flat in thick black lines beside newer parts: "Servo visuals are too left behind, optimize it too."
+- **Where:** the drawings of the servos in `../src/assets/simulator_models/COMPONENTS`, with the horn as a part of its own that turns.
+- **Guard:** `selftest/test_uno_sketch.py::check_servo_horns`. Look at them too, because it is about looks.
+- **Ours:** a clear blue SG90 and a black one for 360°, with white nylon horns.
+
+### A NeoPixel is a white square with a round window
+
+- **Asked:** 2026-12-26, with a picture: a white square, four grey pads at its sides, and a round window that shows the chip and its parts.
+- **Where:** `gui/light_items.py::NeoPixelItem` with its drawings, and `gui/light_items.py::paint_pixel` for its light.
+- **Guard:** `selftest/test_wiring.py::check_added_parts`.
+
+### The inductor looks like what its value needs
+
+- **Asked:** 2026-12-26, with a picture of an inductance of 100 and a list of units from pH to GH, "Please do add indictor too, change appearance depending on the specs."
+- **Where:** `sim/parts/inductors.py::InductorPart`, `gui/coil_items.py::InductorItem` and `gui/component_art.py::inductor`.
+- **Guard:** `selftest/test_more_parts.py::test_inductor` and `selftest/test_wiring.py::check_added_parts`.
+- **Ours:** an air coil below 1 µH, then one with color bands like a resistor, a drum, a ring for more than 1.5 A, and a coil on an iron core from 0.1 H. Its wire is thicker for more current. Cut off without a diode, it makes the high voltage of a real one.

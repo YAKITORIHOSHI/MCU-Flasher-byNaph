@@ -363,6 +363,10 @@ QLineEdit:disabled, QComboBox:disabled, QSpinBox:disabled, QDoubleSpinBox:disabl
     color: {t['disabled_ink']}; border: 1px solid {t['button_disabled_rim']}; }}
 QComboBox::down-arrow {{ image: url("{mark['chevron']}"); width: 11px; height: 11px; }}
 QSpinBox::up-button, QSpinBox::down-button, QDoubleSpinBox::up-button, QDoubleSpinBox::down-button {{ width: 0; border: none; }}
+QPlainTextEdit[look="field"] {{ {sunken} color: {bright}; border-radius: 10px; padding: 2px 5px; font-family: {FAMILIES};
+    selection-background-color: {t['selection']}; selection-color: {bright}; }}
+QPlainTextEdit[look="field"]:focus {{ background: {t['reading']}; border: 1px solid {ink}; }}
+QPlainTextEdit[look="field"]:disabled {{ background: {t['button_disabled']}; color: {t['disabled_ink']}; border: 1px solid {t['button_disabled_rim']}; }}
 QPlainTextEdit, QTextEdit, QTextBrowser, QPlainTextEdit#build-console, QPlainTextEdit#serial-console {{
     background: {t['reading']}; color: {text}; border: 1px solid {t['reading_rim']}; border-top-color: {t['well_top']};
     border-bottom-color: {t['well_floor']}; border-radius: 12px; selection-background-color: {t['selection']};
