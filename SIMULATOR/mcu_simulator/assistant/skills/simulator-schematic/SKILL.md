@@ -13,6 +13,8 @@ the **Schematic** tab, it is saved with the project, and `{sim} undo` takes a st
 - `{sim} schematic` lists each symbol with its place and pins, each net with the corners of its wires, and at the end what to
   improve: symbols that overlap, wires that run over a symbol or on each other, and every crossing.
 - `{sim} screenshot schematic` draws it. Open the picture before you start and when you are done.
+- A net for power or ground is drawn in pieces, each with its own ground sign or a tag such as 5V or U3 OUT. Pieces with
+  the same tag are one net, so no wire has to join them. `route ID.PIN X,Y` leads a wire there in place of a mark.
 - Breadboards and wireless parts are not drawn. Pins that a breadboard joins are in one net.
 
 ## Arrange it
@@ -33,9 +35,11 @@ Only `rewire` changes the circuit. It needs a stopped simulation, and the sketch
 
 ## What reads well
 
+0. The drawing is always wider than tall. This is the owner's rule, so never stack everything in one column. Supplies and
+   regulators are left of the board, loads right of it. `{sim} schematic arrange` starts from that.
 1. Keep the board where it is, and put each part level with the pin that it uses, so its wire is one straight line.
 2. Put parts in series in one row: board, resistor, LED. Signals run from left to right.
-3. Put supplies at the top and grounds at the bottom. Turn a part by 90° when one end goes to a supply or to GND.
+3. Turn a part by 90° when one end goes to a supply or to GND.
 4. Leave 60 or more between two symbols with their names, and a free lane of 20 beside a pin for its bend.
 5. Order the rows as the pins are ordered on the board. That removes most crossings.
 6. Move symbols first. Lead a wire by hand only for what is still crossed or crowded after that.

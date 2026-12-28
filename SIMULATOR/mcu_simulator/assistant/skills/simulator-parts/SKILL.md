@@ -45,7 +45,10 @@ built, tell them first.
   it, `K` to the plus side, or it makes some hundred volts.
 - `light-bulb`: `volts` and `watts` are its rating. It takes ten times its current at first, so it needs a supply or a transistor, never a pin.
 - `usb-cable`: `V+` 5 V and `GND` give 0.5 A. `D-` and `D+` are only drawn, because no board here takes data from it.
-- `buzzer`: 100 Ω between the pin and `S`. A passive one needs `tone()`, an active one only HIGH.
+- `buzzer`: the passive one. 100 Ω between the pin and `S`, and `tone()` in the sketch: a steady HIGH stays silent.
+- `buzzer-active`: it has its own tone, so HIGH is enough. Up to 5.5 V, and 30 mA is much for a pin, so a transistor drives it better.
+- `text`: a note or a label on the map, with `text` (write \n for a new line), `size`, `color` and `background`. It has no pins and belongs to no
+  circuit. Put one beside something only when the person asks for labels or notes, and leave their own words as they are.
 - `breadboard*`: feed each rail with one wire, and take VCC and GND for the parts from the rails.
 
 ## Diodes and capacitors

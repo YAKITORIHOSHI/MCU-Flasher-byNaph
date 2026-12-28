@@ -13,7 +13,8 @@ Each part has one class for how it behaves and one for how it looks. They meet o
 
 | Parts | File |
 | --- | --- |
-| LED, RGB LED, button, potentiometer, resistor, breadboards, buzzer, photoresistor | `sim/parts/basic.py` |
+| LED, RGB LED, button, potentiometer, resistor, breadboards, both buzzers, photoresistor | `sim/parts/basic.py` |
+| Text, for notes and labels. `sim/parts/base.py::Part.ONLY_WORDS` keeps it out of the Inspector, the lists, the schematic and the way of wires | `sim/parts/notes.py`, `gui/note_items.py` |
 | Diodes: rectifier, signal, Schottky, Zener, TVS | `sim/parts/diodes.py` |
 | Servo, 360° servo, DHT11, DHT22, HC-SR04 | `sim/parts/sensors.py` |
 | Capacitors: ceramic, film, electrolytic, tantalum, super | `sim/parts/capacitors.py` |

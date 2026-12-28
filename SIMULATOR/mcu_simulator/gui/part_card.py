@@ -1,19 +1,20 @@
 """The card on the map that shows the chosen part: what it does now, and its values to change."""
 
 from PySide6.QtCore import QEvent, QRectF, QSize, Qt, Signal
-from PySide6.QtWidgets import QComboBox, QFormLayout, QLineEdit, QPushButton, QToolButton, QVBoxLayout, QWidget
+from PySide6.QtWidgets import QComboBox, QFormLayout, QLabel, QLineEdit, QPushButton, QToolButton, QVBoxLayout, QWidget
 
 from gui import theme
 from gui.build_status import _Sheet, _ink
-from gui.panels import PartsPanel, property_editor, property_value
+from gui.panels import NoteField, PartsPanel, property_editor, property_value
 from main.qt.icons import icon
+from sim.card_image import default_folder
 from sim.parts.base import choice_text
 from sim.parts.wireless import WIRELESS
 
 # The Inspector's card has a control for these already.
 HAVE_CONTROLS = {"pressed", "percent", "lux", "temperature", "humidity", "distance", "mode",
                  "bend", "force", "ppm", "tilt", "celsius", "moisture", "show_control"}
-WIDTH, EDGE = 300, 8
+WIDTH, SHARE, EDGE = (280, 380), .3, 8  # it takes this share of the map, within these limits
 
 
 class PartCard(_Sheet, QWidget):
@@ -47,6 +48,7 @@ class PartCard(_Sheet, QWidget):
         """Show one part, or nothing."""
         if part is self.part:
             return
+        self.commit()
         self.part, self._editors = part, {}
         self.panel.sync([("", [part])] if part is not None else ())
         self.setVisible(part is not None)
@@ -61,16 +63,19 @@ class PartCard(_Sheet, QWidget):
                 continue
             editor = property_editor(info, part.props.get(name, info.default))
             editor.setAccessibleName(info.label)
+            editor.setMinimumWidth(90)  # a long choice or path is cut in its field, not at the edge of the card
             self._editors[name] = info, editor
-            change = lambda *_, name=name: self._changed(name)
+            change = lambda *_, name=name, editor=editor: self._changed(name, editor)
             if isinstance(editor, QComboBox):
                 editor.activated.connect(change)
-            elif isinstance(editor, QLineEdit):
+            elif isinstance(editor, (NoteField, QLineEdit)):
                 editor.editingFinished.connect(change)
             else:
                 editor.setKeyboardTracking(False)  # a number counts when it is complete
                 editor.valueChanged.connect(change)
-            form.addRow(info.label, editor)
+            label = QLabel(info.label)
+            label.setWordWrap(True)
+            form.addRow(label, editor)
         card = self.panel.cards[part.id]
         card.layout().insertLayout(0, form)
         for button in card.findChildren(QPushButton):
@@ -79,8 +84,25 @@ class PartCard(_Sheet, QWidget):
         self.refresh(editable, live)
         self._place()
 
-    def _changed(self, name) -> None:
-        info, editor = self._editors[name]
+    def commit(self) -> None:
+        """Hand on the last words of a note, which may still wait for a pause."""
+        for name, (_, editor) in self._editors.items():
+            if isinstance(editor, NoteField):
+                self._changed(name, editor)
+
+    def write(self) -> bool:
+        """Put the cursor into the words of a note, all of them chosen, so that typing replaces them."""
+        field = next((editor for _, editor in self._editors.values() if isinstance(editor, NoteField)), None)
+        if field is None or self.isHidden() or not field.isEnabled():
+            return False
+        field.setFocus(Qt.FocusReason.OtherFocusReason)
+        field.selectAll()
+        return True
+
+    def _changed(self, name, editor) -> None:
+        info, shown = self._editors.get(name, (None, None))
+        if shown is not editor:
+            return  # the field of a part that was chosen before
         if (value := property_value(info, editor)) != self.part.props.get(name, info.default):
             self.edited.emit(self.part.id, name, value)
 
@@ -91,13 +113,14 @@ class PartCard(_Sheet, QWidget):
         for name, (info, editor) in self._editors.items():
             changeable = editable or live and name in self.part.LIVE
             editor.setEnabled(changeable)
-            editor.setToolTip("" if changeable else "Stop the simulation to change this")
+            whole = editor.text() or str(default_folder()) if info.ptype == "folder" else ""
+            editor.setToolTip(whole if changeable else "Stop the simulation to change this")
             value = self.part.props.get(name, info.default)
-            if property_value(info, editor) != value and not editor.hasFocus():
+            if property_value(info, editor) != value and not editor.hasFocus() and not getattr(editor, "waits", False):
                 editor.blockSignals(True)
                 if isinstance(editor, QComboBox):
                     editor.setCurrentText(choice_text(value))
-                elif isinstance(editor, QLineEdit):
+                elif isinstance(editor, (NoteField, QLineEdit)):
                     editor.setText(str(value))
                 else:
                     editor.setValue(value)
@@ -108,7 +131,8 @@ class PartCard(_Sheet, QWidget):
 
     def _room(self) -> QSize:
         area = self._view.viewport().size() - QSize(2 * EDGE, 2 * EDGE)
-        return self.panel.content_size(min(WIDTH, area.width())).boundedTo(area)
+        width = round(min(max(WIDTH[0], area.width() * SHARE), WIDTH[1], area.width()))
+        return self.panel.content_size(width).boundedTo(area)
 
     def _place(self) -> None:
         if self.part is None:

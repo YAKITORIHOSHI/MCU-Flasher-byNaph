@@ -13,7 +13,7 @@ from math import copysign, sqrt
 from .circuit import LEAK_SIEMENS, invert
 from .parts.base import PoweredPart
 from .parts.analog import OptocouplerIC, Regulator
-from .parts.basic import ButtonPart, SlideSwitchPart
+from .parts.basic import ButtonPart, BuzzerPart, SlideSwitchPart
 from .parts.integrated import SUPPLIES, ACSupply, LogicIC
 from .parts.transistors import Transistor
 from .parts.meter import MultimeterPart, amount
@@ -21,7 +21,6 @@ from .parts.motors import RelayPart
 from .pinhub import AC_PHASES, MCU, board_pin, native_pin, net_roots
 from .power import usb_amps
 
-BUZZER_AMPS = {"passive": .004, "active": .025}  # while it sounds
 
 
 @dataclass(frozen=True)
@@ -147,8 +146,8 @@ class Currents:
                 self._push((uid, "VCC"), (uid, "GND"), amps)
                 if isinstance(part, Regulator) and part.is_on:
                     self._edges[uid] = self._row((uid, "GND")), self._row((uid, "V+"))
-            elif part.KIND == "buzzer" and part.active:
-                self._push((uid, "S"), (uid, "GND"), BUZZER_AMPS[part.props["kind"]])
+            elif isinstance(part, BuzzerPart) and part.active:
+                self._push((uid, "S"), (uid, "GND"), part.SOUND_AMPS)
             if isinstance(part, LogicIC):
                 for pin, role in part.terminals().items():
                     level, _ = part.pin_drive(pin)
@@ -274,8 +273,8 @@ class Currents:
                                total(abs(row[1][0]) for row in shown), sum(row[2] for row in shown), ac)
             return Reading(volts, sum(abs(row[1][0]) if row[1][1] else row[1][0] * (1 if branch.pins[0] == waves[0][0].pins[0] else -1)
                                       for (branch, *_), row in zip(waves, shown)), abs(sum(row[2] for row in shown)), ac)
-        if part.KIND == "buzzer":
-            volts, amps = self.hub.volts((uid, "S")), BUZZER_AMPS[part.props["kind"]] if part.active else 0.0
+        if isinstance(part, BuzzerPart):
+            volts, amps = self.hub.volts((uid, "S")), part.SOUND_AMPS if part.active else 0.0
             if part.pulsed:  # the sketch switches it on and off
                 volts = self.hub.nets[self.hub.term_net[uid, "S"]].nominal / 2
         elif isinstance(part, LogicIC):

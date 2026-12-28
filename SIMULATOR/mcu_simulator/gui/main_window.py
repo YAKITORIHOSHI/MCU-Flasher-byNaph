@@ -516,7 +516,7 @@ class MainWindow(QMainWindow):
         self.scene.part_hold.connect(self._hold_button)
         self.scene.supply_changed.connect(self._set_supply_control)
         self.scene.supply_properties.connect(self._edit_properties)
-        self.scene.part_placed.connect(self._add_part)
+        self.scene.part_placed.connect(self._place_part)
         self.scene.placement_changed.connect(self._update_palette_hint)
         self.scene.board_reset.connect(self._hold_board_reset)
         self.scene.board_button.connect(lambda uid, name, down: self.engine.press_button(uid, name, down))
@@ -1372,7 +1372,7 @@ class MainWindow(QMainWindow):
             self._history_timer.start(0)
             self._refresh_schematic()
         elif self.scene.plugged(source):
-            editor.message.emit("This pin stands in a breadboard. Move its part on the Circuit tab.")
+            editor.message.emit("This pin is joined without a wire. Move its part on the Circuit tab.")
         else:
             editor.message.emit("Those two pins are already joined by this wire.")
 
@@ -1466,6 +1466,7 @@ class MainWindow(QMainWindow):
 
     def _save_project(self) -> bool:
         self.sketch_panel.editor.sync()
+        self._part_card.commit()
         self._check_folder()
         try:
             for program in self._programs.values():
@@ -1493,6 +1494,7 @@ class MainWindow(QMainWindow):
 
     def _confirm_project_change(self) -> bool:
         self.sketch_panel.editor.sync()
+        self._part_card.commit()
         if not self._unsaved():
             return True
         buttons = QMessageBox.StandardButton
@@ -1926,6 +1928,11 @@ class MainWindow(QMainWindow):
             self.scene.begin_placement(kind)
             self.view.setFocus()
 
+    def _place_part(self, kind: str, position: QPointF, rotation: int, mirrored: bool) -> None:
+        """A person put it on the map. The words of a note come next."""
+        if (uid := self._add_part(kind, position, rotation, mirrored)) in self.engine.parts and self.engine.parts[uid].ONLY_WORDS:
+            QTimer.singleShot(0, self._part_card.write)
+
     def _add_part(self, kind: str, position: QPointF | None = None,
                   rotation: int = 0, mirrored: bool = False) -> str | None:
         if not self.scene.editable:
@@ -1987,6 +1994,10 @@ class MainWindow(QMainWindow):
         part = self.engine.part(part_id)
         if part is None or not self._can_edit_properties(part):
             return
+        if part.ONLY_WORDS and self._part_card.part is part:
+            self._part_card.show()
+            if self._part_card.write():
+                return
         dlg = PropertyDialog(part, self, focus_property=focus_property)
         if not dlg.exec() or self.engine.part(part_id) is not part:
             return
@@ -2158,7 +2169,8 @@ class MainWindow(QMainWindow):
     def _sync_inspector(self) -> None:
         """Give each part a card under the boards it is wired to, and under its own heading when there is none."""
         with self.engine_thread.lock:
-            parts = {pid: self.engine.parts[pid] for pid in self.engine.part_order if pid in self.engine.parts}
+            parts = {pid: self.engine.parts[pid] for pid in self.engine.part_order
+                     if pid in self.engine.parts and not self.engine.parts[pid].ONLY_WORDS}
             self._part_boards = boards_by_part(self.engine.hub, parts,
                                                {uid: self.scene.wired_to(uid) for uid in self.scene.boards})
         if self._programs:

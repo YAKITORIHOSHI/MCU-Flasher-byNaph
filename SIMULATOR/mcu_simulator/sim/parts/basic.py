@@ -150,7 +150,7 @@ class LedPart(ColoredLight):
     size = PropDef("choice", "5 mm", "Size", choices=["3 mm", "5 mm"])
     protected = PropDef("bool", False, "Series resistor present")
 
-    SIZE = (56, 72)
+    SIZE = (56, 87)
     LIGHTS = ("A",)
 
     def terminals(self):
@@ -602,10 +602,11 @@ BREADBOARD_VARIANTS = (TinyBreadboardPart, SmallBreadboardPart, FullBreadboardPa
 
 class BuzzerPart(Part):
     KIND = "buzzer"
-    LABEL = "Piezo buzzer"
-    kind = PropDef("choice", "passive", "Type", choices=["passive", "active"])
+    LABEL = "Passive buzzer"
+    TONE = 0  # Hz that it makes by itself. A passive one only follows its signal
     SIZE = (100, 118)
-    RATED_VOLTS = {"passive": (25.0, 30.0), "active": (5.5, 8.0)}  # warning, damage
+    RATED_VOLTS = (25.0, 30.0)  # warning, damage
+    SOUND_AMPS = .004  # while it sounds
 
     def __init__(self, pid: str, props=None):
         super().__init__(pid, props)
@@ -619,9 +620,6 @@ class BuzzerPart(Part):
     def terminals(self):
         return {"S": {"kind": "digital", "label": "Signal (+)"},
                 "GND": {"kind": "power", "label": "GND (−)"}}
-
-    def spec(self):
-        return self.props["kind"]
 
     def on_net(self, pin_name, net, cycles):
         ground = self.hub.nets[self.hub.term_net[(self.id, "GND")]]
@@ -637,11 +635,11 @@ class BuzzerPart(Part):
 
     @property
     def frequency(self) -> float:
-        """What it sounds now. An active buzzer has its own 2300 Hz tone, a passive one needs a changing signal."""
+        """What it sounds now. An active buzzer has its own tone, a passive one needs a changing signal."""
         if self.broken:
             return 0.0
-        if self.props["kind"] == "active":
-            return 2300.0 if self._level or self._pwm and self._pwm[0] > 0 or self.pulsed else 0.0
+        if self.TONE:
+            return self.TONE if self._level or self._pwm and self._pwm[0] > 0 or self.pulsed else 0.0
         if self._pwm is not None:
             return self._pwm[1] if 0 < self._pwm[0] < 1 else 0.0
         return self.pulsed
@@ -661,7 +659,18 @@ class BuzzerPart(Part):
         return self.frequency > 0
 
     def state(self):
-        return {"frequency": self.frequency, "active": self.active, "kind": self.props.get("kind", "passive")}
+        return {"frequency": self.frequency, "active": self.active}
+
+
+class ActiveBuzzerPart(BuzzerPart):
+    KIND = "buzzer-active"
+    LABEL = "Active buzzer"
+    TONE = 2300.0
+    RATED_VOLTS = (5.5, 8.0)
+    SOUND_AMPS = .025
+
+
+BUZZERS = (BuzzerPart, ActiveBuzzerPart)
 
 
 class LdrPart(_AnalogSupplyPart):
@@ -710,7 +719,6 @@ CATALOG.update({
     PotPart.KIND: PotPart,
     ResistorPart.KIND: ResistorPart,
     BreadboardPart.KIND: BreadboardPart,
-    BuzzerPart.KIND: BuzzerPart,
     LdrPart.KIND: LdrPart,
 })
-CATALOG.update((part.KIND, part) for part in (*BREADBOARD_VARIANTS, *RESISTIVE_SENSORS, SlideSwitchPart, HeaderPart))
+CATALOG.update((part.KIND, part) for part in (*BREADBOARD_VARIANTS, *BUZZERS, *RESISTIVE_SENSORS, SlideSwitchPart, HeaderPart))

@@ -75,6 +75,11 @@ def ink() -> str:
     return Theme.TEXT
 
 
+def map_ink() -> str:
+    """Words on the map itself, which is white on paper."""
+    return look.PAPER["TEXT"] if _paper else Theme.TEXT
+
+
 def tile_color() -> QColor:
     """The quiet ground behind a picture of a part."""
     return QColor(palette.SURFACES[look.mode()]["well"])

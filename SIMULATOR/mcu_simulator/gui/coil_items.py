@@ -21,6 +21,7 @@ ModuleItem.ART |= {
     "uln2003": ("MOTORS/uln2003.svg", {**row(15, 10, "IN1", "IN2", "IN3", "IN4"), **row(105, 10, "GND", "VCC"), **row(45, 160, "A", "B", "C", "D", "COM")}),
     "stepper-set": ("MOTORS/stepper-set.svg", {**row(15, 10, "IN1", "IN2", "IN3", "IN4"), **row(105, 10, "GND", "VCC")}),
     "buzzer": ("BASIC/buzzer.svg", row(40, 120, "GND", "S")),
+    "buzzer-active": ("BASIC/buzzer-active.svg", row(40, 120, "GND", "S")),
     "tip120": ("TRANSISTORS/tip120.svg", row(15, 105, "B", "C", "E")),
     "nmos-small": ("TRANSISTORS/2n7000.svg", row(10, 60, "S", "G", "D")),
     "pmos-small": ("TRANSISTORS/bs250.svg", row(10, 60, "D", "G", "S")),
@@ -172,6 +173,6 @@ class BuzzerItem(_Lively):
 
 PART_ITEM_CLASSES |= {
     "inductor": InductorItem, "vibration-motor": VibrationMotorItem, "relay-spdt": BareRelayItem, "relay-dpdt": BareRelayItem,
-    "stepper": StepperItem, "uln2003": StepperDriverItem, "stepper-set": StepperDriverItem, "buzzer": BuzzerItem,
+    "stepper": StepperItem, "uln2003": StepperDriverItem, "stepper-set": StepperDriverItem, "buzzer": BuzzerItem, "buzzer-active": BuzzerItem,
     **dict.fromkeys(("tip120", "nmos-small", "pmos-small"), ModuleItem), "usb-cable": LooseItem,
 }

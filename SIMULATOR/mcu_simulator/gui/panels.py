@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import codecs
 
-from PySide6.QtCore import QSize, Qt, Signal
+from PySide6.QtCore import QSize, Qt, QTimer, Signal
 from PySide6.QtGui import QTextCursor
 from PySide6.QtWidgets import (QCheckBox, QComboBox, QDialog, QDoubleSpinBox, QFormLayout,
                                QFileDialog, QFrame, QGridLayout, QGroupBox, QHBoxLayout,
@@ -20,7 +20,7 @@ from main.core.constants import MONITOR_BAUD_RATES
 from main.qt.combo_popup import install_combo_popup
 from main.qt.icons import icon
 from sim.card_image import default_folder
-from sim.parts.base import TEXT_LIMIT, choice_text
+from sim.parts.base import NOTE_LIMIT, TEXT_LIMIT, choice_text
 from sim.parts.basic import BreadboardPart
 from sim.parts.capacitors import CAPACITORS
 from sim.parts.diodes import DiodePart
@@ -182,6 +182,7 @@ class SteadyLabel(QLabel):
     def __init__(self, text="", parent=None):
         super().__init__(text, parent)
         self.setWordWrap(True)
+        self.setMinimumWidth(1)  # a long word never makes its panel wider than there is room
 
     def setText(self, text) -> None:
         if text != self.text():
@@ -549,7 +550,7 @@ class PartsPanel(QWidget):
                 prefix = "Angle " if p.KIND == "servo" else ""
                 s.setText(IDLE if not p.live else f"{prefix}{servo_readout(state)}" if state["powered"]
                           else "Connect 5V and GND")
-        elif kind == "buzzer":
+        elif kind in ("buzzer", "buzzer-active"):
             def update(p=part, s=status):
                 state = p.state()
                 if not p.live:
@@ -757,12 +758,55 @@ class FolderField(QLineEdit):
         browse.setToolTip("Choose a drive or folder")
         browse.triggered.connect(self._browse)
 
+    def resizeEvent(self, event) -> None:
+        super().resizeEvent(event)
+        # The end of a long path says more than its start.
+        self.setPlaceholderText(self.fontMetrics().elidedText(str(default_folder()), Qt.TextElideMode.ElideLeft, self.width() - 44))
+
     def _browse(self) -> None:
         start = self.text().strip() or str(default_folder().parent)
         chosen = QFileDialog.getExistingDirectory(self.window(), "Keep the card's file in", start)
         if chosen:
             self.setText(chosen)
             self.editingFinished.emit()
+
+
+class NoteField(QPlainTextEdit):
+    """Words of several lines. Like the field of one line, it says when they are complete: after a pause, or as it is left."""
+
+    editingFinished = Signal()
+
+    def __init__(self, words: str):
+        super().__init__(words)
+        self.setProperty("look", "field")
+        self.setTabChangesFocus(True)
+        self.setFixedHeight(84)
+        self._pause = QTimer(self, singleShot=True, interval=350)
+        self._pause.timeout.connect(self.editingFinished)
+        self.textChanged.connect(self._typed)
+
+    def _typed(self) -> None:
+        if len(self.text()) > NOTE_LIMIT:
+            self.setText(self.text()[:NOTE_LIMIT])
+            self.moveCursor(QTextCursor.MoveOperation.End)
+        elif not self.signalsBlocked():
+            self._pause.start()
+
+    @property
+    def waits(self) -> bool:
+        """Whether it has words that it did not hand on yet."""
+        return self._pause.isActive()
+
+    def text(self) -> str:
+        return self.toPlainText()
+
+    def setText(self, words: str) -> None:
+        self.setPlainText(words)
+
+    def focusOutEvent(self, event) -> None:
+        super().focusOutEvent(event)
+        self._pause.stop()
+        self.editingFinished.emit()
 
 
 def property_editor(pd, current) -> QWidget:
@@ -781,6 +825,8 @@ def property_editor(pd, current) -> QWidget:
                         int(pd.maximum if pd.maximum is not None else 9999))
         editor.setSpecialValueText(pd.lowest)
         editor.setValue(int(current))
+    elif pd.ptype == "note":
+        editor = NoteField(str(current))
     elif pd.ptype in ("str", "folder"):
         editor = FolderField(str(current)) if pd.ptype == "folder" else QLineEdit(str(current))
         editor.setMaxLength(TEXT_LIMIT)

@@ -21,7 +21,7 @@ from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QGroupBox, QLabel, QMessageBox
 
 from gui import schematic, theme
-from gui.canvas_items import (PICTURES, UNO_ART, BreadboardItem, CapacitorItem, LcdItem, MultimeterItem, LedItem,
+from gui.canvas_items import (PICTURES, make_part_item, UNO_ART, BreadboardItem, CapacitorItem, LcdItem, MultimeterItem, LedItem,
                               ServoItem, TftItem,
                               _breadboard_svg, _lcd_art, _picture_svg, _servo_art)
 from gui.circuit_canvas import CircuitScene
@@ -369,10 +369,34 @@ def check_component_pictures() -> None:
             assert _component_svg(f"WIRELESS/{'router' if kind == 'wifi-router' else 'phone'}.svg").isValid(), kind
         elif isinstance(item, PrintedItem):
             assert "{" not in item.art() and _drawn(item.art()).isValid(), kind
-        elif not isinstance(item, ServoItem):
+        elif not isinstance(item, ServoItem) and not part.ONLY_WORDS:
             assert _picture_svg(item.art_key()).isValid(), kind
     assert all(_picture_svg(key).isValid() for key in PICTURES)
     assert _component_svg("BASIC/potentiometer-knob.svg").isValid() and _component_svg("MOTORS/gear.svg").isValid()
+
+
+def check_black_chips() -> None:
+    """Every IC is near black as it is drawn, not only in its file: Qt leaves filters out."""
+    from gui.canvas_items import ICItem
+    from sim.parts import CATALOG
+
+    checked = 0
+    for kind in CATALOG:
+        item = make_part_item(create_part(kind, ""))
+        if not isinstance(item, ICItem):
+            continue
+        area = item.wire_body()
+        image = QImage(round(2 * area.width()), round(2 * area.height()), QImage.Format.Format_ARGB32)
+        image.fill(Qt.GlobalColor.transparent)
+        with QPainter(image) as painter:
+            painter.scale(2, 2)
+            painter.translate(-area.topLeft())
+            item.draw_body(painter, area)
+        middle = sorted(image.pixelColor(x, y).lightness() for x in range(image.width() * 3 // 10, image.width() * 7 // 10, 3)
+                        for y in range(image.height() * 35 // 100, image.height() * 65 // 100, 3) if image.pixelColor(x, y).alpha() > 200)
+        assert middle and middle[len(middle) // 2] < 60, (kind, middle[len(middle) // 2:][:1])
+        checked += 1
+    assert checked > 25
 
 
 def check_legs_reach_pins() -> None:
@@ -766,6 +790,7 @@ if __name__ == "__main__":
             print("The Uno artwork renders at 2× and the board library shows uniform previews")
             check_component_pictures()
             check_legs_reach_pins()
+            check_black_chips()
             check_servo_picture()
             check_property_menus(app)
             check_servo_horns(window)

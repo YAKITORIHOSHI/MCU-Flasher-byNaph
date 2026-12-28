@@ -14,13 +14,6 @@ This is a part of `simulator-user-rules`. The same goes here: only the owner can
 - **Guard:** `selftest/test_wiring.py::check_panel_tabs`.
 - **Ours:** clicking a board on the canvas opens its tab under MCU. Clicking a part, and dragging anything, leaves the tabs alone.
 
-### A chosen part shows its card on the map, and the Inspector stays where it is
-
-- **Asked:** 2026-12-25, "It was disturbing that the Inspector will get the focused when users clicked an component, please don't do that", with a picture of Tinkercad: "see that container display on the top showing the selected component info? That's more like it."
-- **Where:** `gui/part_card.py::PartCard` and `gui/main_window.py::MainWindow._selection_changed`.
-- **Guard:** `selftest/test_wiring.py::check_panel_tabs`.
-- **Ours:** the card floats at the top right of the map with the part's readings, controls and properties, and takes the left corner when the part lies under it. An Inspector that is open already scrolls to the part. Play clears the selection, so the card closes until the next click.
-
 ### The Inspector follows the chosen board and shows its parts
 
 - **Asked:** 2026-12-22, about the part Inspector under the library: "Why does the inspector on Components TAB?" Since 2026-12-25 it is a tab of its own.

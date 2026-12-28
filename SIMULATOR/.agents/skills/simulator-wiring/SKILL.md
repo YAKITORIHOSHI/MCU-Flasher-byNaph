@@ -13,6 +13,7 @@ Both views show one circuit. The canvas owns the parts and wires. The schematic 
 - Everything snaps to the grid in `gui/wire_routes.py::GRID`. Terminals must be on it, or straight wires get a kink.
 - `gui/circuit_canvas.py::CircuitScene.wire` makes a connection and `gui/circuit_canvas.py::CircuitScene.rewire` moves one. `gui/circuit_canvas.py::CircuitScene.engine_wires` gives the engine its list. Change the circuit through these, so undo, saving and the engine stay in step.
 - A part whose pins meet the holes of a breadboard is plugged in. `gui/circuit_canvas.py::CircuitScene._find_joints` finds these places from the positions alone, so they are never saved. `gui/circuit_canvas.py::CircuitScene._onto_holes` pulls a part that is dropped into the nearest holes, and a breadboard takes its parts along.
+- Pins of two parts on one spot are joined as well, and `gui/circuit_canvas.py::CircuitScene._joints` holds both kinds. `gui/circuit_canvas.py::CircuitScene.in_holes` gives only those in a breadboard.
 - A part turns in steps of `gui/canvas_items.py::PartItem.TURN`. At 45° its pins would miss the grid, so `gui/canvas_items.py::PartItem._bend_legs` leads each one to the next place on it, and the drawing gets short legs to there. Read a pin's place from `gui/canvas_items.py::PartItem.pads`, never from the drawing. `gui/canvas_items.py::PartItem.fits_holes` says whether it can stand in a breadboard that way.
 - `gui/circuit_canvas.py::CircuitScene.nets` lists what is wired together, through breadboards too and with every button up. Colors and the schematic use it. What the engine measures can differ while a button is down.
 - The circuit can be edited only while the simulation is stopped. See `gui/circuit_canvas.py::CircuitScene.set_editable`.
@@ -42,7 +43,7 @@ What a person can count on:
 One place decides what the pointer is on, so that the picture and the click agree:
 
 - `gui/circuit_canvas.py::CircuitScene.pin_at` finds the pin. Right on a pin, the pin wins. Beside it, a wire does. Never let an item find its own pin under the pointer: Qt tells only the topmost item, and none while a wire is drawn.
-- `gui/circuit_canvas.py::CircuitScene.drawForeground` draws the pin box, bridges and charge markers above everything else, through `gui/canvas_items.py::PartItem.paint_pin_focus`. A PWM wire has a square wave, and the two sides of an AC supply trade + and −.
+- `gui/circuit_canvas.py::CircuitScene.drawForeground` draws the pin box, the pin's name and the charge markers above everything else. The bridges are in `gui/canvas_items.py::BridgeLayer`, over the wires and under the parts, and a charge under a part is left out. A PWM wire has a square wave, and the two sides of an AC supply trade + and −.
 - Projects from before can hold the place of a name. `gui/schematic.py` reads it and drops it.
 - Wires lie over the boards and under the parts. A wire draws all of itself from pin to pin, so nothing else may draw a piece of one.
 
@@ -51,6 +52,8 @@ Routing is in `gui/wire_routes.py`. `gui/wire_routes.py::route_wire` finds the p
 ## The schematic
 
 - `gui/schematic_view.py::CircuitSchematic` turns nets into symbols and wires. `gui/schematic_editor.py::SchematicViewport` handles the mouse. `gui/schematic_routes.py` keeps the lines square and attached.
+- `gui/schematic_layout.py` places the symbols, always wider than tall. `gui/schematic_layout.py::_Group` lays out a board with its parts for several column heights and keeps the one with the shortest wires.
+- A net of a supply or of ground can be in pieces. A `gui/schematic_routes.py::Link` with `mark` ends at a ground sign or a tag with the net's name, and starts a piece that no wire joins to the others. Only one net has the ground sign, `gui/schematic_view.py::CircuitSchematic._mark` draws tags for any other.
 - Moving, turning, mirroring and shifting lines change only the drawing. They work at any time, can be undone and are saved with the project.
 - Dragging a wire's end to another pin changes the real circuit through `gui/main_window.py::MainWindow._rewire_schematic`, and only while stopped.
 - **Nothing in the schematic deletes a part or a wire.** This is an owner's rule, so add no delete key or menu entry there.

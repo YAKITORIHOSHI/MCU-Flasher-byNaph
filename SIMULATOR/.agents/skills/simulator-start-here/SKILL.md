@@ -27,7 +27,7 @@ Paths are written from `mcu_simulator`.
 | Radio | `esp32_link/link.c`, `sim/esp_link.py`, `sim/network.py`, `sim/bluetooth.py` | WiFi, Bluetooth, I2C and SPI of the ESP32 boards |
 | Window | `gui/main_window.py` | Joins the engine, canvas, panels, builds and projects |
 | Canvas | `gui/circuit_canvas.py`, `gui/canvas_items.py`, `gui/part_items.py`, `gui/coil_items.py`, `gui/light_items.py`, `gui/probe_items.py`, `gui/storage_items.py`, `gui/component_art.py`, `gui/wire_routes.py` | The drawn circuit |
-| Schematic | `gui/schematic_view.py`, `gui/schematic_editor.py`, `gui/schematic_routes.py` | The Schematic tab |
+| Schematic | `gui/schematic_view.py`, `gui/schematic_layout.py`, `gui/schematic_editor.py`, `gui/schematic_routes.py` | The Schematic tab |
 | AI | `gui/assistant.py`, `gui/assistant_commands.py`, `assistant/` | The AI tab, and what an assistant can do in the window |
 | Files and builds | `gui/schematic.py`, `gui/sketch_project.py`, `gui/board_sketches.py`, `gui/build_cache.py`, `gui/uno_sketch.py` | Projects, sketches, compiling |
 | Tests | `selftest/` | Each file runs on its own |
@@ -47,7 +47,7 @@ Three lines to keep:
 
 ## Which skill next
 
-- What the owner wants: `simulator-user-rules`, `simulator-window-rules`, `simulator-map-rules`, `simulator-circuit-rules`, `simulator-part-rules`, `simulator-device-rules` and `simulator-app-rules`. Read the one for your area before any visible change.
+- What the owner wants: `simulator-user-rules`, `simulator-window-rules`, `simulator-map-rules`, `simulator-wire-rules`, `simulator-circuit-rules`, `simulator-part-rules`, `simulator-look-rules`, `simulator-device-rules` and `simulator-app-rules`. Read the one for your area before any visible change.
 - One area: `simulator-electrical`, `simulator-boards`, `simulator-components`, `simulator-wiring`, `simulator-sketches`, `simulator-projects`, `simulator-interface`, `simulator-assistant`, `simulator-platforms`.
 - A job from start to end: `simulator-add-board`, `simulator-add-component`, `simulator-add-behavior`.
 

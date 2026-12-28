@@ -5,26 +5,13 @@ description: The owner's own decisions about the parts of MCU Simulator, such as
 
 # What the owner decided about parts
 
-This is a part of `simulator-user-rules`. Current, power and damage are in `simulator-circuit-rules`, displays and the radio in `simulator-device-rules`. The same goes here: only the owner can change a rule, the newest word wins, and every rule has the same lines.
+This is a part of `simulator-user-rules`. How parts look is in `simulator-look-rules`. Current, power and damage are in `simulator-circuit-rules`, displays and the radio in `simulator-device-rules`. The same goes here: only the owner can change a rule, the newest word wins, and every rule has the same lines.
 
 ### One scroll step on a knob is exactly 0.1
 
 - **Asked:** 2026-12-22, "Scroll Mouse on DC PSU should only increment/decrement exactly +0.1/-0.1". On 2026-12-25 for the knobs "of any components", when the AC supply still moved by 1 V and 1 Hz: "it should have +0.1/-0.1".
 - **Where:** `gui/canvas_items.py::DialItem.scroll_setting` and `gui/canvas_items.py::DialItem.SCROLL_STEP`.
 - **Guard:** `selftest/test_wiring.py::check_supply_controls`.
-
-### Every picture of a part is a file in one folder
-
-- **Asked:** 2026-12-26, "Replace everything here with the current ones we have '.../src/assets/simulator_models' this will be the folder for all components assets for Simulator."
-- **Where:** `../src/assets/simulator_models/COMPONENTS`, read by `gui/canvas_items.py::picture`, `gui/canvas_items.py::_component_svg` and `gui/component_art.py`.
-- **Guard:** `selftest/test_uno_sketch.py::check_component_pictures`.
-- **Ours:** what changes with a value, such as the bands of a resistor, is a place to fill in within its file. Light, digits and pointers are painted over the picture.
-
-### The name of a part reads like a name
-
-- **Asked:** 2026-12-26, about "Ultrasonic PING))) 3 pins" on a card of Components: "WHAT'S WITH THAT NAME?"
-- **Where:** `sim/parts/base.py::Part.LABEL`. That sensor is now "Ultrasonic 3-pin".
-- **Guard:** `selftest/test_uno_sketch.py::check_component_pictures` refuses a name with odd signs.
 
 ### Each part works the way the real one does
 
@@ -101,13 +88,6 @@ This is a part of `simulator-user-rules`. Current, power and damage are in `simu
 - **Guard:** `selftest/test_new_parts.py::test_transistors`.
 - **Ours:** 2N2222, 2N2907, IRLZ44N and IRF9540N, which open as far as their base current or gate voltage tells.
 
-### The inductor looks like what its value needs
-
-- **Asked:** 2026-12-26, with a picture of an inductance of 100 and a list of units from pH to GH, "Please do add indictor too, change appearance depending on the specs."
-- **Where:** `sim/parts/inductors.py::InductorPart`, `gui/coil_items.py::InductorItem` and `gui/component_art.py::inductor`.
-- **Guard:** `selftest/test_more_parts.py::test_inductor` and `selftest/test_wiring.py::check_added_parts`.
-- **Ours:** an air coil below 1 µH, then one with color bands like a resistor, a drum, a ring for more than 1.5 A, and a coil on an iron core from 0.1 H. Its wire is thicker for more current. Cut off without a diode, it makes the high voltage of a real one.
-
 ### Power parts: Darlington, small MOSFETs and bare relays
 
 - **Asked:** 2026-12-26, "I want these:" with a list of NPN, PNP, small signal and power MOSFETs of both kinds, TIP120, a relay SPDT and one DPDT, two regulators and an H-bridge.
@@ -121,12 +101,6 @@ This is a part of `simulator-user-rules`. Current, power and damage are in `simu
 - **Where:** `sim/parts/optical.py`, `sim/parts/switches.py`, `sim/parts/probes.py`, `sim/parts/neopixels.py` and `sim/parts/coils.py::VibrationMotorPart`.
 - **Guard:** `selftest/test_more_parts.py::main` and `selftest/test_wiring.py::check_added_parts`.
 - **Ours:** the temperature sensor is a TMP36 and the IR one a GP2Y0A21, which sees 10 to 80 cm with a few percent of error. The VL53L1X sees 4 to 400 cm to the millimetre.
-
-### A NeoPixel is a white square with a round window
-
-- **Asked:** 2026-12-26, with a picture: a white square, four grey pads at its sides, and a round window that shows the chip and its parts.
-- **Where:** `gui/light_items.py::NeoPixelItem` with its drawings, and `gui/light_items.py::paint_pixel` for its light.
-- **Guard:** `selftest/test_wiring.py::check_added_parts`.
 
 ### The whole MQ series of gas sensors
 
@@ -148,6 +122,20 @@ This is a part of `simulator-user-rules`. Current, power and damage are in `simu
 - **Where:** `gui/coil_items.py::BuzzerItem`, `sim/parts/batteries.py::UsbCablePart` and `gui/schematic_view.py`.
 - **Guard:** `selftest/test_wiring.py::check_added_parts` and `selftest/test_more_parts.py::test_usb_cable`.
 - **Ours:** the buzzer trembles and waves leave it, closer together for a higher tone. The cable gives 5 V and 0.5 A, as if its plug were in a computer.
+
+### The active and the passive buzzer are two components
+
+- **Asked:** 2026-12-27, "Add Components: Active and Passive BUZZERS".
+- **Where:** `sim/parts/basic.py::BUZZERS` and `gui/coil_items.py::BuzzerItem`.
+- **Guard:** `selftest/test_wiring.py::check_buzzers` and `selftest/test_parts.py::main`.
+- **Ours:** the passive one shows its green board and needs `tone()`. The active one has a white label and its own tone. It was one part with a type before, and `gui/schematic.py::_read_parts` opens those projects with the right one.
+
+### Words can stand anywhere on the map
+
+- **Asked:** 2026-12-27, "Add a 'TEXT' on component just in case user wants to add notes or labels into something on simulator right?"
+- **Where:** `sim/parts/notes.py::TextPart`, `gui/note_items.py::TextItem` and `gui/panels.py::NoteField`.
+- **Guard:** `selftest/test_wiring.py::check_text`.
+- **Ours:** it is under Basic. The cursor is in its words as soon as it is placed and after a double click, and they change on the map while somebody types, also during a simulation. It lies over everything, wires pass below it, and it is saved, copied and printed like a part, but belongs to no circuit.
 
 ### Motors, resistive sensors, displays, batteries and relays
 

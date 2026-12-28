@@ -33,7 +33,7 @@ from main.core.ghost_sketch import sketch_name_problem
 from main.qt.sketch_tools.wiring_theme import drawing_theme
 from sim.bluetooth import uuid_name
 from sim.parts import create_part
-from sim.parts.base import TEXT_LIMIT, choice_text
+from sim.parts.base import NOTE_LIMIT, TEXT_LIMIT, choice_text
 from sim.parts.basic import BreadboardPart
 from sim.parts.integrated import SUPPLIES
 from sim.pinhub import JUNCTION, MCU, board_pin
@@ -176,12 +176,14 @@ class Commands:
             " (placed by hand)" if uid in self.scene._manual_routes else "")
 
     def _plugged(self, uid=None):
-        """What stands in which breadboard: "led003 in bre001: A in E5, K in E6"."""
-        rows = {}
-        for pin, hole in self.scene._joints:
+        """What stands in which breadboard: "led003 in bre001: A in E5, K in E6". And the pins that touch each other."""
+        rows, holes = {}, self.scene.in_holes()
+        for pin, hole in holes:
             if uid in (None, pin[0], hole[0]):
                 rows.setdefault((pin[0], hole[0]), []).append(f"{pin[1]} in {hole[1]}")
-        return [f"plugged {part} into {board}: {', '.join(pins)}" for (part, board), pins in rows.items()]
+        return [f"plugged {part} into {board}: {', '.join(pins)}" for (part, board), pins in rows.items()] + [
+            f"{self._wire_end(a)} touches {self._wire_end(b)}, which joins them without a wire"
+            for a, b in self.scene._joints if (a, b) not in holes and uid in (None, a[0], b[0])]
 
     def _where(self, uid):
         """A part's place after a change, with its pins and the holes that they are in."""
@@ -191,7 +193,7 @@ class Commands:
             lines.append("pins " + ", ".join("{} at {:g},{:g}".format(pad.name, *item.mapToScene(pad.pos).toTuple())
                                              for pad in item.pads()))
         lines += self._plugged(uid)
-        held = sum(pin[0] == uid for pin, _ in self.scene._joints)
+        held = sum(pin[0] == uid for pin, _ in self.scene.in_holes())
         if 0 < held < len(item.pads()):
             lines.append(f"{len(item.pads()) - held} of its pins are not in a hole.")
         return "\n".join(lines)
@@ -273,6 +275,7 @@ class Commands:
         for name, prop in props.items():
             choice = (f"one of {', '.join(map(choice_text, prop.choices))}" if prop.ptype == "choice" else "true or false"
                       if prop.ptype == "bool" else "text" if prop.ptype == "str" else
+                      r"text, with \n for a new line" if prop.ptype == "note" else
                       f"{prop.minimum if prop.minimum is not None else 'any'} to "
                       f"{prop.maximum if prop.maximum is not None else 'any'}")
             lines.append(f"property {name} ({prop.label}): {choice}, starts as {prop.default}")
@@ -288,7 +291,7 @@ class Commands:
                 for pad in other.pads():
                     if (net := nets.get(self.scene._to_engine((uid, pad.name)))) is not None:
                         together.setdefault(net, []).append(f"{uid}.{pad.name}")
-        used = {hole: self._wire_end(pin) for pin, hole in self.scene._joints}
+        used = {hole: self._wire_end(pin) for pin, hole in self.scene.in_holes()}
         used |= {end: "a wire" for ends in self.scene.wire_signatures.values() for end in ends}
         lines = []
         for pad in placed.pads():
@@ -614,7 +617,7 @@ class Commands:
             if net in nets:
                 lines.append(f"net {diagram.names[net]} starts at {names[tree.root]}")
                 lines += [f"  wire of {names[link.pin]}: {_places_text(link.points)}" + (" (placed by hand)" if link.manual else "")
-                          for link in tree.links]
+                          + (" to its own mark, as another piece of this net" if link.mark else "") for link in tree.links]
         problems = diagram.problems()
         return "\n".join(lines + ([f"to improve: {'. '.join(problems[:20])}."] if problems else ["Nothing overlaps or crosses."]))
 
@@ -662,7 +665,7 @@ class Commands:
             target = self._schematic_pin(words[1].partition(".")[0], self._pin(words[1])[1])
             window._schematic_arranged(diagram)  # the other wires stay where they are
             if not self.scene.rewire(source, target):
-                raise Refused("This pin stands in a breadboard. Use `sim plug` or `sim move`." if self.scene.plugged(source)
+                raise Refused("This pin is joined without a wire. Use `sim plug` or `sim move`." if self.scene.plugged(source)
                               else "These two pins are joined already.")
             window._history_timer.start(0)
             window._refresh_schematic()
@@ -696,6 +699,8 @@ class Commands:
                              ((prop.minimum, -1e6), (prop.maximum, 1e6)))
                 value = _number(text, low, high)
                 value = int(value) if prop.ptype == "int" else value
+            elif prop.ptype == "note":
+                value = text.replace("\\n", "\n")[:NOTE_LIMIT]
             else:
                 value = text[:TEXT_LIMIT]
             parsed[name] = value
