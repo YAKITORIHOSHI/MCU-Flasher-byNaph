@@ -184,10 +184,11 @@ def create_window(*, theme_mode=None):
                                    QMessageBox, QProgressBar, QVBoxLayout)
     from main.core.config import get_theme_mode
     from main.core.theme import Theme
-    from main.qt.glass import GlassWorkspace
+    from main.qt.glass import GlassWorkspace, paint_scene
     from main.qt.icons import ActionButton
     from main.qt.responsive import ScreenWatcher, fit_dialog
     from main.qt.theme import build_stylesheet, glass_tokens, install_no_focus_lines, register_fonts
+    from main.qt.window_frame import FramedWindow, TitleBar, frame_message_boxes, frame_window
 
     class Reports(QObject):
         """Queued delivery from the transfer worker to the GUI thread."""
@@ -195,10 +196,11 @@ def create_window(*, theme_mode=None):
         success = Signal(str)
         failure = Signal(str)
 
-    class DownloaderWindow(QMainWindow):
+    class DownloaderWindow(FramedWindow, QMainWindow):
         def __init__(self):
             super().__init__()
             self.setWindowTitle("MCU Flasher — Download files")
+            self.setMenuWidget(frame_window(self, TitleBar(self)))
             self.cancel_event = threading.Event()
             self.worker_thread = None
             self.reports = Reports(self)
@@ -208,6 +210,10 @@ def create_window(*, theme_mode=None):
             self._build_widgets()
             fit_dialog(self, preferred=(660, 420), minimum=(420, 320))
             self._screen_watcher = ScreenWatcher(self)
+
+        def paintEvent(self, event):
+            paint_scene(self, veiled=True)
+            self.finish_frame()
 
         def _build_widgets(self):
             central = GlassWorkspace()
@@ -321,7 +327,6 @@ def create_window(*, theme_mode=None):
     app_identity.claim_process()
     app = QApplication.instance() or QApplication(sys.argv)
     app_identity.claim_application(app)
-    from main.qt.window_frame import frame_message_boxes
     frame_message_boxes()
     register_fonts()
     install_no_focus_lines(app)

@@ -163,10 +163,10 @@ class WindowFrameChecks(unittest.TestCase):
         import re
         bare = []
         own = {"BuildNotice", "SheetDialog", "FramedDialog"}    # Shown as a sheet inside or over the window.
-        for folder in (ROOT / "main", ROOT / "SIMULATOR/mcu_simulator/gui"):
+        for folder in (ROOT / "main", ROOT / "src/modules", ROOT / "SIMULATOR/mcu_simulator/gui"):
             for path in folder.rglob("*.py"):
                 text = path.read_text(encoding="utf-8")
-                for name, bases in re.findall(r"^class (\w+)\(([^)]*)\):", text, re.M):
+                for name, bases in re.findall(r"^\s*class (\w+)\(([^)]*)\):", text, re.M):
                     if re.search(r"\bQ(Dialog|MainWindow)\b", bases) and "Framed" not in bases and name not in own:
                         bare.append(f"{path.relative_to(ROOT)}: {name}")
         self.assertEqual(bare, [])
