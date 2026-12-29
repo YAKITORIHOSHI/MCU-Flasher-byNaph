@@ -814,7 +814,10 @@ class PrimaryToolbar(QToolBar):
 
         if ready():
             mw = self._workspace()
-            if hasattr(mw, "_editor_panel") and mw._editor_panel:
+            review = getattr(self._backend, "ai_review_manager", None)
+            if review and review.has_any_pending_ai_edits() is True:
+                run()  # Held until the AI edits are decided, so nothing is saved for it either.
+            elif hasattr(mw, "_editor_panel") and mw._editor_panel:
                 mw._editor_panel.trigger_save_all(callback=run, failure_callback=unsaved)
             else:
                 run()

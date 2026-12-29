@@ -47,11 +47,16 @@
   async function save(files) {
     const store = window.__mcuProjectFileStore, api = window.pywebview?.api;
     if (!store || !api) throw new Error('The editor is not ready to save.');
+    let conflict = '';
     for (const file of files) {
       if (file.preview || file.readOnly || !file.isDirty) continue;
       if (file.model.isDisposed()) throw new Error('The source changed before saving finished.');
       const content = file.model.getValue(), revision = file.model.getVersionId();
       const result = await api.save_file(file.path, content);
+      if (result?.conflict === true) {  // An AI edit this text does not hold: the other files still save.
+        conflict ||= result.error;
+        continue;
+      }
       if (result?.success !== true) throw new Error(result?.error || 'The file could not be saved.');
       if (file.model.isDisposed()) throw new Error('The source changed before saving finished.');
       if (file.model.getVersionId() !== revision) {
@@ -64,6 +69,7 @@
       store.refresh(file);
       await api.mark_modified?.(file.path, false);
     }
+    if (conflict) throw new Error(conflict);
   }
   const report = async operation => {
     try { return await operation(); }

@@ -52,8 +52,8 @@ COLORS = r"""
       border:css.boxShadow,margin:node.closest('.monaco-editor').querySelector('.ai-edit-removed-zone-margin')?.textContent||'',top:parseFloat(zone.style.top||'0'),height:r.height};});
   const lineTop=n=>editor.getTopForLineNumber(n)-editor.getScrollTop();
   return {state,tokens,zones,lineTops:Array.from({length:model.getLineCount()},(_,i)=>lineTop(i+1)),decorations:decorations.map(d=>({range:d.range,className:d.options.className,
-    inline:d.options.inlineClassName||'',gutter:d.options.glyphMarginClassName,
-    ruler:d.options.overviewRuler?.color,hover:d.options.glyphMarginHoverMessage||null})),
+    inline:d.options.inlineClassName||'',gutter:d.options.linesDecorationsClassName,
+    ruler:d.options.overviewRuler?.color,hover:d.options.lineNumberHoverMessage||null})),
     hovers:model.getAllDecorations().map(d=>d.options.hoverMessage?.value).filter(Boolean),
     model:{text:model.getValue(),version:model.getAlternativeVersionId(),undo:model.canUndo(),redo:model.canRedo()},
     tabs:Array.from(document.querySelectorAll('#tab-bar .tab')).map(t=>({path:t._filePath,
@@ -120,6 +120,29 @@ class AiDiffColorChecks(fixture.EditorReviewChecks):
                     self.assertEqual(observed[key], baseline[key], key)
                 if CAPTURES:
                     self.assertTrue(self.view.grab().save(str(CAPTURES / f'ai-replacement-{theme}.png')))
+
+    def test_each_changed_row_has_one_sign_between_its_number_and_the_code(self):
+        """Owner, December 29: the + before the line number and the one after it said the same twice."""
+        plain=self.js("editorInstance.getLayoutInfo().contentLeft")
+        self.show_diff('// keep\nint old = 1;\n// gone\n// tail\n// end\n',
+                       '// keep\nint value = 2;\n// tail\n// new\n// end\n')
+        seen=self.js(r"""(() => {
+          const root=document.querySelector('.monaco-editor'),layout=editorInstance.getLayoutInfo();
+          const left=root.getBoundingClientRect().left,rows={};
+          for (const node of root.querySelectorAll('[class*="ai-edit-"][class*="-gutter"]')) {
+            const box=node.getBoundingClientRect();
+            (rows[Math.round(box.top)] ||= []).push({sign:getComputedStyle(node,'::before').content,at:box.left-left});
+          }
+          const margin=root.querySelector('.ai-edit-removed-zone-margin');
+          return {rows:Object.values(rows),numbersEnd:layout.lineNumbersLeft+layout.lineNumbersWidth,code:layout.contentLeft,
+            removed:margin.getBoundingClientRect().left-left+parseFloat(getComputedStyle(margin).paddingLeft)};
+        })()""")
+        self.assertEqual(sorted(row[0]['sign'] for row in seen['rows']),['"+"','"~"'],seen)
+        self.assertEqual([len(row) for row in seen['rows']],[1,1],seen)
+        for at in (*(row[0]['at'] for row in seen['rows']),seen['removed']):
+            self.assertGreaterEqual(at,seen['numbersEnd'],seen)
+            self.assertLess(at,seen['code'],seen)
+        self.assertEqual(seen['code'],plain,'The code moves sideways when a review shows')
 
     def test_added_rows_are_green_and_removed_lines_show_in_red_where_they_were(self):
         before='// keep\n// removed old line\n// second removed\n// tail\n'
@@ -204,8 +227,8 @@ class AiDiffColorChecks(fixture.EditorReviewChecks):
             };
             window.applyStructuredAiDiff({changes,modified:100,firstLine:1},model,
               {path:window.__reviewFixture.helperPath,beforeContent:before,afterExists:true});
-            return {lookups,hovers:model.getAllDecorations().filter(d=>d.options.glyphMarginHoverMessage)
-              .map(d=>d.options.glyphMarginHoverMessage.value)};
+            return {lookups,hovers:model.getAllDecorations().filter(d=>d.options.lineNumberHoverMessage)
+              .map(d=>d.options.lineNumberHoverMessage.value)};
           } finally {String.prototype.indexOf=original;}
         })()""")
         self.assertEqual(observed['lookups'],1,observed)

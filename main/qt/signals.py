@@ -249,8 +249,10 @@ class MCUSignals(QObject):
     # ── AI Review Signals ────────────────────────────────────────────────────
     ai_review_requested = Signal(str)
     ai_review_resolved = Signal(str)
+    ai_review_cancelled = Signal(str, bool)  # (path, exists): the AI took its own edit back
     ai_changes_updated = Signal()
     ai_edits_reverted = Signal(list)        # [{path, fileName, exists, shapeChanged}]
+    ai_project_bound = Signal()             # reviews and Undo AI belong to another sketch now
 
 
 # Module-level singleton — import and use directly:

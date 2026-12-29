@@ -1190,7 +1190,6 @@
     .monaco-editor .ai-edit-removed-zone-more { font-style: italic; opacity: 0.8; }
     .monaco-editor .ai-edit-removed-zone-margin {
       box-sizing: border-box;
-      padding-left: 21px;
       color: var(--diff-remove-solid);
       font-weight: bold;
       pointer-events: none;
@@ -3124,6 +3123,7 @@
       const removedZonesByModel = new Map();
       const ZONE_LINES = 40, ZONE_LINE_CHARS = 400, ZONE_TOTAL_LINES = 1200;
       let shownZoneIds = [];
+      let shownZoneMargins = [];
       let zoneListenersReady = false;
       let zoneRedraw = 0;
       let currentReview = null;
@@ -3132,9 +3132,10 @@
       let resolvingReview = false;
       // The review on screen and waiting for a decision: Auto Mode may accept it.
       let shownReview = null;
+      // The review whose file has unsaved text here that never took in the AI's.
+      let conflictReview = null;
       let workspaceReloadScheduled = false;
       let tabInteractionLocked = false;
-      let glyphMarginWasEnabled = null;
       let reloadQueue = Promise.resolve();
       let deferredReviewCancellations = [];
       let historyBusy = false;
@@ -3226,6 +3227,7 @@
 
       let aiHistoryBannerToken = '';
       let lastAiHistoryState = null;
+      let aiProjectGeneration = 0;  // A history asked for by the sketch before this one never shows.
       let aiHistoryBaselinePath = '';
       let aiHistoryBaselineVersion = null;
       let aiBannerHidden = false;
@@ -3549,14 +3551,14 @@
         if (!api || !api.get_ai_history_state) return null;
         try {
           if (reviewAutoMode === null) await readReviewAutoMode();
+          const project = aiProjectGeneration;
           const state = await api.get_ai_history_state();
-          if (currentReview || resolvingReview) return state;
+          if (currentReview || resolvingReview || project !== aiProjectGeneration) return state;
           const banner = document.getElementById('ai-diff-banner');
           if (!banner) return state;
           if (!state || (!state.canUndo && !state.canRedo)) {
             lastAiHistoryState = state;
             updateAiBannerVisibility();
-            restoreGlyphMargin();
             return state;
           }
 
@@ -3797,22 +3799,6 @@
         setTimeout(reveal, 90);
       }
 
-      function enableReviewGlyphMargin() {
-        if (!window.editorInstance || typeof monaco === 'undefined') return;
-        if (glyphMarginWasEnabled === null && monaco.editor.EditorOption) {
-          glyphMarginWasEnabled = !!window.editorInstance.getOption(
-            monaco.editor.EditorOption.glyphMargin
-          );
-        }
-        window.editorInstance.updateOptions({ glyphMargin: true });
-      }
-
-      function restoreGlyphMargin() {
-        if (!window.editorInstance || glyphMarginWasEnabled === null) return;
-        window.editorInstance.updateOptions({ glyphMargin: glyphMarginWasEnabled });
-        glyphMarginWasEnabled = null;
-      }
-
       function diffOverviewColor(kind) {
         // Added lines green, changed lines blue, removed lines red.
         const token = kind === 'removed' ? 'remove' : kind === 'modified' ? 'modify' : 'add';
@@ -3896,9 +3882,16 @@
         const node = document.createElement('div');
         node.className = 'ai-edit-removed-zone-margin';
         if (fontInfo) node.style.lineHeight = fontInfo.lineHeight + 'px';
+        node.style.paddingLeft = removedSignLeft() + 'px';
         node.textContent = '\u2212\n'.repeat(zone.lines.length + (zone.more ? 1 : 0)).trimEnd();
         node.style.whiteSpace = 'pre';
+        shownZoneMargins.push(node);
         return node;
+      }
+
+      // The column of the other signs, after the line number; it moves when the numbers get wider.
+      function removedSignLeft() {
+        return (window.editorInstance.getLayoutInfo().decorationsLeft || 0) + 3;
       }
 
       function removedZoneNode(zone, fontInfo) {
@@ -3932,6 +3925,9 @@
         if (!zoneListenersReady) {
           zoneListenersReady = true;
           editor.onDidChangeModel(() => renderRemovedZones());
+          editor.onDidLayoutChange(() => {
+            for (const node of shownZoneMargins) node.style.paddingLeft = removedSignLeft() + 'px';
+          });
           editor.onDidChangeModelContent(() => {
             const model = editor.getModel();
             if (!model || !removedZonesByModel.has(model.uri.toString()) || zoneRedraw) return;
@@ -3946,6 +3942,7 @@
         editor.changeViewZones(accessor => {
           for (const id of shownZoneIds) accessor.removeZone(id);
           shownZoneIds = [];
+          shownZoneMargins = [];
           for (const zone of zones) {
             const range = ids[zone.index] ? model.getDecorationRange(ids[zone.index]) : null;
             if (!range) continue;
@@ -3987,7 +3984,6 @@
 
       window.applyStructuredAiDiff = function (diff, model, snapshot) {
         if (!model || !diff || typeof monaco === 'undefined') return;
-        enableReviewGlyphMargin();
         const lineCount = Math.max(1, model.getLineCount());
         const decorations = [];
         const hoverBudget = {offset:0, line:1, previews:0,
@@ -4031,9 +4027,10 @@
             options: {
               isWholeLine: true,
               className: anchor ? 'ai-edit-removed-anchor-line' : `ai-edit-${kind}-line`,
-              ...(gutter ? { linesDecorationsClassName: gutter, glyphMarginClassName: gutter } : {}),
+              // One sign, between the line number and the code.
+              ...(gutter ? { linesDecorationsClassName: gutter } : {}),
               // A changed line keeps its original text in the hover.
-              ...(hover ? { glyphMarginHoverMessage: hover } : {}),
+              ...(hover ? { lineNumberHoverMessage: hover } : {}),
               ...(anchor ? { stickiness: monaco.editor.TrackedRangeStickiness.NeverGrowsWhenTypingAtEdges } : {}),
               overviewRuler: {
                 color,
@@ -4179,12 +4176,15 @@
 
           if (model && snapshot.afterExists !== false) {
             const currentText = model.getValue();
-            if (modelHasUnsavedChanges(snapshot.path, model) &&
+            // Text typed and taken back marks the tab as changed, but holds nothing of the user's.
+            const untouched = [snapshot.beforeContent, snapshot.originalContent].includes(currentText);
+            if (modelHasUnsavedChanges(snapshot.path, model) && !untouched &&
                 currentText !== String(snapshot.content || '')) {
               currentReviewModel = model;
+              conflictReview = snapshot;
               showReviewBanner(
                 snapshot,
-                'Unsaved editor changes conflict; Accept replaces them with the AI edit'
+                'Unsaved editor changes conflict; Accept takes the AI edit, Reject keeps your text'
               );
               return;
             }
@@ -4203,12 +4203,16 @@
             window.lastKnownFileContents[normalizePath(snapshot.path)] = modelContent;
             if (reviewAutoMode === true) {
               clearDecorations(model);
-            } else if (snapshot.diff) {
+            } else if (snapshot.diff && (snapshot.afterExists === false || modelContent === String(snapshot.content || ''))) {
               window.applyStructuredAiDiff(snapshot.diff, model, snapshot);
             } else {
+              // The recorded lines belong to the AI's text. Another one, saved since, gets its own.
               window.applyAiDiffHighlights(
                 snapshot.beforeContent || '', modelContent, model, snapshot
               );
+              if (snapshot.afterExists !== false && modelContent === snapshot.beforeContent) {
+                showReviewBanner(snapshot, 'The file holds its earlier text; Accept writes the AI edit into it');
+              }
             }
           } else {
             // Deleted files have no model after a full workspace reload, but
@@ -4273,7 +4277,9 @@
         const changeLine = changeIndex === null ? null : hunksAtClick[changeIndex][0];
         // Accept gives the AI's file full authority: conflicting unsaved editor text is replaced
         // without asking. Reject still asks, since it discards both the AI edit and that text.
-        if (!accept && modelDiverged && !window.confirm(
+        // Unsaved text that never held the AI's is the user's own: rejecting the AI edit leaves it here.
+        const keepsText = !accept && modelDiverged && conflictReview === reviewAtClick;
+        if (!accept && modelDiverged && !keepsText && !window.confirm(
           'Reject the AI edit and discard the conflicting unsaved editor changes?'
         )) {
           return;
@@ -4306,7 +4312,6 @@
                   await window.reloadActiveFileWithDiff(reviews[0].path);
                 } else {
                   updateAiBannerVisibility();
-                  restoreGlyphMargin();
                 }
               }
               return;
@@ -4354,7 +4359,6 @@
               currentReview = null;
               currentReviewModel = null;
               updateAiBannerVisibility();
-              restoreGlyphMargin();
             }
             return;
           }
@@ -4366,7 +4370,7 @@
             scheduleWorkspaceReload(result.nextPath || '');
             return;
           }
-          if (!accept || modelDiverged) {
+          if (!keepsText && (!accept || modelDiverged)) {
             const restoredModel = await activateAndResolveModel(reviewAtClick.path, 600);
             if (restoredModel) await reloadThroughBundle(reviewAtClick.path);
           }
@@ -4374,7 +4378,6 @@
             await window.reloadActiveFileWithDiff(result.nextPath);
           } else {
             updateAiBannerVisibility();
-            restoreGlyphMargin();
           }
         } catch (error) {
           console.error('AI review decision error:', error);
@@ -4398,14 +4401,12 @@
                 await window.reloadActiveFileWithDiff(reviews[0].path);
               } else {
                 updateAiBannerVisibility();
-                restoreGlyphMargin();
               }
             } catch (refreshError) {
               console.error('AI review recovery error:', refreshError);
               currentReview = null;
               currentReviewModel = null;
               updateAiBannerVisibility();
-              restoreGlyphMargin();
             }
           }
         } finally {
@@ -4471,7 +4472,6 @@
           await window.reloadActiveFileWithDiff(nextPath);
         } else {
           updateAiBannerVisibility();
-          restoreGlyphMargin();
         }
       }
 
@@ -4501,29 +4501,34 @@
         await recoverCancelledReview(cancellation);
       };
 
+      // Another sketch took this window: nothing of the earlier one's review or history stays.
       window.resetAiReviewForProject = function () {
         renderGeneration += 1;
+        aiProjectGeneration += 1;
         workspaceReloadScheduled = false;
         currentReview = null;
         currentReviewModel = null;
+        shownReview = null;
+        conflictReview = null;
         aiHistoryBannerToken = '';
         lastAiHistoryState = null;
         aiHistoryBaselinePath = '';
         aiHistoryBaselineVersion = null;
         window.clearAiDiffHighlights();
-        restoreGlyphMargin();
         setReviewButtonsDisabled(true);
         try {
           sessionStorage.removeItem('pending_ai_review_path');
           sessionStorage.removeItem('ai_review_reload_attempted');
         } catch (error) { }
-        // Always guarantee the editor is writable after a project reset
+        // Always guarantee the editor is writable after a project reset, except
+        // while a Ghost Sketch is being saved: that save unlocks it itself.
         tabInteractionLocked = false;
         window._applyingAiReviewModelUpdate = false;
-        if (window.editorInstance) {
+        if (window.editorInstance && !Object.hasOwn(window, '__mcuGhostReadOnly')) {
           window.editorInstance.updateOptions({ readOnly: false });
         }
-        setTimeout(resumePendingReview, 300);
+        // The new sketch's own review, once its tabs are there to show it.
+        setTimeout(() => Promise.resolve(window.waitForProjectLoad?.()).then(resumePendingReview, resumePendingReview), 300);
       };
 
       // Emergency unlock callable from Python via runJavaScript('window.unlockEditorNow()')
@@ -4834,6 +4839,13 @@
         const orderedFiles = files.slice().sort((a, b) => {
           return a.path === activePath ? -1 : b.path === activePath ? 1 : 0;
         });
+        // An open tab's own text, unsaved changes included. Reading its file instead would tell the
+        // app that the tab holds what is on the disk now.
+        const openText = path => {
+          const open = window.__mcuProjectFileStore?.list()
+            .find(item => window.projectPathKey(item.path) === window.projectPathKey(path));
+          return open && !open.model.isDisposed() ? open.model.getValue() : null;
+        };
         const esc = word.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
         const macroPattern = new RegExp('#\\s*define\\s+' + esc + '(?:\\(([^)]*)\\))?\\s*(.*)', 'i');
         const typePattern = '((?:(?:const|static|volatile|extern|inline|constexpr|unsigned|signed|long|short)\\s+)*[a-zA-Z_]\\w*(?:::[a-zA-Z_]\\w*)?(?:\\s*[*&])*)';
@@ -4844,6 +4856,8 @@
           let content = '';
           if (file.path === activePath && activeModel) {
             content = activeModel.getValue();
+          } else if (openText(file.path) !== null) {
+            content = openText(file.path);
           } else if (api) {
             try {
               const result = await api.read_file(file.path);

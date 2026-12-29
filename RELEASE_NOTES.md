@@ -360,7 +360,10 @@ them, see the [README](README.md).
   lines around them. A changed line no longer has a red underline; its
   original text is in its hover. The counts use the same green, blue and red.
   With several changes in a file, Accept takes
-  the one shown (1/3, then 2/3, then 3/3) and Reject drops the rest; or they are
+  the one shown (1/3, then 2/3, then 3/3) and Reject drops the rest. Where you
+  have unsaved text in the same file, Accept takes the AI's code and Reject keeps
+  yours; no save and no Compile puts your text over the AI's before you decide.
+  Undo AI belongs to the sketch it was made in. The edits can also be
   accepted as they arrive with Settings → AI
   Assistant → Auto Mode, also when several arrive at once. In Auto Mode the
   review bar stays hidden and edits are not colored on every desktop OS; the

@@ -113,6 +113,8 @@ class StorageFlowChecks(unittest.TestCase):
                  "save_file", "_get_jobs", "_detect_sketch_baud_rate", "_build_identity", "_target_identity"}
         cls.body = [node for node in cls.body if isinstance(node, ast.FunctionDef) and node.name in names]
         ram = next(node for node in tree.body if isinstance(node, ast.ClassDef) and node.name == "_SketchRAMCache")
+        texts = [node for node in tree.body if isinstance(node, ast.FunctionDef)
+                 and node.name in {"_editor_text_key", "_text_digest", "_note_editor_text", "_holds_unseen_edit"}]
         self.ns = dict(Path=Path, os=os, sys=sys, time=time, json=json, hashlib=hashlib,
                        datetime=datetime, shutil=shutil, threading=threading, re=re,
                        ensure_file_writable=Mock(), ensure_hidden_read_first_md=Mock(),
@@ -124,7 +126,7 @@ class StorageFlowChecks(unittest.TestCase):
                        retry_transient_file_operation=lambda operation, **_: operation(),
                        project_source_path=project_source_path,
                        load_gui_config=lambda: {}, get_optimal_compiler_jobs=Mock(return_value=2))
-        exec(compile(ast.Module(body=[ram, cls], type_ignores=[]), "isolated_storage_backend", "exec"), self.ns)
+        exec(compile(ast.Module(body=[ram, *texts, cls], type_ignores=[]), "isolated_storage_backend", "exec"), self.ns)
         api = self.ns["MCUWebBackendAPI"]()
         self.ns["_sketch_ram_cache"] = self.ns["_SketchRAMCache"]()
         api.sketch_dir_path = self.root

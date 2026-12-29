@@ -778,14 +778,18 @@ class ControlChecks(unittest.TestCase):
         self.backend.is_busy = False
 
         self.backend.upload_sketch.side_effect = None  # The backend paused it for unreviewed AI edits.
-        self.backend.ai_review_manager = SimpleNamespace(has_any_pending_ai_edits=lambda: True,
-                                                         get_ai_edit_reviews=lambda: [{}, {}])
+        review = SimpleNamespace(has_any_pending_ai_edits=lambda: True, get_ai_edit_reviews=lambda: [{}, {}])
+        self.backend.ai_review_manager = review
+        save_all = window._editor_panel.trigger_save_all
+        save_all.reset_mock()
         toolbar.press("upload", answers.append)
-        window._editor_panel.trigger_save_all.call_args.kwargs["callback"]()
         self.backend.upload_sketch.assert_called_once()
         self.assertIn("accepts or declines the 2 pending AI edits", answers[-1])
+        # An action that waits for the review saves nothing: open text could go over the AI's edit.
+        save_all.assert_not_called()
+        review.has_any_pending_ai_edits = lambda: False
         toolbar.press("compile", answers.append)
-        window._editor_panel.trigger_save_all.call_args.kwargs["failure_callback"]()
+        save_all.call_args.kwargs["failure_callback"]()
         self.assertIn("could not save the sketch", answers[-1])
 
         self.question.reset_mock()
@@ -973,7 +977,11 @@ class ControlChecks(unittest.TestCase):
             with self.subTest(port=port):
                 controls.port_combo.addItem(port, port)
                 controls.on_port_selected({"port": port})  # The backend confirms the pick.
-                QTest.qWait(10)
+                # A timer lays the bar out again; the first time takes longer on a slow Windows computer.
+                for _wait in range(100):
+                    QTest.qWait(10)
+                    if controls.upload_speed_combo.isVisibleTo(controls) is shown:
+                        break
                 self.assertEqual(controls.port_combo.currentData(), port)
                 self.assertEqual(controls.upload_speed_combo.isVisibleTo(controls), shown,
                                  "A Wi-Fi (OTA) upload has no serial speed")

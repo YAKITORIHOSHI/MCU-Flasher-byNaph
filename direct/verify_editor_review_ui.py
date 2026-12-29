@@ -181,7 +181,7 @@ SNAPSHOT = r"""
   const editor = window.editorInstance, model = editor.getModel();
   const byId = id => document.getElementById(id);
   const ai = model.getAllDecorations().filter(d =>
-    [d.options.className,d.options.inlineClassName,d.options.glyphMarginClassName,
+    [d.options.className,d.options.inlineClassName,
       d.options.linesDecorationsClassName].some(v => String(v || '').includes('ai-edit-')));
   const banner = byId('ai-diff-banner'), toggle = byId('ai-banner-toggle');
   return {
@@ -204,8 +204,8 @@ SNAPSHOT = r"""
     undo:{disabled:byId('ai-history-undo').disabled,display:byId('ai-history-undo').style.display},
     redo:{disabled:byId('ai-history-redo').disabled,display:byId('ai-history-redo').style.display},
     decorations:ai.map(d => ({id:d.id,range:d.range,className:d.options.className,
-      inline:d.options.inlineClassName,gutter:d.options.glyphMarginClassName,
-      edge:d.options.linesDecorationsClassName,ruler:d.options.overviewRuler?.color})),
+      inline:d.options.inlineClassName,gutter:d.options.linesDecorationsClassName,
+      ruler:d.options.overviewRuler?.color})),
     pending:window.__reviewFixture.reviews.map(r => r.revision),
     calls:window.__reviewFixture.calls.filter(c => ['read_file','save_file','run_action','accept_ai_edit','reject_ai_edit'].includes(c.method))
   };
@@ -1123,7 +1123,7 @@ class EditorReviewChecks(unittest.TestCase):
               const line=document.createElement('span');line.className=removed.options.className;
               document.querySelector('.monaco-editor').appendChild(line);const lineStyle=getComputedStyle(line);
               const result={solid:getComputedStyle(document.body).getPropertyValue('--diff-remove-solid').trim(),
-                ruler:removed.options.overviewRuler.color,gutter:removed.options.glyphMarginClassName||'',
+                ruler:removed.options.overviewRuler.color,gutter:removed.options.linesDecorationsClassName||'',
                 bg:lineStyle.backgroundColor,boundaryWidth:lineStyle.borderBottomWidth,
                 zoneText:zone?.textContent,zoneShadow:zone?getComputedStyle(zone).boxShadow:'',
                 marginColor:margin?getComputedStyle(margin).color:'',marginText:margin?.textContent,
@@ -1167,8 +1167,8 @@ class EditorReviewChecks(unittest.TestCase):
         result = self.js(r"""(() => {
           const editor=window.editorInstance,model=editor.getModel();
           const ranges=() => model.getAllDecorations()
-            .filter(d => String(d.options.glyphMarginClassName||'').startsWith('ai-edit-'))
-            .map(d => ({kind:d.options.glyphMarginClassName,range:d.range}))
+            .filter(d => String(d.options.linesDecorationsClassName||'').startsWith('ai-edit-'))
+            .map(d => ({kind:d.options.linesDecorationsClassName,range:d.range}))
             .sort((a,b) => a.kind.localeCompare(b.kind));
           const original=ranges();
           model.applyEdits([{range:new monaco.Range(1,1,1,1),text:'// unsaved inserted first line\n// unsaved inserted second line\n'}]);

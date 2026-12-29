@@ -23,7 +23,9 @@ never open windows on a desktop.
 
 New in the sweep: `verify_port_replug` (hotplug, handle ownership and noise),
 `verify_board_labels`, `verify_windows_components` (mocked hosts; native Windows
-prompts stay unverified until seen there), `verify_ai_revert` (owned sketches only)
+prompts stay unverified until seen there), `verify_ai_revert` (owned sketches only),
+`verify_ai_sketch_switch` (AI history, reviews and saves with the real editor page, backend and
+edit watcher; a plain write from outside stands in for the assistant)
 and `verify_ai_agents` (files and fake installers; never a real download or sign-in;
 `internet_available` is patched), plus `verify_bootstrap_recovery` (a disposable store under
 `temp/`: interrupted preparations, leftover children, staged board cores),

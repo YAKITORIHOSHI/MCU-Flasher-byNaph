@@ -402,6 +402,8 @@ class AIReviewManager:
         self._change_group = ""
         self._change_group_time = 0.0
         self.history_changed_callback = None
+        # The editor page's review and history bar belong to one sketch.
+        self.project_bound_callback: Optional[Callable[[], None]] = None
         # Immutable copies published under the lock after every mutation. GUI
         # reads (review lists, pending checks, AI Changes) use these and never
         # wait for a watcher scan, a diff or a journal write holding the lock.
@@ -496,8 +498,10 @@ class AIReviewManager:
             rebinding = self._ai_review_state_path is not None and self.project_dir == resolved
             self.project_dir = resolved
             self._pending_ai_edits = {}
-            self._ai_decision_history = []
-            self._ai_decision_redo = []
+            if not rebinding:
+                # Undo AI and Redo AI belong to the sketch they were made in.
+                self._ai_decision_history = []
+                self._ai_decision_redo = []
             self._ai_changes = []
             self._change_sizes = {}
             self._change_group = ""
@@ -526,6 +530,8 @@ class AIReviewManager:
             dismissed = [] if rebinding else list(self._dismissed_on_load)
             backup = self._ai_backup_store
 
+        self._project_bound()
+
         if old_backup:
             try:
                 old_backup.shutdown(timeout=0.8)
@@ -545,6 +551,19 @@ class AIReviewManager:
                                         "undoContent": payload.get("beforeContent", "")})
                 except Exception:
                     pass
+
+    def _project_bound(self) -> None:
+        if callable(self.project_bound_callback):
+            try:
+                self.project_bound_callback()
+            except RuntimeError:
+                pass  # The window is closing.
+
+    def forget_decisions(self) -> None:
+        """A Cloud pull replaced the sources: Undo AI would put text from before it over them."""
+        with self._pending_ai_lock:
+            self._ai_decision_history, self._ai_decision_redo = [], []
+        self._project_bound()
 
     def _ai_review_backup_path(self) -> Optional[Path]:
         sp = self._ai_review_state_path
@@ -1047,6 +1066,15 @@ class AIReviewManager:
         with self._pending_ai_lock:
             return self._ai_review_journal_error
 
+    def _holds_text_before_edit(self, target: Path, payload: dict) -> bool:
+        """Whether the file lost the AI's text to the one it had before, not to newer changes."""
+        before = {payload.get("beforeContent", ""), payload.get("originalContent", payload.get("beforeContent", ""))}
+        try:
+            text = self._read_text_exact(target)
+        except OSError:
+            return False
+        return text != payload.get("content", "") and text in before
+
     def _resolve_ai_edit(self, path: str, revision: str, accept: bool, change: Optional[int] = None) -> dict:
         key = self._path_key(path)
         with self._pending_ai_lock:
@@ -1088,6 +1116,12 @@ class AIReviewManager:
                 # The last change: the whole edit is accepted below.
 
             target = Path(payload["path"])
+            if accept and payload.get("afterExists", True) and self._holds_text_before_edit(target, payload):
+                # An earlier text was saved over the AI's: accepting puts the edit back into the file.
+                try:
+                    self._write_text_atomic(target, payload.get("content", ""))
+                except Exception as exc:
+                    return {"success": False, "error": f"Could not write the AI edit to the file: {exc}"}
             if not accept:
                 try:
                     if bool(payload.get("beforeExists", True)):
@@ -1495,6 +1529,7 @@ class AIEditWatcher(QObject):
     """
     ai_edit_detected = Signal(str, str, str, bool, bool)  # (path, before, after, before_exists, after_exists)
     simulator_saved = Signal(str, str, bool, bool)        # (path, after, before_exists, after_exists)
+    ai_edit_cancelled = Signal(str, bool)                 # (path, exists): the file is back to what it was
     _scan_finished = Signal(object)
 
     SKETCH_EXTS = {".ino", ".cpp", ".c", ".h", ".hpp", ".s", ".py", ".txt", ".md"}
@@ -1633,6 +1668,14 @@ class AIEditWatcher(QObject):
             else:
                 self._baseline_mtimes[key] = self._signature(stat)
                 self._baseline_contents[key] = saved_content
+
+    def knows_text(self, path: str | Path, text: str) -> bool:
+        """False while ``path`` holds an edit made outside the editor that is not in review yet."""
+        with self._lock:
+            if self._closed or not self._baseline_ready:
+                return True  # Nothing is compared, so no review will follow.
+            known = self._baseline_contents.get(AIReviewManager._path_key(path))
+            return known is None or (known == text and not self._scan_running)
 
     @contextmanager
     def user_file_operation(self, *paths):
@@ -1848,6 +1891,7 @@ class AIEditWatcher(QObject):
             else:
                 eligible.remove(event)
                 simulator.append(event)
+        cancelled = []
         # Journal I/O is rare, but must also stay off the GUI thread. The
         # manager checks the captured project atomically with journal mutation.
         for key, *event in eligible:
@@ -1865,9 +1909,11 @@ class AIEditWatcher(QObject):
             result = self.review_manager.queue_ai_edit_snapshot(
                 *event, expected_project=project, expected_valid=still_valid,
                 prompt_context=event_contexts.get(key))
-            if result and result != "cancelled":
+            if result == "cancelled":
+                cancelled.append((key, event[0], event[4]))
+            elif result:
                 published.append((key, *event))
-        return {"generation": generation, "events": published, "simulator": simulator,
+        return {"generation": generation, "events": published, "simulator": simulator, "cancelled": cancelled,
                 "files": [str(path) for path in watched], "save_versions": versions}
 
     def _finish_scan(self, result) -> None:
@@ -1893,6 +1939,8 @@ class AIEditWatcher(QObject):
                                         != self._save_versions.get(key, 0))
                 if not saved_since_scan:
                     self.ai_edit_detected.emit(*event)
+            for _key, path, exists in result.get("cancelled", []):
+                self.ai_edit_cancelled.emit(path, exists)
             for key, path, _before, after, existed, exists in result.get("simulator", []):
                 self.simulator_saved.emit(path, after, existed, exists)
             self._timer.setInterval(self._settle_interval if settling else self._idle_interval)

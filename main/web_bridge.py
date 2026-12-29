@@ -422,6 +422,32 @@ class _SketchRAMCache:
 _sketch_ram_cache = _SketchRAMCache()
 
 
+def _editor_text_key(path: str | Path) -> str:
+    return os.path.normcase(str(Path(path).resolve()))
+
+
+def _text_digest(text: str) -> bytes:
+    return hashlib.sha256(text.encode("utf-8", "replace")).digest()
+
+
+def _note_editor_text(api, path: str | Path, text: str) -> None:
+    """Remember which text on the disk the editor's buffer of ``path`` comes from."""
+    vars(api).setdefault("_editor_texts", {})[_editor_text_key(path)] = _text_digest(text)
+
+
+def _holds_unseen_edit(api, target: Path, previous: bytes) -> bool:
+    """Whether the disk holds an AI edit that the editor's buffer of ``target`` does not come from.
+
+    Files the app writes itself, or a change the watcher already knows, never block a save."""
+    loaded = getattr(api, "_editor_texts", {}).get(_editor_text_key(target))
+    text = previous.decode("utf-8", errors="replace")
+    if loaded is None or loaded == _text_digest(text):
+        return False
+    manager, watcher = getattr(api, "ai_review_manager", None), getattr(api, "ai_watcher", None)
+    return bool((manager and manager.has_pending_ai_edit(str(target)))
+                or (watcher and not watcher.knows_text(target, text)))
+
+
 def _rename_entry(source: Path, target: Path) -> None:
     """Rename ``source`` to ``target``, which must not exist except as ``source`` in other letter case."""
     from src.modules.file_access import rename_exclusive
@@ -548,6 +574,7 @@ class MCUWebBackendAPI:
 
         self.active_file_path: Optional[str] = None
         self.modified_files: dict[str, bool] = {}
+        self._editor_texts: dict[str, bytes] = {}  # path -> digest of the disk text its editor buffer comes from
         self._cloud_project_link = None
         self._cloud_sketch_service = None
         self._cloud_project_operation = False
@@ -653,8 +680,10 @@ class MCUWebBackendAPI:
         from main.core.ai_review import AIReviewManager, AIEditWatcher
         self.ai_review_manager = AIReviewManager(self.sketch_dir_path)
         self.ai_review_manager.history_changed_callback = self._on_ai_changes_updated
+        self.ai_review_manager.project_bound_callback = self._on_ai_project_bound
         self.ai_watcher = AIEditWatcher(self.sketch_dir_path, self.ai_review_manager)
         self.ai_watcher.ai_edit_detected.connect(self._on_ai_edit_detected)
+        self.ai_watcher.ai_edit_cancelled.connect(self._on_ai_edit_cancelled)
         self.ai_watcher.has_unsaved_changes = self._file_has_unsaved_changes
         self.ai_watcher.simulator_saved.connect(self._on_simulator_saved)
 
@@ -662,6 +691,19 @@ class MCUWebBackendAPI:
         bus = self._get_qt_signals()
         if bus is not None and hasattr(bus, "ai_changes_updated"):
             bus.ai_changes_updated.emit()
+
+    def _on_ai_project_bound(self) -> None:
+        """Another sketch took this window: its editor bar drops the earlier sketch's review and history."""
+        bus = self._get_qt_signals()
+        if bus is not None and hasattr(bus, "ai_project_bound"):
+            bus.ai_project_bound.emit()
+
+    def _on_ai_edit_cancelled(self, path: str, exists: bool) -> None:
+        """The AI put the file back as it was: its review ends, and the open tab shows the file again."""
+        _sketch_ram_cache.invalidate(Path(path))
+        bus = self._get_qt_signals()
+        if bus is not None and hasattr(bus, "ai_review_cancelled"):
+            bus.ai_review_cancelled.emit(path, exists)
 
     def _on_ai_edit_detected(
         self,
@@ -1526,13 +1568,19 @@ class MCUWebBackendAPI:
             p = Path(file_path).resolve()
             content = _sketch_ram_cache.get_content(p)
             if content is not None:
+                _note_editor_text(self, p, content)
                 return {"content": content, "success": True}
             with open(p, "r", encoding="utf-8", errors="replace", newline="") as f:
                 content = f.read()
             _sketch_ram_cache.set_content(p, content)
+            _note_editor_text(self, p, content)
             return {"content": content, "success": True}
         except Exception as e:
             return {"content": f"/* Error reading file: {e} */", "error": str(e), "success": False}
+
+    def note_editor_text(self, file_path: str | Path, text: str) -> None:
+        """The editor's buffer of this file now starts from ``text``, which is what the disk holds."""
+        _note_editor_text(self, file_path, text)
 
     def save_file(self, file_path: str, content: str) -> dict[str, Any]:
         """Save text content safely to a sketch file."""
@@ -1549,10 +1597,15 @@ class MCUWebBackendAPI:
                 previous = retry_transient_file_operation(p.read_bytes, attempts=6, delay=0.08)
             except FileNotFoundError:
                 previous = None
+            if previous is not None and previous != encoded and _holds_unseen_edit(self, p, previous):
+                return {"success": False, "conflict": True, "error": (
+                    f"Not saved: {p.name} holds an AI edit that is not in this text. In the AI Review bar, Accept takes "
+                    "the AI edit and Reject keeps your text. Then save again.")}
             if previous != encoded:
                 ensure_file_writable(p)
                 write_source_text(p, content, expected=previous)
             _sketch_ram_cache.set_content(p, content)
+            _note_editor_text(self, p, content)
             # The editor marks buffers dirty by its own path spelling, which a
             # network share may resolve differently; clear every spelling.
             for key in {str(file_path), str(p)}:
@@ -1575,6 +1628,9 @@ class MCUWebBackendAPI:
         """Forget in-memory source copies after a confirmed cloud Pull."""
         _sketch_ram_cache.invalidate()
         self.modified_files.clear()
+        manager = getattr(self, "ai_review_manager", None)
+        if manager:
+            manager.forget_decisions()
 
     def mark_modified(self, file_path: str, is_modified: bool = True):
         """Track dirty state of files."""
@@ -2852,6 +2908,13 @@ class MCUWebBackendAPI:
         for changed in (target, old_file):
             if changed is not None:
                 _sketch_ram_cache.invalidate(changed)
+        if old_file is not None:
+            texts = getattr(self, "_editor_texts", {})
+            loaded = texts.pop(_editor_text_key(old_file), None)
+            if loaded is not None:
+                texts[_editor_text_key(target)] = loaded
+        if content is not None:
+            _note_editor_text(self, target, content)  # The open tab takes this text without reading the file.
         self._project_files_revision = getattr(self, "_project_files_revision", 0) + 1
         self.update_skip_compile_availability()
         payload = {
@@ -3348,6 +3411,7 @@ class MCUWebBackendAPI:
         else:
             self.active_file_path = files[0]["path"] if files else ""
         self.modified_files.clear()
+        self._editor_texts = {}
 
         payload = {
             "path": str(p),
@@ -3665,6 +3729,9 @@ class MCUWebBackendAPI:
             self._cloud_project_link = None
             self.active_file_path = mapping.get(self.active_file_path, "")
             self.modified_files = {mapping[path]: dirty for path, dirty in self.modified_files.items() if path in mapping}
+            loaded = getattr(self, "_editor_texts", {})
+            moved = {_editor_text_key(before): _editor_text_key(after) for before, after in mapping.items()}
+            self._editor_texts = {after: loaded[before] for before, after in moved.items() if before in loaded}
             _sketch_ram_cache.invalidate()
             files = self.get_project_files()
             if not self.active_file_path:

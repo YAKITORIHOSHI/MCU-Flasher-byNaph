@@ -69,6 +69,39 @@ byte positions in `desktop/native-ui/src/workspace_icon.rs`). After a change reb
 called after its contents (`start_menu.local_icon`). Verify with `verify_ubuntu_launcher.py`, `verify_start_menu.py`,
 `verify_controls.py` and `verify_monitor_matrix.py`.
 
+## December 29: AI review and history across sketches, one sign per changed line
+
+**One sketch's AI history never shows in another** (owner: "I generate a new ghost sketch using 'This Window' and the
+Assistant History were still present, remove it"). The editor page outlives the sketch, so it has to be told:
+`AIReviewManager.bind_project` calls `project_bound_callback` -> `signals.ai_project_bound` -> `window.resetAiReviewForProject`,
+for every way a sketch takes the window (Ghost Sketch, open, rename, Cloud, a saved Ghost). The refactor that dropped this
+call left the old bar up with an Undo AI that had nothing to undo. Binding the *same* sketch again keeps Undo and Redo; its AI Changes
+cards and an undecided review come back whenever it is opened. A confirmed Cloud pull calls `forget_decisions`: Undo AI
+would write older text over the pulled files. The reset must not unlock the editor while `__mcuGhostReadOnly` exists: that
+lock belongs to the Ghost Sketch's save. An edit the AI takes back itself goes `ai_edit_cancelled` -> `signals.ai_review_cancelled` ->
+`onAiReviewCancelled`, which closes the bar and reads the file into its tab again.
+
+**Unsaved text never goes over an AI edit it does not hold** (owner's second report: the review counted the AI's lines while
+the editor still showed the empty sketch). The tab was marked as changed with only the starter in it, the assistant pressed
+Compile, and Compile's save put the starter over the AI's file.
+- `MCUWebBackendAPI.save_file` refuses with `conflict: True` when the disk holds an AI edit, in review or not yet seen by the
+  watcher (`AIEditWatcher.knows_text`), and the buffer does not come from that text. `note_editor_text` keeps a digest of the text
+  each tab was loaded with. Whatever puts disk text into a tab without `read_file` must call it, and nothing may call
+  `read_file` just to look: `findProjectSymbol` reads open tabs from their models. Files the app writes itself never block a save.
+- `editor_saves.js` saves the other files, then reports the refused one. Compile and Upload save nothing while a review
+  waits, because they are held anyway.
+- Unsaved text equal to the file's text before the edit counts as unchanged, so the AI's code replaces it at once. Other unsaved
+  text is a conflict: Accept takes the AI edit, Reject keeps the user's text in the tab, still unsaved, as in Lite.
+- `_resolve_ai_edit` writes the AI's text on Accept when the file holds the earlier text again. `reloadActiveFileWithDiff` draws the
+  recorded marks only on the AI's own text; any other text gets a line diff of its own.
+
+**One sign per changed line** (owner: "Isn't the sign was too redundant there was already '+' on the other side and another one
+on the front?"). `+`, `~` and `−` stand between the line number and the code (`linesDecorationsClassName`), those of removed lines
+too (`removedSignLeft`). The glyph margin stays off, so the code no longer moves sideways when a review shows, and the original
+text's hover is on the line number (`lineNumberHoverMessage`). Lite always had one sign; AI Changes has none.
+Verify `verify_ai_sketch_switch.py` (real page, backend and watcher), `verify_ai_diff_colors.py`, `verify_editor_review_ui.py`,
+`verify_controls.py`.
+
 ## December 28: the app's own title bars, AI CLI updates and uninstalls, administrator rights, new logos
 
 **No system title bar on any window** (owner, December 27: "Time to get rid of this, make the MCU Flasher MAIN/LITE and
@@ -431,7 +464,7 @@ libraries ship picks the one whose name spells it (`Adafruit_NeoPixel.h` -> Adaf
   `flavour_text(state)`; a change raises a notification. Refused while compiling/uploading and for MicroPython.
   Lite has no AI buttons; it reads the same flavour.json. Verify `verify_build_console.py` (AIButtonChecks).
 - AI review colors (src/editor/index.html): light tints (.16) of `--diff-add/modify/remove-*`; modified lines
-  blue, no red underline (the original text is the glyph hover and a hover-only decoration). A pure removal is a
+  blue, no red underline (the original text is the line number's hover and a hover-only decoration). A pure removal is a
   red Monaco view zone with the original lines (`removedZonesByModel`, `renderRemovedZones`, marginDomNode
   markers), anchored by index to its `ai-edit-removed-anchor-line` decoration, redrawn on model change and
   content change, cleared with the decorations. Verify `verify_ai_diff_colors.py`, `verify_editor_review_ui.py`.
@@ -2144,7 +2177,7 @@ setup, downloader and editor fixtures. Windows Qt ranges and native Ubuntu at
   and compact navigation/metadata for narrow or short editor viewports, retaining
   tooltips, accessible action names and every decision/history control. Verify
   real review/history actions and long labels at 100–200% renderer zoom.
-  Retain pending decisions, history actions, decorations, glyphs and read-only
+  Retain pending decisions, history actions, decorations, signs and read-only
   state, remembering history visibility in sessionStorage across renderer reloads.
   A newly pending AI edit must reopen its Accept/Reject review bar so a decision
   never depends on finding a hidden toggle.

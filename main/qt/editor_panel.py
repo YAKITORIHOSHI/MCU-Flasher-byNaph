@@ -796,6 +796,9 @@ class EditorBridgeAPI(QObject):
         if self._backend and hasattr(self._backend, "ai_review_manager") and self._backend.ai_review_manager:
             res = self._backend.ai_review_manager.reject_ai_edit(p_str, rev_str)
             if res.get("success"):
+                note_text = getattr(self._backend, "note_editor_text", None)
+                if callable(note_text) and res.get("beforeExists", True):
+                    note_text(p_str, str(res.get("appliedContent", "")))  # Unsaved text kept here starts from it.
                 if hasattr(self._backend, "ai_watcher") and self._backend.ai_watcher:
                     self._backend.ai_watcher.note_user_save(p_str, res.get("appliedContent"))
                 try:
@@ -1458,8 +1461,12 @@ class MonacoEditorPanel(QWidget):
             sig_bus.ai_review_requested.connect(self.trigger_ai_review)
         if hasattr(sig_bus, "ai_review_resolved"):
             sig_bus.ai_review_resolved.connect(self._on_ai_review_resolved)
+        if hasattr(sig_bus, "ai_review_cancelled"):
+            sig_bus.ai_review_cancelled.connect(self._on_ai_review_cancelled)
         if hasattr(sig_bus, "ai_edits_reverted"):
             sig_bus.ai_edits_reverted.connect(self._on_ai_edits_reverted)
+        if hasattr(sig_bus, "ai_project_bound"):
+            sig_bus.ai_project_bound.connect(self._on_ai_project_bound)
 
     @Slot(bool)
     def set_auto_pairs(self, enabled: bool) -> None:
@@ -1476,6 +1483,16 @@ class MonacoEditorPanel(QWidget):
         self._view.page().runJavaScript(
             "if (typeof window.unlockEditorNow === 'function') { window.unlockEditorNow(); }"
         )
+
+    @Slot(str, bool)
+    def _on_ai_review_cancelled(self, path: str, exists: bool) -> None:
+        """The AI took its edit back before a decision: the bar closes and the tab reads the file again."""
+        self._view.page().runJavaScript(f"window.onAiReviewCancelled?.({json.dumps(path)}, {json.dumps(exists)})")
+
+    @Slot()
+    def _on_ai_project_bound(self) -> None:
+        """The page outlives a sketch: its bar starts over with the reviews and history of the one open now."""
+        self._view.page().runJavaScript("window.resetAiReviewForProject?.()")
 
     @Slot(list)
     def _on_ai_edits_reverted(self, files: list) -> None:
