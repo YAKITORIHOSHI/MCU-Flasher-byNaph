@@ -25,15 +25,18 @@ os.environ["MCU_SIM_EDITOR"] = "plain"
 os.environ["MCU_SIM_GPU"] = "any"  # software counts as a graphics card here
 sys.path[:0] = [str(Path(__file__).resolve().parent), str(Path(__file__).resolve().parents[1])]
 
-from PySide6.QtCore import QByteArray, QEventLoop, QPoint, QPointF, QSettings, Qt, QTimer
+from PySide6.QtCore import QByteArray, QDate, QEventLoop, QPoint, QPointF, QRectF, QSettings, Qt, QTimer
 from PySide6.QtGui import QImage, QRhiDriverInfo
 from PySide6.QtTest import QTest
-from PySide6.QtWidgets import QApplication
+from PySide6.QtWidgets import QApplication, QCheckBox
 
 from gui import map_surface, theme
-from gui.main_window import MainWindow
+from gui.about import show_about
+from gui.canvas_items import BitTrain
+from gui.main_window import CARD_RESTS, MainWindow
 from gui.map_surface import SHADERS, MapSurface
 from gui.projects import new_project
+from sim.parts import CATALOG
 from sim.pinhub import MCU
 from test_wiring import close_fixture
 
@@ -52,11 +55,14 @@ def until(ready, seconds=8) -> None:
 
 
 def compare(window, step) -> None:
-    """Both ways to draw the same moment. A charge between two pixels is smoothed in a slightly different way."""
+    """Both ways to draw the same moment. The card smooths edges in a slightly different way."""
     view = window.view
     wait(60)
+    until(lambda: view._surface is None or view._surface.settled)
+    assert view._surface is not None, (step, window.drawn_by)
+    assert not view._surface.odd, (step, "these are drawn as pictures instead of shapes", view._surface.odd)
     card = view._surface.grabFramebuffer().convertToFormat(QImage.Format.Format_RGB888)
-    surface, view._surface = view._surface, None
+    surface, view._surface, view._pictured = view._surface, None, None
     try:
         surface.hide()
         other = view.viewport().grab().toImage().convertToFormat(QImage.Format.Format_RGB888)
@@ -95,6 +101,156 @@ def check_choice() -> None:
     print("The real graphics card is chosen behind one that only pretends")
 
 
+def alive(engine) -> None:
+    """The circuit of these pictures runs without its thread, so nothing changes between the two ways to draw it."""
+    engine.set_live(True)
+    engine.set_live = lambda _live: None
+
+
+def check_every_part(window) -> None:
+    """Each kind of part draws itself on the card with shapes, plain, turned, chosen and broken."""
+    view, scene = window.view, window.scene
+    x = y = high = 0
+    for kind in CATALOG:
+        item = scene.part_items[window._add_part(kind, QPointF(0, 0))]
+        room = item.footprint()
+        if x + room.width() > 5200:
+            x, y, high = 0, y + high + 40, 0
+        item.setPos(x - room.x(), y - room.y() + 700)
+        x, high = x + room.width() + 30, max(high, room.height())
+    items = list(scene.part_items.values())
+    scene.clearSelection()
+    view.frame_board()
+    compare(window, "every part")
+    for number, item in enumerate(items):
+        item.setRotation(item.TURN * (1 + number % 3))
+        item.set_mirrored(number % 5 == 0)
+    compare(window, "every part, turned")
+    for number, item in enumerate(items):
+        item.setSelected(True)
+        item.set_stress(.6 if number % 2 else 0, number % 4 == 0)
+    compare(window, "every part, chosen")
+    view.resetTransform()
+    view.scale(1.3, 1.3)
+    for number in range(0, len(items), 12):
+        view.centerOn(items[number])
+        compare(window, f"near {items[number].part.KIND}")
+    scene.clearSelection()
+    for uid in list(scene.part_items):
+        scene.remove_part(uid)
+    until(lambda: not scene.part_items)
+
+
+def check_live_parts(window) -> None:
+    """"As for GPU it can be used on the TFT or OLED display": the glass comes from the memory of the display, and lights and
+    motors change nothing but a few numbers."""
+    view, scene = window.view, window.scene
+    glass = bytes((7 * number ^ number >> 5) % 256 for number in range(2 * 240 * 320))
+    states = [("oled", {"on": True, "fb": glass[:1024], "height": 64}), ("oled", {"on": True, "fb": glass[:512], "height": 32, "invert": True}),
+              ("tft-gmt130", {"on": True, "light": .6, "version": 9}), ("tft-touch", {"on": True, "light": 1.0, "version": 9}),
+              ("lcd", {"on": True, "powered": True, "light": .8, "contrast": .9, "grid": [list(b"Hello world 123 "), list(b"gjpqy {}~ %&@ ")],
+                       "cursor": (0, 2), "cursor_on": True}),
+              ("led", {"display_brightness": .5}), ("servo", {"angle": 33}), ("dc-motor", {"angle": 77, "rpm": 5000}), ("stepper", {"angle": 50}),
+              ("neopixel-ring-12", {"colors": glass[:36]}), ("light-bulb", {"light": .7}), ("buzzer", {"active": True, "frequency": 1200}),
+              ("vibration-motor", {"shake": .7}), ("seven-segment", {"segments": (1, .5, 1, 0, .2, 1, 1, 1)})]
+    items = []
+    for number, (kind, state) in enumerate(2 * states):
+        item = scene.part_items[window._add_part(kind, QPointF(320 * (number % 7), 500 + 480 * (number // 7)))]
+        real = item.part.state()
+        item.part.state = lambda real=real, state=state: {**real, **state}
+        item.part.picture = lambda item=item: glass[:2 * item.part.COLUMNS * item.part.GLASS]
+        if number >= len(states):
+            item.setRotation(90)
+        item.refresh()
+        items.append(item)
+    scene.clearSelection()
+    view.frame_board()
+    compare(window, "in a run")
+    for item in items[::3]:
+        view.resetTransform()
+        view.scale(2.4, 2.4)
+        view.centerOn(item)
+        compare(window, f"{item.part.KIND} from near")
+    assert items[0].GLASS == type(items[0]).GLASS == QRectF(18, 40, 128, 64), "a turned display does not shrink the glass"
+    view.frame_board()
+
+    # What moves is a few bytes for the card. Nothing else is painted for it, and moving or zooming the map paints nothing at all.
+    surface = view._surface
+    wait(60)
+    until(lambda: surface.settled)
+    painted, real = [], MapSurface._paint
+    with patch.object(MapSurface, "_paint", lambda self, item: (painted.append(item), real(self, item))):
+        for step in range(5):
+            view._pan_by(QPoint(8, -5))
+            wait(30)
+        assert not painted, "a moved map is painted anew"
+        view.zoom(1)
+        wait(30)
+        assert not painted, "a zoom does not wait for texts"
+        wait(60)
+        until(lambda: surface.settled)
+        painted.clear()
+        items[5].part.state = lambda real=items[5].part.state(): {**real, "display_brightness": .9}
+        items[5].refresh()
+        wait(60)
+        assert set(painted) == {items[5]}, "one light paints one part"
+    for uid in list(scene.part_items):
+        scene.remove_part(uid)
+
+
+def check_charges(window) -> None:
+    """"The charge flow animation": the card moves the charges. Data wires carry the bits of their bytes, others a value."""
+    view, scene, hub = window.view, window.scene, window.engine.hub
+    display, led = window._add_part("tft-gmt130", QPointF(520, 60)), window._add_part("led", QPointF(400, -90))
+    wires = [((MCU, 13), (display, "SCK")), ((MCU, 11), (display, "SDA")), ((MCU, 10), (display, "DC")), ((MCU, "3V3"), (display, "VCC")),
+             ((MCU, "GND1"), (display, "GND")), ((MCU, 6), (led, "A")), ((led, "K"), (MCU, "GND1"))]
+    assert all(scene.wire(*ends) for ends in wires)
+    scene.clearSelection()
+    view.frame_board()
+    hub.mcu_update(10, mode="out", level=1)
+    hub.mcu_update(6, mode="out", level=0, duty=.4)
+    for elapsed in (.3, .7, 1.1, 1.13, 2.6, 7.7):
+        hub.live = True
+        hub.sent[(MCU, 13)], hub.sent[(MCU, 11)] = "10110010", f"{int(elapsed * 97) % 256:08b}"
+        scene.refresh_wires(hub, elapsed)
+        assert {type(wire._flow[0]) for wire in scene.wire_items.values() if wire._flow} == {str, BitTrain}
+        compare(window, f"charges at {elapsed} s")
+    # They go on without a new shape, until the next bit sets off.
+    surface = view._surface
+    before = bytes(surface._sheets["charges"].data)
+    hub.live = True
+    scene.refresh_wires(hub, 7.71)
+    wait(60)
+    assert before and bytes(surface._sheets["charges"].data) == before and surface._come > 0
+    for step in (-4, 9):
+        view.zoom(step)
+        compare(window, f"charges after a zoom by {step}")
+    for uid in list(scene.part_items):
+        scene.remove_part(uid)
+    view.frame_board()
+
+
+def check_starts(window) -> None:
+    """No checkbox: the card draws by itself, also for somebody who had turned it off, but not after it stopped the app twice."""
+    settings = theme.saved_settings()
+    today = QDate.currentDate()
+    for left, uses, stays in (("off", True, "starting"), ("on", True, "starting"), ("starting", True, "starting again"),
+                              ("starting again", False, "rests until " + today.addDays(CARD_RESTS).toString(Qt.DateFormat.ISODate)),
+                              ("rests until " + today.addDays(1).toString(Qt.DateFormat.ISODate), False, None),
+                              ("rests until " + today.toString(Qt.DateFormat.ISODate), True, "starting")):
+        settings.setValue("graphics_card", left)
+        with patch.object(window.view, "use_graphics_card") as use:
+            window._use_graphics_card()
+        assert use.called == uses and settings.value("graphics_card") == (stays or left), (left, use.called, settings.value("graphics_card"))
+        assert uses or "could not start" in window.drawn_by
+    with patch.dict(os.environ, MCU_SIM_GPU=""):  # this computer's card only pretends to be one
+        window._use_graphics_card()
+    assert window.view._surface is None and "no graphics card that helps" in window.drawn_by and settings.value("graphics_card") == "on"
+    box = show_about(window, window.drawn_by)
+    assert "no graphics card that helps" in box.informativeText()
+    box.close()
+
+
 def main() -> int:
     check_choice()
     assert (SHADERS / "map.vert.qsb").is_file() and (SHADERS / "map.frag.qsb").is_file()
@@ -108,18 +264,21 @@ def main() -> int:
     window.show()
     until(lambda: window.view._surface is None or window.view._surface._done)
     view, scene, engine = window.view, window.scene, window.engine
-    assert isinstance(view._surface, MapSurface), window._card_check.toolTip()
+    assert isinstance(view._surface, MapSurface), window.drawn_by
     print("drawn by", view._surface.name)
-    assert theme.saved_settings().value("graphics_card") == "on" and "drawn by" in window._card_check.toolTip()
+    assert theme.saved_settings().value("graphics_card") == "on" and "drawn by" in window.drawn_by
+    assert not [box for box in window.findChildren(QCheckBox) if "GPU" in box.text()], "\"Remove the GPU checkbox on top\""
     led, resistor = window._add_part("led", QPointF(420, -80)), window._add_part("resistor", QPointF(520, 40))
     assert all(scene.wire(*ends) for ends in (((MCU, 9), (led, "A")), ((led, "K"), (resistor, "1")), ((resistor, "2"), (MCU, "GND1"))))
     view.frame_board()
     window._ui_timer.stop()
     window._frame_timer.stop()
+    window.engine_thread.stop()
     compare(window, "circuit")
     scene.part_items[led].moveBy(30, 15)
     compare(window, "moved")
-    engine.set_live(True)
+    alive(engine)
+    engine.hub.live = True
     engine.hub.mcu_update(9, mode="out", level=1)
     for item in scene.part_items.values():
         item.refresh()
@@ -127,7 +286,7 @@ def main() -> int:
     scene.refresh_wires(engine.hub, .8)
     assert any(wire._flow for wire in scene.wire_items.values())
     compare(window, "charges")
-    assert len(view._surface._quads) > 3 * 8  # the picture, the corners and charges
+    assert view._surface._sheets["charges"].runs
     scene.refresh_stress({led: ("Burning · Overcurrent", "detail", False)}, {led: .7})
     compare(window, "warning")
     scene.refresh_stress({}, {})
@@ -136,6 +295,13 @@ def main() -> int:
     compare(window, "closer")
     window._theme_chosen("default")
     compare(window, "dark")
+    for part in (led, resistor):
+        scene.remove_part(part)
+    check_live_parts(window)
+    window._theme_chosen("light")
+    check_charges(window)
+    check_every_part(window)
+    window._theme_chosen("default")
 
     # A dragged selection shows over the map, and so does everything else that lies there.
     port, before = view.viewport(), window.grab().toImage()
@@ -154,15 +320,14 @@ def main() -> int:
     # A card that stops working leaves the drawing to the processor, and the next start looks at the card again.
     view._surface._fail("a test")
     until(lambda: view._surface is None)
-    assert not window._card_check.isChecked() and "a test" in window._card_check.toolTip()
+    assert "a test" in window.drawn_by
     assert theme.saved_settings().value("graphics_card") == "on"
     view.viewport().repaint()
     assert view.picture.pixelColor(5, 200) == view.viewport().grab().toImage().pixelColor(5, 200)
-    window._card_check.setChecked(True)
+    window._use_graphics_card()
     until(lambda: view._surface is not None and view._surface._done)
     compare(window, "again")
-    window._card_check.setChecked(False)
-    assert view._surface is None and theme.saved_settings().value("graphics_card") == "off"
+    check_starts(window)
     window._theme_chosen("light")
     close_fixture(window)
     print("The graphics card draws the same map as the processor, and the processor takes over when it fails")

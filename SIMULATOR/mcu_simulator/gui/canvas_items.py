@@ -23,6 +23,7 @@ from PySide6.QtWidgets import QGraphicsItem, QGraphicsObject
 from PySide6.QtSvg import QSvgRenderer
 
 from gui import component_art, theme
+from gui.card_painter import CHARGES
 from gui.damage_art import StressMarks
 from gui.wireless import value_text
 from gui.wire_routes import GRID, PITCH, project_on_segment, snap
@@ -115,10 +116,18 @@ def _svg_pixmap(renderer: QSvgRenderer, width: int, height: int) -> QPixmap:
 
 
 def _draw_svg(painter: QPainter, renderer: QSvgRenderer, rect: QRectF) -> None:
+    if hasattr(painter, "art"):
+        painter.art(renderer, rect, _svg_pixmap)
+        return
     resolution = _raster_resolution(painter)
     image = _svg_pixmap(renderer, math.ceil(rect.width() * resolution), math.ceil(rect.height() * resolution))
     painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
     painter.drawPixmap(rect, image, QRectF(image.rect()))
+
+
+def _thinned(scale: float) -> int:
+    """Every how many charges one is drawn at this zoom."""
+    return 1 if scale >= .5 else 2 if scale >= .25 else 4
 
 
 def painter_scale(painter: QPainter) -> float:
@@ -223,9 +232,25 @@ class BitTrain:
             self._signs = self._signs[-self.KEPT:] + self.bits
             self._end += len(self.bits)
 
+    @property
+    def end(self) -> int:
+        return self._end
+
     def sign(self, number: int) -> str:
         back = min(max(self._end - number, 1), len(self._signs))
         return "+" if self._signs[-back] == "1" else "−"
+
+
+@lru_cache(maxsize=4)
+def _both_signs(resolution: int) -> QPixmap:
+    """A plus and a minus beside each other, for the graphics card, which picks one of them for each bit."""
+    signs = [_flow_badge(sign, resolution) for sign in "+−"]
+    both = QPixmap(2 * signs[0].width(), signs[0].height())
+    both.fill(Qt.GlobalColor.transparent)
+    with QPainter(both) as painter:
+        for number, sign in enumerate(signs):
+            painter.drawPixmap(QRectF(number * sign.width(), 0, sign.width(), sign.height()), sign, QRectF(sign.rect()))
+    return both
 
 
 @lru_cache(maxsize=96)
@@ -349,7 +374,25 @@ def _paint_rim(item, painter: QPainter, key: tuple, paint, rect: QRectF, finest:
         painter.drawPixmap(place, image, QRectF(image.rect()))
 
 
-class PartItem(StressMarks, QGraphicsObject):
+class Repainted:
+    """An item that the graphics card may have drawn. `drawn` is its drawing there, until something about its look changes."""
+    drawn = None
+
+    def forget_drawing(self) -> None:
+        self.drawn = None
+
+    def update(self, *area) -> None:
+        self.drawn = None
+        super().update(*area)
+
+    def itemChange(self, change, value):
+        self.drawn = None  # chosen, moved, turned, hidden or faded: Qt repaints these without `update`
+        if change == QGraphicsItem.GraphicsItemChange.ItemZValueHasChanged and hasattr(self.scene(), "in_order"):
+            self.scene()._order = None
+        return super().itemChange(change, value)
+
+
+class PartItem(Repainted, StressMarks, QGraphicsObject):
     """Base class: owns the engine part, draws body + pads, handles wiring."""
 
     PLUGS = True  # its pins fit the holes of a breadboard
@@ -502,6 +545,7 @@ class PartItem(StressMarks, QGraphicsObject):
         painter.restore()
 
     def _upright_display(self, painter: QPainter, area: QRectF) -> QRectF:
+        area = QRectF(area)  # its own, or every drawing of a turned display would make the glass smaller for the next one
         center = area.center()
         if self.rotation() % 90:  # it lies slanted in its frame, never upside down
             row = self.sceneTransform().map(QPointF(1, 0)) - self.sceneTransform().map(QPointF(0, 0))
@@ -583,9 +627,13 @@ LED_COLORS = {  # what each one of `sim/parts/basic.py::LED_TYPES` looks like
 INFRARED_GLOW = .3  # the faint violet that a phone's camera shows, so that somebody can tell that it is on
 
 
-def _light_glow(painter, center: QPointF, color: QColor, radius: float, brightness: float) -> None:
+def _light_glow(painter, center: QPointF, color: QColor, radius: float, brightness: float, share=.4, middle=.5) -> None:
+    """Light around a point. It falls to this share of its brightness in the middle, and to nothing at the radius."""
+    if hasattr(painter, "light"):  # the graphics card makes light by itself
+        painter.light(center, color, radius, brightness, brightness * share, middle)
+        return
     gradient = QRadialGradient(center, radius)
-    for stop, alpha in ((0.0, brightness), (0.5, brightness * 0.4), (1.0, 0.0)):
+    for stop, alpha in ((0.0, brightness), (middle, brightness * share), (1.0, 0.0)):
         color.setAlphaF(alpha)
         gradient.setColorAt(stop, color)
     painter.setPen(Qt.PenStyle.NoPen)
@@ -995,12 +1043,17 @@ class OledItem(ModuleItem):
         state = self.part.state()
         if not state["on"]:
             return
-        source = (state["fb"], state["height"], state["invert"], state["all_on"])
+        source = fb, height, invert, all_on = (state["fb"], state["height"], state["invert"], state["all_on"])
+        off, on = QColor("#050608"), QColor("#cfefff")
+        if hasattr(painter, "display"):  # the graphics card reads the memory of the display by itself
+            painter.save()
+            painter.display(self.part.id, self._upright_display(painter, self.GLASS), bytes(fb), 128, height, inverted=invert and not all_on,
+                            on=on, off=on if all_on else off)
+            painter.restore()
+            return
         if source != self._image_source:
             self._image_source = source
-            fb, height, invert, all_on = source
             self._image = QImage(128, height, QImage.Format.Format_RGB32)
-            off, on = QColor("#050608"), QColor("#cfefff")
             self._image.fill(on if invert or all_on else off)
             if not all_on:
                 ink = (off if invert else on).rgb()
@@ -1104,6 +1157,9 @@ class LcdItem(PartItem):
                     if code == 32:
                         continue
                     x, y = column * LCD_CELL[0] + cell.x(), row * LCD_CELL[1] + cell.y()
+                    if hasattr(painter, "dots"):
+                        painter.dots(x, y, self.part.glyph(code), LCD_DOT, dot)
+                        continue
                     painter.drawRects([QRectF(x + across * LCD_DOT, y + down * LCD_DOT, dot, dot)
                                        for down, dots in enumerate(self.part.glyph(code))
                                        for across, lit in enumerate(dots) if lit])
@@ -1144,9 +1200,16 @@ class TftItem(PartItem):
         if not state["on"]:
             painter.fillRect(self.GLASS, QColor.fromRgbF(.13, .14, .17, state["light"]))
             return
+        wide, high = self.part.COLUMNS, self.part.GLASS
+        if hasattr(painter, "display"):  # the graphics card reads the memory of the display by itself
+            painter.save()
+            painter.setOpacity(painter.opacity() * (.25 + .75 * state["light"]))
+            painter.display(self.part.id, self._screen(painter), self.part.picture(), wide, high,
+                            inverted=state["inverted"] != self.IPS, mirrored=self.MIRRORED)
+            painter.restore()
+            return
         if self._shown != (state["version"], state["inverted"]):
             self._shown = state["version"], state["inverted"]
-            wide, high = self.part.COLUMNS, self.part.GLASS
             self._image = QImage(self.part.picture(), wide, high, 2 * wide, QImage.Format.Format_RGB16).copy()
             if state["inverted"] != self.IPS:
                 self._image.invertPixels()
@@ -1648,7 +1711,7 @@ RESET_BUTTONS = {"uno": (96, 78, 238, 190), "esp32": (90, 782, 48, 64), "esp32-d
                  "esp32s3": (191.8, 325.3, 48.4, 31.4), "esp32c3": (178, 380, 32, 50)}
 
 
-class BoardItem(StressMarks, QGraphicsObject):
+class BoardItem(Repainted, StressMarks, QGraphicsObject):
     """Draggable board with clickable pin pads."""
 
     PIN_PITCH = 100
@@ -2206,12 +2269,7 @@ class BoardItem(StressMarks, QGraphicsObject):
                     level = max(red, green, blue) / 255
                     color = QColor.fromRgbF(red / 255 / level, green / 255 / level, blue / 255 / level)
                 brightness = level ** (1 / 2.2)
-                glow = QRadialGradient(area.center(), area.width() / 2)
-                for place, strength in ((0, .7), (.6, .42), (1, 0)):
-                    color.setAlphaF(strength * brightness)
-                    glow.setColorAt(place, color)
-                painter.setBrush(glow)
-                painter.drawEllipse(area)
+                _light_glow(painter, area.center(), QColor(color), area.width() / 2, .7 * brightness, .6, .6)
                 color = color.lighter(120)
                 color.setAlphaF(brightness)
                 painter.setBrush(color)
@@ -2235,7 +2293,7 @@ def _board_silhouette(board_key: str) -> QPainterPath:
     return _silhouette(board._paint_body, board._board_bounds)
 
 
-class WireItem(QGraphicsItem):
+class WireItem(Repainted, QGraphicsItem):
     """A selectable trace between two pads."""
 
     MARKER_SPACING = 30
@@ -2260,6 +2318,7 @@ class WireItem(QGraphicsItem):
         self._pieces = None
         self._hidden = []
         self._flow = None
+        self._on_card = None, None  # the charges as the graphics card has them, and what they were made from
         self._bounds = QRectF()
         self._junctions = ()
         self.setToolTip(description)
@@ -2287,7 +2346,7 @@ class WireItem(QGraphicsItem):
         if hasattr(path, "setCachingEnabled"):
             path.setCachingEnabled(True)
         self._path_length = path.length()
-        self._pieces = None
+        self._pieces, self._on_card = None, (None, None)
         self._junctions = junctions
         padding = self.MARKER_PADDING
         self._bounds = path.controlPointRect().adjusted(-padding, -padding, padding, padding)
@@ -2356,6 +2415,7 @@ class WireItem(QGraphicsItem):
 
     def lie_under(self, parts) -> None:
         """Remember which pieces of the wire run under a part, where its charges cannot be seen either."""
+        self._on_card = None, None
         self._hidden, line = [], self._bounds.adjusted(self.MARKER_PADDING, self.MARKER_PADDING, -self.MARKER_PADDING, -self.MARKER_PADDING)
         over = [(area, to_part) for box, area, to_part in parts if box.intersects(line.adjusted(-1, -1, 1, 1))]
         if not over:
@@ -2372,18 +2432,74 @@ class WireItem(QGraphicsItem):
                     else:
                         self._hidden.append((first, last))
 
-    def paint_flow(self, painter: QPainter, visible: QRectF, scale: float = 1.0) -> None:
-        room = self._path_length - 2 * self.MARKER_MARGIN
-        if self._flow is None or room <= 0:
-            return
-        label, moved, direction = self._flow
+    def forget_drawing(self) -> None:
+        super().forget_drawing()
+        self._on_card = None, None
+
+    @property
+    def flows(self) -> bool:
+        return self._flow is not None and self._path_length > 2 * self.MARKER_MARGIN
+
+    def _charges(self, label, scale: float) -> tuple:
+        """The bits of a data wire, the pictures of its charges, and how far apart these are at this zoom."""
         bits = label if isinstance(label, BitTrain) else None
         badges = {sign: _flow_badge(sign, _resolution(scale)) for sign in ("+−" if bits else (label,))}
-        badge = next(iter(badges.values()))
-        half_width = badge.deviceIndependentSize().width() / 2
         # Value tags are wider than a sign, so they sit further apart. A small map has no room for every charge.
-        spacing = self.MARKER_SPACING * (1.6 if is_pwm_label(label) else 1) * (1 if scale >= .5 else 2 if scale >= .25 else 4)
-        spacing = max(1.0, min(spacing, room))
+        spacing = self.MARKER_SPACING * (1.6 if is_pwm_label(label) else 1) * _thinned(scale)
+        return bits, badges, max(1.0, min(spacing, self._path_length - 2 * self.MARKER_MARGIN))
+
+    def _open_pieces(self):
+        """Where charges can be seen: from where to where along the wire, its first point, and its direction."""
+        first, last = self.MARKER_MARGIN, self._path_length - self.MARKER_MARGIN
+        for end, start, x, y, along_x, along_y in self._straight_pieces():
+            here = max(start, first)
+            for hides, shows in (*self._hidden, (last, last)):
+                if (until := min(end, last, hides)) > here:
+                    yield here, until, x + (here - start) * along_x, y + (here - start) * along_y, along_x, along_y
+                here = max(here, shows)
+
+    def flow_on_card(self, painter, begun: float, take):
+        """The charges as shapes for a `CardPainter`: every piece of the wire knows where the first one was when the charges had
+        come as far as `begun`, and the graphics card moves them on from there. Only new signs need the processor again."""
+        label, moved, direction = self._flow
+        scale, (source, drawn) = painter.view[0], self._on_card
+        look = label, direction, begun, _resolution(scale), _thinned(scale)
+        sent = isinstance(label, BitTrain) and (label.end, math.floor(moved / source[-1][-1]) if source and source[-1] else None)
+        if source is not None and source[:-1] == look and (not sent or sent == source[-1][:-1]):
+            return drawn
+        bits, badges, spacing = self._charges(label, scale)
+        turns_then, start = divmod(begun * direction, spacing)
+        turns = math.floor(moved / spacing) - int(turns_then)  # how many have set off since
+        painter.begin()
+        badge = painter.kept(_both_signs(_resolution(scale)) if bits else next(iter(badges.values())))
+        x, y, wide, high = badge.piece
+        plus, minus = ((x, y, wide / 2, high), (1.0, x + wide / 2, y)) if bits else (badge.piece, (0.0, 0.0, 0.0))
+        half = next(iter(badges.values())).deviceIndependentSize().width() / 2
+        way = 1 if direction >= 0 else -1  # which end a new charge comes from
+        for first, last, x, y, along_x, along_y in self._open_pieces():
+            while first < last:
+                until = min(last, first + 40 * spacing) if bits else last
+                line = 0.0, 0.0, 0.0, 0.0
+                if bits:
+                    # The newest charge on this piece, or the one that comes next, has the last of 48 signs.
+                    nearest = math.floor(((first if way > 0 else until) - self.MARKER_MARGIN - (moved - spacing * math.floor(moved / spacing))) / spacing)
+                    window = way * (turns - nearest) + 2 - 47
+                    shift = window + way * int(turns_then) - (0 if way > 0 else int((self._path_length - 2 * self.MARKER_MARGIN) // spacing))
+                    signs = [bits.sign(math.floor((shift + bit) * spacing / self.MARKER_SPACING)) == "+" for bit in range(48)]
+                    line = (window, *(sum(1 << bit for bit in range(24) if signs[half_word + bit]) for half_word in (0, 24)), way)
+                painter.shape(CHARGES, (along_x, along_y, first, until), (x, y, half, 6.0), piece=plus,
+                              ink=(spacing, start, direction, self.MARKER_MARGIN), line=line, first=minus[0], second=minus[1], third=minus[2], sprite=badge)
+                x, y, first = x + (until - first) * along_x, y + (until - first) * along_y, until
+        self._on_card = (*look, bits and (bits.end, math.floor(moved / spacing), spacing)), take(self)
+        return self._on_card[1]
+
+    def paint_flow(self, painter: QPainter, visible: QRectF, scale: float = 1.0) -> None:
+        if not self.flows:
+            return
+        label, moved, direction = self._flow
+        bits, badges, spacing = self._charges(label, scale)
+        badge, room = next(iter(badges.values())), self._path_length - 2 * self.MARKER_MARGIN
+        half_width = badge.deviceIndependentSize().width() / 2
         turns, moved = divmod(moved, spacing)
         distance, end = self.MARKER_MARGIN + moved, self._path_length - self.MARKER_MARGIN
         if bits is not None:  # the charges count up from the first, and the next one always sets off at the wire's source
@@ -2430,7 +2546,7 @@ class WireItem(QGraphicsItem):
             painter.drawEllipse(QPointF(x, y), 4, 4)
 
 
-class BridgeLayer(QGraphicsItem):
+class BridgeLayer(Repainted, QGraphicsItem):
     """The hops of all wires. They lie over every wire, and under the parts like the wires themselves."""
 
     def __init__(self):
@@ -2446,6 +2562,7 @@ class BridgeLayer(QGraphicsItem):
         self._bounds = QRectF()
         for wire in self._wires:
             self._bounds = self._bounds.united(wire.boundingRect())
+        self.update()
 
     def boundingRect(self) -> QRectF:
         return self._bounds

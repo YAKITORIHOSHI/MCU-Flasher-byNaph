@@ -1,6 +1,8 @@
 """The Simulator's icon in the top bar: one click tells what this is and who made it, five open the developer's tickets,
 as in MCU Flasher."""
 
+from html import escape
+
 from PySide6.QtCore import Qt, QTimer, Signal
 from PySide6.QtWidgets import QLabel, QMessageBox, QWidget
 
@@ -41,8 +43,8 @@ class BrandMark(QLabel):
         self.clicked.emit(count)
 
 
-def show_about(parent: QWidget) -> QMessageBox:
-    """What the Simulator is, its developer, credits and disclaimer."""
+def show_about(parent: QWidget, drawn_by: str = "") -> QMessageBox:
+    """What the Simulator is, its developer, credits and disclaimer, and what draws its map."""
     box = QMessageBox(parent)
     box.setWindowTitle("About MCU Simulator")
     box.setIconPixmap(theme.sim_icon().pixmap(64, 64))
@@ -59,6 +61,7 @@ def show_about(parent: QWidget) -> QMessageBox:
         "It is a model: a circuit that works here can still fail, overheat or be unsafe in the real world. Check "
         "voltages, currents and datasheets before you build it. You are responsible for your code, your hardware, and "
         "for using each tool under its owner's terms.</p>"
+        + (f"<p><b>Graphics</b><br>{escape(drawn_by)}</p>" if drawn_by else "") +
         "<p>&copy; 2026 Naphtali Williams F. Go</p>")
     box.setStandardButtons(QMessageBox.StandardButton.Close)
     box.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)

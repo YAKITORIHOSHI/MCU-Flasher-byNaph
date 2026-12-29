@@ -19,7 +19,7 @@ from PySide6.QtWidgets import (QApplication, QFrame, QGraphicsItem, QGraphicsPat
 
 from gui import look, theme, wire_colors
 from gui.canvas_items import (BreadboardItem, BoardItem, BridgeLayer, DCSupplyItem, DialItem, LedItem, MultimeterItem, OledItem, PartItem,
-                              ResistorItem, RgbLedItem, ServoItem, TftItem, WireItem, make_part_item, paint_pin_label)
+                              Repainted, ResistorItem, RgbLedItem, ServoItem, TftItem, WireItem, make_part_item, paint_pin_label)
 from gui.part_items import GearmotorItem, MotorItem, PotItem, SegmentItem, Trimmed
 from gui.canvas_items import DATA_HOLD_SECONDS, PWM_HOLD_SECONDS, BitTrain, painter_scale, pwm_label
 from gui.wire_routes import (GRID as WIRE_GRID, SEARCH_STEPS, follow_joint, join_routes, move_segment, project_on_segment,
@@ -175,6 +175,7 @@ class CircuitScene(QGraphicsScene):
         self._routes = {}
         self._laid = None  # what the present routes were worked out from
         self._manual_routes = {}
+        self._order = None  # everything on the map from below, for the graphics card
         self._bridge_layer = BridgeLayer()
         self.addItem(self._bridge_layer)
         self._joints = ()  # what is joined without a wire: ((part, pin), (breadboard, hole)), and two pins that touch
@@ -231,6 +232,14 @@ class CircuitScene(QGraphicsScene):
         if board_key is not None:
             self.add_board(board_key, QPointF(80, 60))
 
+    def addItem(self, item) -> None:
+        self._order = None
+        super().addItem(item)
+
+    def removeItem(self, item) -> None:
+        self._order = None
+        super().removeItem(item)
+
     @property
     def board(self):
         return next(iter(self.boards.values()), None)
@@ -284,6 +293,9 @@ class CircuitScene(QGraphicsScene):
             self.cancel_placement()
         for item in chain(self.boards.values(), self.part_items.values()):
             item.setFlag(QGraphicsItem.GraphicsItemFlag.ItemIsMovable, editable)
+        for wire in self.wire_items.values():
+            if wire.isSelected():
+                wire.update()  # its bends show only while they can be dragged
 
     def add_part(self, part, pos: QPointF | None = None, rotation: int = 0, mirrored: bool = False) -> None:
         if not self.editable:
@@ -963,12 +975,51 @@ class CircuitScene(QGraphicsScene):
             self.wire_items[uid].set_net_style({"short": bool(net and net.shorted), "ground": UNO_GROUND in names,
                                                 "power": not names.isdisjoint(SUPPLY_TERMINALS)})
 
+    # The map is drawn on one of two ways. A QPainter gets the items from Qt and then everything that lies over them from
+    # `drawForeground`. The graphics card, `gui/map_surface.py`, asks for the same pieces one by one.
     def drawForeground(self, painter: QPainter, rect: QRectF) -> None:
         super().drawForeground(painter, rect)
-        x, y = self._wire_guides
-        items = self.items(rect, Qt.ItemSelectionMode.IntersectsItemBoundingRect, Qt.SortOrder.AscendingOrder)
         painter.save()
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        self.paint_marks(painter, rect)
+        if not self.still:
+            self.paint_charges(painter, rect)
+        for wire in self.items(rect, Qt.ItemSelectionMode.IntersectsItemBoundingRect, Qt.SortOrder.AscendingOrder):
+            if isinstance(wire, WireItem):
+                wire.paint_contacts(painter, self._routes[wire.uid], self.editable and wire.isSelected())
+        self.paint_front(painter, rect)
+        painter.restore()
+
+    def in_order(self) -> list:
+        """The parts, boards and wires from the lowest to the highest."""
+        if self._order is None:
+            self._order = [item for item in self.items(Qt.SortOrder.AscendingOrder) if isinstance(item, Repainted)]
+        return self._order
+
+    def wire_route(self, item):
+        return self._routes.get(item.uid) if isinstance(item, WireItem) else None
+
+    def flowing_wires(self) -> list:
+        return [wire for wire in self.wire_items.values() if wire.flows] if self._charge_flow else []
+
+    def charges_come(self) -> float:
+        """How far the charges have gone since the start."""
+        return self._elapsed * WireItem.CHARGE_SPEED
+
+    def warnings(self) -> list:
+        return list(self._stress_badges.values())
+
+    def marks(self) -> tuple:
+        """What `paint_marks` draws, to tell whether it has to be drawn again. A wire that is being drawn always has."""
+        return self._wire_guides, self._draft_pad, self._contacts, object() if self._temp_wire is not None else None
+
+    def paint_marks(self, painter, rect: QRectF) -> None:
+        """What lies over the parts and under the ends of the wires."""
+        if (draft := self._temp_wire) is not None and not isinstance(painter, QPainter):  # Qt has drawn it for a QPainter
+            painter.setPen(draft.pen())
+            painter.setBrush(Qt.BrushStyle.NoBrush)
+            painter.drawPath(draft.path())
+        x, y = self._wire_guides
         if x is not None or y is not None:
             guide_color = QColor(theme.accent())
             guide_color.setAlphaF(.42)
@@ -982,30 +1033,27 @@ class CircuitScene(QGraphicsScene):
         if self._draft_pad is not None:
             part_id, hole = self._draft_pad
             self.part_items[part_id].paint_strip(painter, hole, QColor(theme.ok_color()))
-        wires = [item for item in items if isinstance(item, WireItem)]
         painter.setPen(QPen(QColor("#6f7a82"), 1))
         painter.setBrush(QColor("#d3dade"))
         for x, y in self._contacts:
             if rect.contains(QPointF(x, y)):
                 painter.drawEllipse(QPointF(x, y), 2.9, 2.9)
-        if not self.still:
-            self.paint_charges(painter, rect)
-        for wire in wires:
-            wire.paint_contacts(painter, self._routes[wire.uid], self.editable and wire.isSelected())
+
+    def paint_front(self, painter, rect: QRectF) -> None:
+        """What lies over everything else: the pin under the pointer, and the controls of the parts."""
         if self._hover_pin is not None:
             item, pad = self._hover_pin
             self._paint_on(painter, item, item.paint_pin_focus, pad)
             if isinstance(item, PartItem):  # a board has its names printed beside the pins
                 view = next(iter(self.views()), None)
                 paint_pin_label(painter, item, pad, view.mapToScene(view.viewport().rect()).boundingRect() if view else rect)
-        for item in items:
-            if getattr(item, "control_shown", False) and not theme.is_paper():
+        for item in self.part_items.values():
+            if getattr(item, "control_shown", False) and not theme.is_paper() and item.sceneBoundingRect().intersects(rect):
                 self._paint_on(painter, item, item.paint_control)
         if (point := self._junctions.get(self._hover_joint)) is not None:
             painter.setPen(QPen(QColor(theme.accent()), 1.6))
             painter.setBrush(Qt.BrushStyle.NoBrush)
             painter.drawEllipse(QPointF(*point), 6.5, 6.5)
-        painter.restore()
 
     def paint_charges(self, painter: QPainter, rect: QRectF) -> None:
         """The charges on the wires, which are all that moves in most circuits."""
@@ -2181,7 +2229,8 @@ class CircuitView(QGraphicsView):
     def engine_rests(self):
         """Hold the engine while the map is drawn. Tells False when it did not stop in time, because one step of a very large
         circuit can take long. The map then shows its last picture once more, so that the window always answers."""
-        fits = self.picture.size() == self.viewport().size() * self.viewport().devicePixelRatioF()
+        fits = (self._surface.has_picture if self._surface is not None else
+                self.picture.size() == self.viewport().size() * self.viewport().devicePixelRatioF())
         rests = not hasattr(self.engine_lock, "acquire") or self.engine_lock.acquire(timeout=LONGEST_WAIT if fits else -1)
         try:
             yield rests
@@ -2200,10 +2249,11 @@ class CircuitView(QGraphicsView):
 
     def _changed(self, areas) -> None:
         # Qt reports a change of everything as the scene's own area, but the map goes on around that.
+        if self._surface is not None:
+            self._surface.update()  # the parts tell it themselves what is new about them
+            return
         everything = self.scene().sceneRect()
         self._stale += [self.sceneRect() if area == everything else area for area in areas]
-        if self._surface is not None:
-            self._surface.update()
 
     def redraw(self) -> None:
         (self._surface or self.viewport()).update()
@@ -2213,7 +2263,7 @@ class CircuitView(QGraphicsView):
         old, self._surface = self._surface, surface
         if old is not None:
             old.deleteLater()
-        self._pictured = None
+        self._pictured, self.picture, self._spare = None, QImage(), QImage()
         # With a card nothing is drawn on the viewport itself, so Qt has nothing to follow there.
         self.setViewportUpdateMode(self.ViewportUpdateMode.MinimalViewportUpdate if surface is None else self.ViewportUpdateMode.NoViewportUpdate)
         if surface is not None:
@@ -2236,7 +2286,10 @@ class CircuitView(QGraphicsView):
     def draw_picture(self) -> list[QRect]:
         """Bring the kept picture up to date, and say where it changed. That is everything after a zoom or a move.
 
-        A map that only moved keeps what still shows of it, and draws the strips that came into view."""
+        A map that only moved keeps what still shows of it, and draws the strips that came into view. A graphics card
+        needs no such picture."""
+        if self._surface is not None:
+            return []
         viewport, scene = self.viewport(), self.scene()
         QCoreApplication.sendPostedEvents(scene, QEvent.Type.MetaCall)  # what Qt still wants to report as changed
         whole, ratio = viewport.rect(), viewport.devicePixelRatioF()
@@ -2244,8 +2297,7 @@ class CircuitView(QGraphicsView):
         region = QRegion()
         if pictured != self._pictured and (fresh := self._moved_picture(pictured)) is None:
             if self._pictured is None or pictured[:2] != self._pictured[:2]:
-                # Without an alpha channel it goes to the screen as it is. A graphics card wants red first.
-                self.picture = QImage(whole.size() * ratio, QImage.Format.Format_RGB32 if self._surface is None else QImage.Format.Format_RGBX8888)
+                self.picture = QImage(whole.size() * ratio, QImage.Format.Format_RGB32)  # goes to the screen as it is
                 self.picture.setDevicePixelRatio(ratio)
             self._pictured, areas = pictured, [whole]
         else:
@@ -2508,7 +2560,7 @@ class CircuitView(QGraphicsView):
         self._pan_by(anchor - self.mapFromScene(spot))
         self.redraw()
 
-    def _grid(self) -> tuple[QBrush, int, int]:
+    def grid_tile(self) -> tuple[QPixmap, int, int]:
         """A tile of grid dots for this zoom, its size in pixels and the length it covers on the map."""
         scale, lines = self.transform().m11(), 32
         spread = 1  # zoomed out, every second line of dots goes, again and again, or the grid would be a haze
@@ -2529,12 +2581,12 @@ class CircuitView(QGraphicsView):
                 for row, y in enumerate(spots):
                     for column, x in enumerate(spots):
                         painter.fillRect(x, y, dot, dot, faint if row % 2 or column % 2 else strong)
-            self._grid_tile = key, (QBrush(tile), size, length)
+            self._grid_tile = key, (tile, size, length)
         return self._grid_tile[1]
 
     def drawBackground(self, painter: QPainter, rect: QRectF) -> None:
         painter.fillRect(rect, theme.map_color())
-        brush, size, length = self._grid()
+        tile, size, length = self.grid_tile()
         # Count from the nearest tile, since a texture loses precision far from its origin.
         left, top = floor(rect.left() / length) * length, floor(rect.top() / length) * length
         painter.save()
@@ -2543,5 +2595,5 @@ class CircuitView(QGraphicsView):
         painter.setBrushOrigin(QPointF(-.5, -.5))
         ratio = size / length
         painter.fillRect(QRectF((rect.left() - left) * ratio, (rect.top() - top) * ratio,
-                                rect.width() * ratio, rect.height() * ratio), brush)
+                                rect.width() * ratio, rect.height() * ratio), QBrush(tile))
         painter.restore()
