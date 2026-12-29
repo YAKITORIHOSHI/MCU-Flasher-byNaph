@@ -801,7 +801,8 @@ void loop() {
         for start in 1, 2:
             program.serial.clear()
             window._play_btn.click()
-            until(lambda: "ready" in shown() or "no card" in shown(), 900)
+            until(lambda: "ready" in shown() or "no card" in shown() or "No such file or directory" in program.sketch.console.toPlainText(), 900)
+            assert "No such file or directory" not in program.sketch.console.toPlainText(), "this check needs Adafruit's ILI9341 and the XPT2046_Touchscreen library"
             log = shown()
             assert "id 9341" in log and "size 3999" in log and "read 6000 wrong 0" in log and f"starts {start}\n" in log, log
             window.engine.set_slider(tft, "touch", (60, 250))
