@@ -41,7 +41,7 @@ class Part:
     LOAD_AMPS, SUPPLY_MIN = 0.0, 0.0  # a typical supply current, from the datasheet
     GIVES = False  # a supply, so its readings are what it delivers
     STACKS = False  # a battery: on the plus of another supply it adds to it
-    STORES = False  # a capacitor or an inductor: its first path remembers. See `sim/transient.py`
+    INNER = {}  # nets inside it, which have no pin, and their roles. Its conductors name them like one
     LEADS = ()  # the properties that bring others along, see follow()
     LIVE = ()  # the properties that a person changes on the map or in the Inspector while the circuit runs
     HUNGRY = False  # a coil or a filament, which can take more than a pin of a board gives
@@ -154,12 +154,26 @@ class Part:
         """What a diode of this part carries now, as [(share of the time, volts, amps), ...], on a supply of
         ``nominal`` volts that still gives ``strength`` of its usual current."""
 
+    def tied(self, inner) -> str | None:
+        """The pin that a net inside it is at now, for a supply that adds up its load."""
+
+    def charge(self, index) -> tuple[float, float]:
+        """What its path with this number remembers, if its law is one that does: volts, amperes, or both. See `sim/transient.py`."""
+        return 0.0, 0.0
+
+    def keep(self, index, one, two, volts, amps) -> None:  # noqa: B027
+        """Remember that from now on. ``volts`` and ``amps`` are what the path has now, or None if they are as in the last cycle."""
+
     def listens(self, pin) -> bool:
         """Whether this input follows a loose wire's every change."""
         return False
 
     def pin_drive(self, pin):
         return self.drives.get(pin), None
+
+    def shows(self, pin) -> tuple:
+        """What an output of it gives, for the charges on its wire: (its level, its (duty, frequency) while it pulses)."""
+        return self.pin_drive(pin)[0], self.pulses.get(pin)
 
     def on_attached(self, engine) -> None:  # noqa: B027
         """Called by the engine after hub registration."""

@@ -77,7 +77,7 @@ def test_only_the_applications_python() -> None:
 def test_shipped_files() -> None:
     """Every supported Python has a fast processor for today's source, and the emulators have today's patch."""
     expected = {f"core.cpython-{tag}-x86_64-linux-gnu.so" for tag in ("312", "313", "314", "315")} | {"core.cp314-win_amd64.pyd"}
-    for name in ("avr", "arm"):
+    for name in ("avr", "arm", "solver"):
         version = core_path(bootstrap.HERE / "sim" / name).parent.name
         cores = {path.name for path in (bootstrap.NATIVE_CORES / f"{name}-native" / version).glob("core.*")}
         assert cores == expected, f"Run build_avr.py: sim/{name} changed or a file is missing ({expected - cores})"

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from ..solver import laws
 from .base import CATALOG, Part, PropDef
 from .transistors import Transistor
 
@@ -80,13 +81,12 @@ class LightBulbPart(Part):
 
 
 class _LightCurrent(Transistor):
-    """Its second path lets through what the light on it frees, whatever the voltage. The first one only carries that number."""
+    """It lets through what the light on it frees, nearly whatever the voltage."""
     LIVE = "lux", "show_control"
     lux = PropDef("float", 50.0, "Light level", minimum=0.0, maximum=100.0, step=1.0)
     show_control = PropDef("bool", False, "Show control")
     AMPS_PER_LUX, DARK_AMPS = 2e-6, 3e-9
-    HOLDER = 1e-9  # siemens
-    LEAST_VOLTS, ON_OHMS = .1, 50.0
+    LOAD = 0
 
     @property
     def freed(self) -> float:
@@ -94,13 +94,9 @@ class _LightCurrent(Transistor):
         level = float(self.props["lux"])
         return self.DARK_AMPS + (self.AMPS_PER_LUX * 10 ** (4 * level / 100) if level else 0.0)
 
-    def light_path(self, plus, minus):
-        return ((plus, minus, 1 / self.HOLDER, 0.0),
-                (plus, minus, self.ON_OHMS, self.LEAST_VOLTS, (0, self.HOLDER, -self.freed / self.HOLDER)))
-
     def on_prop(self, name, value):
         if name == "lux" and self.hub is not None:
-            self.hub.conductors_changed()
+            self.hub.resistance_changed(self.id)
 
     def state(self):
         return {**super().state(), "lux": float(self.props["lux"])}
@@ -113,7 +109,7 @@ class PhototransistorPart(_LightCurrent):
     WARN_AMPS, MOST_AMPS, MOST_VOLTS, MOST_WATTS = .02, .05, 15.0, .1
 
     def conductors(self):
-        return self.light_path("C", "E")
+        return ("C", "E", 1.0, laws.light(self.freed)),
 
 
 class PhotodiodePart(_LightCurrent):
@@ -121,12 +117,12 @@ class PhotodiodePart(_LightCurrent):
     KIND, LABEL = "photodiode", "Photodiode BPW34"
     SIZE = (60, 70)
     PINS = ("A", "Anode"), ("K", "Cathode (tab)")
-    AMPS_PER_LUX, DARK_AMPS = 75e-9, 2e-9
-    LEAST_VOLTS, ON_OHMS = -.4, 100.0
+    AMPS_PER_LUX, DARK_AMPS = 75e-9, 0.0
     WARN_AMPS, MOST_AMPS, MOST_VOLTS, MOST_WATTS = .03, .08, 32.0, .215
+    DIODE = laws.junction(2e-9, 1.2, 10.0, 60)  # what leaks through it backward is all that flows in the dark
 
     def conductors(self):
-        return (*self.light_path("K", "A"), ("A", "K", 10.0, .6))
+        return ("K", "A", 1.0, laws.light(self.freed, starts=0)), ("A", "K", 1.0, self.DIODE)
 
 
 OPTICAL = PhototransistorPart, PhotodiodePart

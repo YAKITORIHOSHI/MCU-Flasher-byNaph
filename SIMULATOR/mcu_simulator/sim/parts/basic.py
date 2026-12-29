@@ -6,8 +6,9 @@ from __future__ import annotations
 from collections import deque
 from typing import NamedTuple
 
-from ..circuit import LED_DROP, LED_OHMS
+from ..circuit import LED_DROP
 from ..light import LightOutput
+from ..solver import laws
 from .base import Part, PoweredPart, PropDef, CATALOG
 
 FREQ = 16_000_000
@@ -16,12 +17,13 @@ FREQ = 16_000_000
 FULL_BRIGHTNESS_OHMS = 220.0
 
 
-def brightness(flow, drive) -> float:
-    """How bright a current makes an LED, from 0 to 1. Full brightness is what ``drive`` volts deliver through 220 Ω."""
+def brightness(flow, supply, inside=0.0) -> float:
+    """How bright a current makes an LED, from 0 to 1. Full brightness is what ``supply`` volts deliver through 220 Ω.
+    Up to that many ohms can be ``inside`` it."""
     total = 0.0
-    for share, _, amps in flow:
-        if amps > 1e-9 and drive > 0:
-            ohms = round(drive / amps - LED_OHMS, 3)
+    for share, volts, amps in flow:
+        if amps > 1e-9 and supply > 0:
+            ohms = round((supply - volts) / amps + inside, 1)
             total += share * (min(1.0, FULL_BRIGHTNESS_OHMS / ohms) if ohms > 0 else 1.0)
     return total
 
@@ -50,19 +52,20 @@ class Glow:
 
 class _LightPart(Part):
     """Shared by everything made of LEDs. Their pins carry the current that the circuit works out."""
-    drop = LED_DROP
 
     def __init__(self, pid: str, props=None):
         super().__init__(pid, props)
         self.glow = {pin: Glow() for pin in self.LIGHTS}
 
-    def _ohms(self) -> float:
-        return LED_OHMS + (FULL_BRIGHTNESS_OHMS if self.props["protected"] else 0.0)
+    @property
+    def inside(self) -> float:
+        """The resistor that it brings along."""
+        return FULL_BRIGHTNESS_OHMS if self.props["protected"] else 0.0
 
     def on_current(self, pins, flow, strength, nominal, cycles):
         volts = LED_DROP + strength * (nominal - LED_DROP)  # what a sagging supply still gives, see PinHub.recompute
         self.glow[next(pin for pin in pins if pin in self.glow)].record(
-            cycles, 0.0 if self.broken else brightness(flow, volts - self.drop), strength)
+            cycles, 0.0 if self.broken else brightness(flow, volts, self.inside), strength)
 
     def on_rewire(self) -> None:
         for glow in self.glow.values():
@@ -110,6 +113,13 @@ LED_TYPES = {
 LED_TEST_AMPS = .0136  # where the forward voltage counts: 5 V and 220 Ω give a red one (5 V - 2 V) / 220 Ω
 
 
+def led_law(volts, nanometers=0, inside=0.0):
+    """The curve of an LED with this forward voltage. The ones of gallium nitride, from violet to green and white, bend more
+    softly than red ones, and infrared ones harder."""
+    ideality, ohms = (1.7, 2.0) if nanometers > 750 else (1.9, 5.0) if nanometers > 560 else (3.0, 15.0)
+    return laws.diode(volts - LED_TEST_AMPS * ohms, LED_TEST_AMPS, ideality * laws.THERMAL_VOLTS, ohms + inside)
+
+
 class ColoredLight(_LightPart):
     """Light of one color. Choosing the color brings the values that it usually has, and each can be changed after that."""
     color = PropDef("choice", "red", "Color", choices=list(LED_TYPES))
@@ -123,11 +133,11 @@ class ColoredLight(_LightPart):
         return dict(zip(("wavelength", "forward_volts"), kind.typical)) if kind else {}
 
     @property
-    def drop(self) -> float:
-        return float(self.props["forward_volts"]) - LED_TEST_AMPS * LED_OHMS
+    def law(self):
+        return led_law(float(self.props["forward_volts"]), self.props["wavelength"], self.inside)
 
     def on_prop(self, name, value):
-        if name in ("color", "forward_volts") and self.hub is not None:
+        if name in ("color", "forward_volts", "wavelength") and self.hub is not None:
             self.hub.conductors_changed()
         super().on_prop(name, value)
 
@@ -140,7 +150,7 @@ class ColoredLight(_LightPart):
     def advice(self) -> str:
         """The resistor for about 10 mA at 5 V."""
         ohms = LED_TYPES[self.props["color"]].ohms
-        return f"{ohms} Ω at 5 V gives about {max(0.0, 5 - self.drop) / (ohms + LED_OHMS) * 1000:.0f} mA"
+        return f"{ohms} Ω at 5 V gives about {max(0.0, 5 - self.props['forward_volts']) / ohms * 1000:.0f} mA"
 
 
 class LedPart(ColoredLight):
@@ -160,7 +170,7 @@ class LedPart(ColoredLight):
         }
 
     def conductors(self):
-        return (("A", "K", self._ohms(), self.drop),)
+        return (("A", "K", 1.0, self.law),)
 
     def spec(self):
         return f"{self.props['color']}, {self.props['size']}"
@@ -182,6 +192,7 @@ class RgbLedPart(_LightPart):
     protected = PropDef("bool", False, "Series resistors present")
     SIZE = (60, 80)
     LIGHTS = ("R", "G", "B")
+    TYPES = "red", "green", "blue"
 
     def terminals(self):
         return {
@@ -193,7 +204,8 @@ class RgbLedPart(_LightPart):
 
     def conductors(self):
         anode = self.props["common"] == "anode"
-        return tuple((("COM", pin) if anode else (pin, "COM")) + (self._ohms(), LED_DROP) for pin in self.LIGHTS)
+        return tuple((("COM", pin) if anode else (pin, "COM")) + (1.0, led_law(volts, nanometers, self.inside))
+                     for pin, (nanometers, volts) in zip(self.LIGHTS, (LED_TYPES[color].typical for color in self.TYPES)))
 
     def spec(self):
         return f"common {self.props['common']}"

@@ -4,8 +4,8 @@ from __future__ import annotations
 
 from math import copysign, exp
 
-from ..circuit import on_grid
 from ..pinhub import INPUT_HIGH_VOLTS
+from ..solver import laws
 from .base import CATALOG, Part, PoweredPart, PropDef
 
 
@@ -13,21 +13,28 @@ SHOWN_RPM = 110
 
 
 class MotorPart(Part):
-    """Its speed makes a voltage of its own against the supply. So it takes much current as it starts, and little later."""
+    """Its speed makes a voltage of its own against the supply. So it takes much current as it starts, and little later.
+
+    That voltage stays while it runs out, and its winding answers with a spike when its current is cut.
+    """
     KIND, LABEL = "dc-motor", "DC motor"
     SIZE = (130, 110)
     CALM = True
     RPM_PER_VOLT = 2100.0
     WARN_VOLTS, MOST_VOLTS = 7.5, 12.0
-    SPIN_UP, SPIN_DOWN = .03, .35  # seconds. The starting current is gone after about 100 ms
+    SPIN_UP = .03  # seconds. The starting current is gone after about 100 ms
     HALF_RPM = 3000.0
     STALL_AT = 5.0  # volts
     running_ma = PropDef("float", 100.0, "Running current (mA)", minimum=1.0, maximum=20_000.0, step=1.0)
     stall_ma = PropDef("float", 1000.0, "Starting and stall current at 5 V (mA)", minimum=1.0, maximum=20_000.0, step=1.0)
 
+    COIL_SECONDS = 3e-4  # how long its winding keeps a current going: inductance through resistance
+
     def __init__(self, pid, props=None):
         super().__init__(pid, props)
-        self._own_volts, self._ohms, self.angle = 0.0, self.OHMS, 0.0
+        self._amps = self._own_volts = self.angle = 0.0
+        self.told = self._last = 0.0  # its own voltage when the supplies last looked at their load, and at the last tick
+        self._law = self._make_law()
 
     @property
     def OHMS(self) -> float:  # noqa: N802  Its winding, which alone holds the current back while the axle stands still.
@@ -37,9 +44,13 @@ class MotorPart(Part):
     def IDLE_AMPS(self) -> float:  # noqa: N802
         return self.props["running_ma"] / 1000
 
+    def _make_law(self):
+        ohms = self.OHMS
+        return laws.motor(ohms, self.COIL_SECONDS * ohms, self.SPIN_UP / ohms, self.IDLE_AMPS)
+
     def on_prop(self, name, value):
         if name in ("running_ma", "stall_ma"):
-            self._ohms = self.OHMS
+            self._law = self._make_law()
             if self.hub:
                 self.hub.resistance_changed(self.id)
 
@@ -47,7 +58,13 @@ class MotorPart(Part):
         return {"M+": {"kind": "digital", "label": "+ (turns forward)"}, "M-": {"kind": "digital", "label": "−"}}
 
     def conductors(self):
-        return (("M+", "M-", self._ohms, 0.0),)
+        return (("M+", "M-", self.OHMS, self._law),)
+
+    def charge(self, index):
+        return self._amps, self._own_volts
+
+    def keep(self, index, one, two, volts, amps):
+        self._amps, self._own_volts = one, two
 
     def _mean(self, reading) -> float:
         """Its volts (0) or amperes (1)."""
@@ -55,37 +72,22 @@ class MotorPart(Part):
 
     @property
     def rpm(self) -> float:
-        return self._own_volts * self.RPM_PER_VOLT
+        return self._own_volts * self.RPM_PER_VOLT if abs(self._own_volts) > 1e-3 else 0.0
 
     def on_clock_reset(self):
-        self._own_volts = 0.0
-        self._resist(0.0)
-
-    def _resist(self, volts) -> None:
-        """Take in what the difference between the supply and the motor's own voltage drives through its winding."""
-        # shortcut: a motor that turns faster than its supply asks for gives nothing back, and its winding makes no
-        # spikes as it is switched off. Use an inductor once someone wants to see what the diode beside a motor is for.
-        ohms = self.OHMS
-        if abs(volts) > .05:
-            left = abs(volts) - copysign(1, volts) * self._own_volts
-            ohms *= abs(volts) / max(left, 1e-3 * abs(volts))
-        if abs(ohms - self._ohms) > .03 * self._ohms:
-            self._ohms = on_grid(ohms, .03) if ohms != self.OHMS else ohms
-            if self.hub:
-                self.hub.resistance_changed(self.id)
+        self._amps = self._own_volts = self.told = self._last = 0.0
+        if self.hub is not None:
+            self.hub.charge_changed()
 
     def tick(self, dt, cycles):
-        volts = self._mean(0)
-        if not volts and not self._own_volts:
+        if not self._own_volts and not self.told:
             return
-        settled = copysign(max(0.0, abs(volts) - self.IDLE_AMPS * self.OHMS), volts)
-        pushed = abs(settled) > abs(self._own_volts) or settled * self._own_volts < 0
-        self._own_volts += (settled - self._own_volts) * (1 - exp(-dt / (self.SPIN_UP if pushed else self.SPIN_DOWN)))
-        if abs(self._own_volts) < .02 and not settled:
-            self._own_volts = 0.0
+        apart, steady = abs(self._own_volts - self.told), abs(self._own_volts - self._last) < 5e-4
+        self._last = self._own_volts
+        if self.hub is not None and (apart > .1 or apart > 2e-3 and steady):  # it takes less from its supply now, or more
+            self.told, self.hub.turned = self._own_volts, True
         # The picture turns slowly enough to be seen: a fast motor by less than one of its teeth in each frame.
         self.angle = (self.angle + copysign(SHOWN_RPM * (1 - exp(-abs(self.rpm) / self.HALF_RPM)), self.rpm) * 6 * dt) % 360
-        self._resist(volts)
 
     def state(self):
         return {"rpm": self.rpm if self.live and not self.broken else 0.0, "angle": self.angle,

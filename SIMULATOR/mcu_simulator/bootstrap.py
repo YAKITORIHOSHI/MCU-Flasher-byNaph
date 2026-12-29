@@ -8,8 +8,9 @@ App update          MCU Flasher's shared updater, when included in this copy
 System libraries    Linux only: what Qt's window and code editor load (apt or dnf)
 Python packages     Qt with WebEngine, psutil, requests, pyserial, cryptography:
                     MCU Flasher's when it has all of them, otherwise a private copy
-Fast processors     The Uno's in ``prebuilt/avr-native`` and the micro:bit's in
-                    ``prebuilt/arm-native``, one file for each Python version
+Fast processors     The Uno's in ``prebuilt/avr-native``, the micro:bit's in
+                    ``prebuilt/arm-native`` and the equations of the circuit in
+                    ``prebuilt/solver-native``, one file for each Python version
 ESP32 emulators     ``prebuilt/qemu-<system>-amd64.zip``
 Arduino CLI         Private copy, MCU Flasher's copy, or on PATH. On Linux with
                     pyserial for the ESP32 compiler's own scripts
@@ -703,9 +704,9 @@ def prepare_packages(report: Report) -> tuple[str, dict[str, str]]:
 # ── The simulator's own tools ───────────────────────────────────────────────
 
 def prepare_native_core(report: Report) -> None:
-    """The fast processors for this Python. Without one, the simulator uses its much slower Python version."""
+    """The fast processors and equations for this Python. Without one, the simulator uses its much slower Python version."""
     slow = []
-    for board, name in ("Uno", "avr"), ("micro:bit", "arm"):
+    for board, name in ("Uno", "avr"), ("micro:bit", "arm"), ("circuit", "solver"):
         core = core_path(HERE / "sim" / name)
         if not core.is_file():
             prebuilt = NATIVE_CORES / f"{name}-native" / core.parent.name / core.name
@@ -718,7 +719,7 @@ def prepare_native_core(report: Report) -> None:
             os.replace(staged, core)
         probe = f"import sys; sys.path.insert(0, {str(HERE)!r}); from sim.{name} import core; print(core.__file__)"
         if answer([sys.executable, "-B", "-c", probe]) != str(core):
-            raise SetupError(f"The {board} processor does not load: {core}")
+            raise SetupError(f"The fast version of the {board} does not load: {core}")
     if slow:
         report.log(f"Fast processors: none for Python {platform.python_version()}, so the {' and the '.join(slow)} will be slow", "warn")
     else:

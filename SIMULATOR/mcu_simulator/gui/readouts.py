@@ -37,7 +37,7 @@ def _relay(part):
     if part.broken or not part.live:
         return BURNED if part.broken else IDLE
     contact = "NO" if part.on else "NC"
-    return f"{'On' if part.on else 'Off'}: COM connects to {contact}\n{amount(part.coil_volts, 'V')} at its coil, which needs 5 V and a transistor"
+    return f"{'On' if part.on else 'Off'}: COM connects to {contact}\n{amount(part.coil_volts, 'V')} at its coil, which needs 5 V"
 
 
 def _stepper(part):

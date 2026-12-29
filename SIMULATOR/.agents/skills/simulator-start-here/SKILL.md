@@ -18,7 +18,7 @@ Paths are written from `mcu_simulator`.
 | Setup | `bootstrap.py`, `bootstrap_window.py` | Checks and installs every dependency, then starts `main.py` |
 | Entry | `main.py` | Reads the options, opens the project picker, then the window |
 | Engine | `sim/engine.py` | Owns the circuit and its clock. `sim/engine.py::SimulatorEngine` is the state, `sim/engine.py::EngineThread` runs it in real time |
-| Circuit | `sim/circuit.py`, `sim/pinhub.py`, `sim/transient.py`, `sim/metering.py`, `sim/power.py`, `sim/usb_rail.py`, `sim/dc_load.py`, `sim/stress.py`, `sim/light.py`, `sim/uart.py`, `sim/spi.py` | Nets, charge, readings, supplies, undervolt, current, damage, brightness, serial lines, SPI buses |
+| Circuit | `sim/solver/`, `sim/circuit.py`, `sim/pinhub.py`, `sim/transient.py`, `sim/waves.py`, `sim/metering.py`, `sim/power.py`, `sim/usb_rail.py`, `sim/dc_load.py`, `sim/stress.py`, `sim/light.py`, `sim/uart.py`, `sim/spi.py` | The curves of the parts and the solver, nets, charge, readings, supplies, undervolt, current, damage, brightness, serial lines, SPI buses |
 | Parts | `sim/parts/`, `sim/part_files.py`, `sim/card_image.py` | One class for each component, where they keep files, and the file of an SD card |
 | Uno, ATtiny | `sim/avr/` | Processor, timers, serial, ADC, pin map |
 | micro:bit | `sim/arm/` | Processor, the units of its chip, its display, buttons and own sensors |
@@ -50,7 +50,7 @@ Three lines to keep:
 ## Which skill next
 
 - What the owner wants: `simulator-user-rules`, `simulator-window-rules`, `simulator-map-rules`, `simulator-wire-rules`, `simulator-circuit-rules`, `simulator-part-rules`, `simulator-look-rules`, `simulator-device-rules` and `simulator-app-rules`. Read the one for your area before any visible change.
-- One area: `simulator-electrical`, `simulator-boards`, `simulator-components`, `simulator-wiring`, `simulator-sketches`, `simulator-languages`, `simulator-projects`, `simulator-interface`, `simulator-assistant`, `simulator-platforms`.
+- One area: `simulator-electrical`, `simulator-solver`, `simulator-boards`, `simulator-components`, `simulator-wiring`, `simulator-sketches`, `simulator-languages`, `simulator-projects`, `simulator-interface`, `simulator-assistant`, `simulator-platforms`.
 - A job from start to end: `simulator-add-board`, `simulator-add-component`, `simulator-add-behavior`.
 
 ## Work safely

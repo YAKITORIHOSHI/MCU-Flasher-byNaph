@@ -16,12 +16,12 @@ from sim.dc_load import DCLoad
 def check_reference() -> None:
     """60 random circuits, solved by spice-lite (MIT, Hopexist on GitHub), which the owner asked to compare with.
 
-    A diode there follows its real curve, so its drop differs a little from the fixed 0.7 V here.
+    A diode there has another curve than the one here, which only knows the 0.7 V that it loses.
     """
     worst = {False: 0.0, True: 0.0}
     for case in json.loads(Path(__file__).with_name("spice_reference.json").read_text(encoding="utf-8")):
         branches = [(a, volts_a, b, volts_b, 1 / ohms, drop) for a, volts_a, b, volts_b, ohms, drop in case["branches"]]
-        nodes, *_ = solve(len(case["volts"]), branches, leak=1e-12)
+        nodes, *_ = solve(len(case["volts"]), branches)
         diodes = any(branch[-1] for branch in branches)
         worst[diodes] = max(worst[diodes], *(abs(mine - theirs) for mine, theirs in zip(nodes, case["volts"])))
     assert worst[False] < 1e-3 and worst[True] < .2, worst
@@ -41,12 +41,12 @@ def check_steady() -> None:
     rng = random.Random(1)
     for _ in range(150):
         ladder = _ladder(rng, "V")
-        size, kept, amps = len(ladder) // 2, [], {}
+        size, kept, amps = len(ladder) // 2, None, {}
         steps = [.1 * step for step in range(1, 90)]
         rng.shuffle(steps)
         for volts in steps:
             branches = [(None if a == "V" else a, volts if a == "V" else 0, b, 0, siemens, drop) for a, b, siemens, drop in ladder]
-            flows = solve(size, branches, conducting=kept)[2]
+            _, _, flows, kept = solve(size, branches, core=kept)
             amps[volts] = sum(flow for flow, (a, *_) in zip(flows, ladder) if a == "V")
         ordered = [amps[volts] for volts in sorted(steps)]
         assert all(after >= before - 1e-6 for before, after in zip(ordered, ordered[1:])), ladder

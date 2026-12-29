@@ -5,7 +5,7 @@ from __future__ import annotations
 from .base import CATALOG, Part, PropDef
 
 
-class _ContactPart(Part):
+class ContactPart(Part):
     RATED_AMPS = .1
 
     def __init__(self, pid, props=None):
@@ -32,7 +32,7 @@ def _lever(number):
     return PropDef("bool", False, f"Switch {number} on")
 
 
-class DipSwitchPart(_ContactPart):
+class DipSwitchPart(ContactPart):
     """Four switches in one case, each with a pin on both sides."""
     KIND, LABEL = "dip-spst-4", "DIP switch SPST x4"
     LEVERS, POLES = 4, 1  # and how many contacts each lever moves
@@ -81,7 +81,7 @@ class DipSwitchDoublePart(DipSwitchPart):
     s2 = s3 = s4 = None
 
 
-class TiltSensorPart(_ContactPart):
+class TiltSensorPart(ContactPart):
     """SW-520D: two balls in a can join its legs while it stands upright, and roll away when it leans."""
     KIND, LABEL = "tilt", "Tilt sensor SW-520D"
     SIZE = (45, 95)

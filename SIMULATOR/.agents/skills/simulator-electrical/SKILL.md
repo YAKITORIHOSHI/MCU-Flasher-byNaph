@@ -1,33 +1,28 @@
 ---
 name: simulator-electrical
-description: How MCU Simulator models electricity. Covers nets, the circuit solver, capacitors, the readings of volts, amperes and watts, pull-ups and loose inputs, shorts, supplies, AC, the USB limit and undervolt, the DC supply, current draw, overload, burning, damage and reset. Read before touching sim/circuit.py, sim/pinhub.py, sim/power.py, sim/usb_rail.py, sim/dc_load.py, sim/stress.py or sim/light.py.
+description: How MCU Simulator models electricity. Covers nets, stores, the readings of volts, amperes and watts, pull-ups and loose inputs, shorts, supplies, AC, the USB limit and undervolt, the DC supply, current draw, overload, burning, damage and reset. Read before touching sim/pinhub.py, sim/power.py, sim/usb_rail.py, sim/dc_load.py, sim/stress.py or sim/light.py.
 ---
 
 # The electrical model
 
-The model aims for results a person would recognise from a bench. Kirchhoff's current law gives the voltages and currents, capacitors keep a charge and inductors a current through time, and the coils of relays and motors are plain resistances. Simplifications are marked in the code with a comment that starts with "shortcut:" and says what a better model would need. Keep that habit, so nobody mistakes an estimate for a fact.
+The model aims for results a person would recognise from a bench. Every part follows the curve of its datasheet, and capacitors, coils and motors keep a charge, a current or a speed through time. How the numbers come about is in `simulator-solver`. Simplifications are marked in the code with a comment that starts with "shortcut:" and says what a better model would need. Keep that habit, so nobody mistakes an estimate for a fact.
 
 ## Nets
 
 - `sim/pinhub.py::PinHub` joins wired terminals into nets and works out one state for each: level, PWM, analog voltage, rail voltage, short or loose. `sim/pinhub.py::PinHub.recompute` holds those rules.
 - Two different rails on one net, or a high and a low output together, are a short. A shorted net has no level.
-- **A resistor does not join its two nets.** It is one of the paths that a part lists in `sim/parts/base.py::Part.conductors`, as two pins, a resistance and, for a diode, a voltage drop. `sim/circuit.py::solve` then works out every net between the things that drive, and each part hears its own current in `sim/parts/base.py::Part.on_current`. A part never searches the wiring itself.
-- PWM on a path is solved for each state of its outputs and averaged, so three PWM colors through one shared resistor mix as they do on a bench.
+- **A resistor does not join its two nets.** It is one of the paths that a part lists in `sim/parts/base.py::Part.conductors`, as two pins, a resistance and, where a resistance is not enough, a law such as a diode's curve. The solver then works out every net between the things that drive, and each part hears its own current in `sim/parts/base.py::Part.on_current`. A part never searches the wiring itself.
+- PWM on a path without a store is solved for each state of its outputs and averaged, so three PWM colors through one shared resistor mix as they do on a bench.
 - A terminal is written as an owner and a pin. The first board's pins keep plain names and every later board's pins carry the board's id. Always build the key with `sim/pinhub.py::board_pin`, never by hand.
 - Breadboard strips and other fixed joints come from `sim/parts/base.py::Part.internal_connections`.
 - Feedback between ICs is settled a limited number of times by `sim/pinhub.py::PinHub.outputs_changed`, so an oscillating circuit cannot freeze the app.
 
 The hub keeps what it solved, because a sketch repeats the same states all the time. `sim/pinhub.py::PinHub._work_out` keeps the result for each set of drivers, and `sim/pinhub.py::PinHub._solve` keeps the voltages and currents for each on and off state, so a fade solves its circuit once and only weighs the two again. New wiring or a new resistance clears both. Whatever else a result depends on must be part of the key, or the circuit shows an old value. A pin that reports the state it already has is skipped in `sim/pinhub.py::PinHub.mcu_update`.
 
-`sim/circuit.py::solve` keeps each node's row as a dictionary and eliminates the node with the fewest neighbors first, as SPICE programs do, because hardly anything in a circuit is joined to everything. Give it the list `conducting` of the solution before, so it starts from the diodes that were on. A diode switches a hair later than it switches back, or two in series flip forever.
+## Stores and time
 
-`selftest/test_solver.py::check_reference` holds the answers of spice-lite, a SPICE in Python with an MIT licence that the owner pointed to. Our solver gives the same to a millivolt with resistors, and within 0.2 V where a diode follows its real curve there. The owner also named InSpice, which drives ngspice under the GPL, and BetterSPICE, under the AGPL with a Commons Clause. Take ideas from those two and no code: this repository is public and under the MIT licence.
-
-## Capacitors and time
-
-- Everything without a capacitor settles at once and is solved once per change. Joined nets that hold one belong to a `sim/transient.py::Charging`, which solves them again and again in small steps. During a step a capacitor is a source of its present voltage, so diodes, resistors and supplies need nothing new, and a rectifier, a doubler or a charge pump comes out right.
-- Steps are short right after something switched and grow from there. It rests when nothing charges any more, and a PWM cycle that repeats itself is not solved again. Keep both, or a circuit with one capacitor costs a whole processor.
-- PWM above `sim/transient.py::SHORTEST_PERIOD` charges as if it were that slow.
+- Everything without a capacitor, a coil or a motor settles at once and is solved once per change. Joined nets that hold one belong to a `sim/transient.py::Charging`, which follows them through time. How it does that, and how PWM and AC run in it, is in `simulator-solver`.
+- A group rests when nothing in it moves any more, and a cycle that repeats itself is not solved again. Keep both, or a circuit with one capacitor costs a whole processor.
 - Supplies with grounds of their own can meet in one circuit, as an AC supply does when a bridge's minus is a board's GND. `sim/pinhub.py::PinHub._settle_across` solves all paths between them together, so what leaves a supply also comes back to it.
 
 ## Power that comes through other parts
@@ -39,8 +34,8 @@ The hub keeps what it solved, because a sketch repeats the same states all the t
 - A pressed button or a turned meter builds the nets anew. `sim/pinhub.py::PinHub._paths` carries the last reading of every path over, because a path without a reading counts as 0 V and would restart the board.
 - When USB is unplugged, `sim/pinhub.py::PinHub.release` stops driving each supply pin and reads it at once, so a board whose supply is up runs on without a restart, and so does every display on that net. A voltage below `sim/pinhub.py::FEED_STEP` counts as none, or the rest in a capacitor would keep USB away.
 - While a rail drives a net, its paths keep no old readings. A capacitor's group that something else drove for a while goes on from now by `sim/transient.py::Charging.wake`, and a group that was replaced no longer answers for its nets. Otherwise a mere reading empties a capacitor, and the board goes off when USB leaves.
-- An AC supply takes 40 steps in each cycle, and every step is a solved circuit. Its limit only needs the two highest steps, `sim/parts/integrated.py::ACSupply`. It once solved all 40 at every small change of its load, up to 24 times each, and that alone brought a circuit with motors down to a fiftieth of real time. Once four cycles were alike, `sim/waves.py::Wave` puts the kept steps back instead of solving them. Whatever else works out the same paths calls `sim/waves.py::Wave.disturb`, and the next cycles are solved again. It does not repeat below 25 Hz, beside PWM, or while a part waits for a voltage, as a 555 does.
-- A meter takes a short step of an AC cycle as a whole, once it has passed, see `sim/transient.py::Charging.follow`. A look in the middle of a charging pulse once made it read three times too much.
+- An AC supply takes 40 steps in each cycle. Its limit only needs the two highest ones, `sim/parts/integrated.py::ACSupply`. It once solved all 40 at every small change of its load, and that alone brought a circuit with motors down to a fiftieth of real time.
+- A meter takes a short step of an AC cycle as a whole, once it has passed. A look in the middle of a charging pulse once made it read three times too much.
 - An AC supply that was just switched on has no reading for every step of its wave yet. Look before you index `sim/pinhub.py::Branch.flows` by the phase. An error there once left a board waiting for power until the app was restarted.
 - Before Play there is no voltage yet, and `sim/pinhub.py::PinHub.behind_supply` only tells that a supply is there.
 
@@ -79,6 +74,7 @@ The hub keeps what it solved, because a sketch repeats the same states all the t
 
 - `sim/pinhub.py::PinHub.amps_out` gives the current that a rail or a pin delivers into the paths on its net.
 - `sim/dc_load.py::DCLoad` solves everything that hangs on one bench supply. `sim/power.py::supply_loads` adds the boards as typical loads and each servo's present current.
+- **Chips take their own current:** `sim/parts/integrated.py::ICModel` has what each draws at rest, and an op-amp also takes from its plus pin what its output gives.
 - The supply obeys its voltage, current and power limits, and reports which one is in charge. It keeps the peak since Play, and `sim/engine.py::SimulatorEngine.overloads` warns while the circuit asks for more. See `sim/dc_load.py::DCLoad.limit` and `sim/parts/integrated.py::DCSupply`.
 - `sim/parts/integrated.py::ACSupply` runs through a sine in steps, and its setting is the RMS voltage. It shares no ground with a board until its N lead is wired to that board's GND, so without that wire no current flows between them.
 - Board currents are in `sim/power.py::BOARD_AMPS`, and `sim/engine.py::SimulatorEngine.board_draw` puts what somebody set in the Inspector before them. Motors, relay modules and the I2C LCD have their currents as properties. Servo currents are constants in `sim/parts/sensors.py::_ServoMotor`, and `sim/parts/sensors.py::_ServoMotor.load_amps` gives the current of the moment: resting, moving, or much more as it starts or turns around. When you change a value, use a datasheet and list it in `README.md`.
@@ -113,7 +109,7 @@ Shown in the Inspector and not taken from USB today, because they draw little: d
 3. At the end the part's `broken` flag is set, or the board joins `sim/engine.py::SimulatorEngine.damaged_boards`. A broken part conducts nothing and drives nothing. Everything else carries on.
 4. Only a reset repairs. See `sim/engine.py::SimulatorEngine._reset_parts`.
 
-Every part that has a rating needs a reading here. If it has none, it can never burn, and the owner asked for damage "on every component".
+A contact has one too: a DIP or tilt switch burns when it carries more than its rating. Every part that has a rating needs a reading here. If it has none, it can never burn, and the owner asked for damage "on every component".
 
 ## Diagnostics
 
@@ -130,4 +126,4 @@ LED brightness is an average over a short window, so PWM looks steady and slow b
 
 ## Checks
 
-`selftest/test_parts.py` covers all of this without a window, `selftest/test_solver.py` the solver, and `selftest/test_diagnostics.py` the findings. `selftest/test_components.py::test_inputs`, `selftest/test_components.py::test_shorts`, `selftest/test_components.py::test_rgb_mix` `selftest/test_components.py::test_ac`, `selftest/test_components.py::test_capacitors`, `selftest/test_components.py::test_supply_behind_parts` and `selftest/test_components.py::test_multimeter` hold the circuit rules above. For the rest start with `selftest/test_parts.py::test_board_power`, `selftest/test_parts.py::test_dc_supply_meter`, `selftest/test_parts.py::test_board_load_meter`, `selftest/test_parts.py::test_usb_undervolt`, `selftest/test_parts.py::test_passive_stress`, `selftest/test_parts.py::test_supply_stress` and `selftest/test_parts.py::test_damage_isolation`. Then run `selftest/test_gui.py` and `selftest/test_wiring.py::check_undervolt` for what the person sees.
+`selftest/test_parts.py` covers all of this without a window, `selftest/test_solver.py` and `selftest/test_accuracy.py` the solver, and `selftest/test_diagnostics.py` the findings. `selftest/test_components.py::test_inputs`, `selftest/test_components.py::test_shorts`, `selftest/test_components.py::test_rgb_mix`, `selftest/test_components.py::test_ac`, `selftest/test_components.py::test_capacitors`, `selftest/test_components.py::test_supply_behind_parts` and `selftest/test_components.py::test_multimeter` hold the circuit rules above. For the rest start with `selftest/test_parts.py::test_board_power`, `selftest/test_parts.py::test_dc_supply_meter`, `selftest/test_parts.py::test_board_load_meter`, `selftest/test_parts.py::test_usb_undervolt`, `selftest/test_parts.py::test_passive_stress`, `selftest/test_parts.py::test_supply_stress` and `selftest/test_parts.py::test_damage_isolation`. Then run `selftest/test_gui.py` and `selftest/test_wiring.py::check_undervolt` for what the person sees.

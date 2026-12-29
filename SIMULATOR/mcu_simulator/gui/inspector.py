@@ -151,6 +151,6 @@ class NoBoard(QWidget):
         layout.addStretch(3)
 
     def set_project_open(self, opened) -> None:
-        self.message.setText("This circuit has no board yet. Its sketch and serial monitor will appear here."
+        self.message.setText("This circuit runs without a board. Add one to write a sketch, which then appears here with its serial monitor."
                              if opened else "No project open")
         self.button.setVisible(opened)

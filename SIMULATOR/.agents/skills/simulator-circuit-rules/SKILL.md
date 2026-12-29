@@ -69,6 +69,7 @@ This is a part of `simulator-user-rules`. The parts themselves are in `simulator
 - **Asked:** 2026-12-23, "how actual a electricity flows from each component. Pull up and down resistor was not working fine."
 - **Where:** `sim/circuit.py::solve` and `sim/pinhub.py::PinHub`.
 - **Guard:** `selftest/test_components.py::test_inputs` and `selftest/test_components.py::test_resistors`.
+- **Also:** 2026-12-29, "Some users won't use the App for MCU but only for electronics/electrical simulation only so we need to make this accurate as much as possible." Every part follows the curve of its datasheet, and `selftest/test_accuracy.py::test_steady_circuits` and `selftest/test_accuracy.py::test_waves` compare 71 circuits with SPICE. A circuit needs no board: it starts, runs, is measured and saved without one. See `simulator-solver`.
 
 ### A loose input is unsteady, and the app doesn't say so
 

@@ -446,7 +446,7 @@ class _Survey:
                      "An LED lets current through in one direction only.")
         else:
             self.add(WARNING, "W_NO_CURRENT", uid, f"{name} will not run: there is no closed way for a current through it.",
-                     "Follow its two sides: one must reach a supply or a pin of a board, the other GND.",
+                     f"Follow its two sides: one must reach a supply{' or a pin of a board' if self.plan.boards else ''}, the other GND.",
                      "Current flows only around a closed way, from the plus of a supply through the part and back to GND.")
 
     def knows(self, part) -> bool:
@@ -492,7 +492,7 @@ class _Survey:
     def look(self) -> None:
         for part in self.parts.values():
             if isinstance(part, PoweredPart) and part.powered or isinstance(part, LogicIC) and (
-                    self.hub.supply_voltage(part.id, implicit=False) >= part.MODEL.supply_range[0]):
+                    part.supply_volts >= part.MODEL.supply_range[0]):
                 self.ran.add(part.id)
             for branch in self.hub.part_branches.get(part.id, ()):
                 volts, amps, *_ = branch.means

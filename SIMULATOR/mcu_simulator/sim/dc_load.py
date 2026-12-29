@@ -4,28 +4,46 @@ from collections import defaultdict
 from functools import cached_property
 from math import inf, sqrt
 
-from .circuit import solve
+from .circuit import shape, solve
+from .solver import core as solver
+from .solver import laws
 
 
 MOST_KNOWN = 64  # circuits that a supply remembers
 
 
+def _steady(part, index, law):
+    """What such a path is to a supply once nothing moves any more: (ohms, volts that it takes away), or None for no load."""
+    if law.kind == solver.BASE:
+        return 1.0, laws.base_alone(part.conductors()[part.conductors()[index][4]][3], joined=False)
+    if law.kind in (solver.BIPOLAR, solver.MOSFET, solver.REGULATOR, solver.LIGHT):
+        # As far open as it was last. The supply looks again when that changes.
+        return (1 / part.lets_through, 0.0) if index == getattr(part, "LOAD", None) and part.lets_through else None
+    if law.kind == solver.COIL:
+        return law.numbers[1], 0.0
+    if law.kind == solver.MOTOR:
+        return law.numbers[0], laws.plain(law.numbers[0], part.told)
+    return None
+
+
 class DCLoad:
-    def __init__(self, supply, parts, nets, *, rail=None, behind=()):
+    def __init__(self, supply, parts, nets, *, rail=None, behind=(), cores=None):
+        self._cores = {} if cores is None else cores  # the equations of circuits like this one, which its supply keeps
         positive, ground = rail or (nets.get((supply, "V+")), nets.get((supply, "GND")))
         self.positive, self.ground = positive, ground
         self.short = positive is not None and positive == ground
         branches = []
         neighbors = defaultdict(set)
         for part in parts:
-            for index, (first, second, ohms, drop, *control) in enumerate(() if part.broken or part.STORES and not part.KEEPS else part.conductors()):
-                a, b, on = nets.get((part.id, first)), nets.get((part.id, second)), part.switches.get(index, 1)
+            for index, (first, second, ohms, drop, *_) in enumerate(() if part.broken else part.conductors()):
+                a, b = (nets.get((part.id, pin if pin not in part.INNER else part.tied(pin) or pin)) for pin in (first, second))
+                on = part.switches.get(index, 1)
                 if a is None or b is None or a == b or not on:
                     continue
-                if control:  # as far open as it was last. The supply looks again when that changes
-                    if not (siemens := part.lets_through):
+                if isinstance(drop, laws.Law) and drop.kind != solver.DIODE:
+                    if (found := _steady(part, index, drop)) is None:
                         continue
-                    ohms, drop = 1 / siemens, 0.0
+                    ohms, drop = found
                 branches.append((a, b, (on[0] if isinstance(on, tuple) else 1) / ohms, drop))
                 neighbors[a].add(b)
                 neighbors[b].add(a)
@@ -44,7 +62,6 @@ class DCLoad:
         self.branches = tuple(branch for branch in branches if ground in reachable and branch[0] in reachable)
         self.nodes = {node: row for row, node in enumerate(sorted(reachable - {positive, ground}))}
         self._samples = {}
-        self._conducting = []
 
     @cached_property
     def _linear(self):
@@ -54,8 +71,12 @@ class DCLoad:
     def _amps_at(self, volts):
         if volts not in self._samples:
             end = lambda node: (self.nodes.get(node), volts if node == self.positive else 0.0)
-            _, _, amps = solve(len(self.nodes), [(*end(a), *end(b), siemens, drop) for a, b, siemens, drop in self.branches],
-                               conducting=self._conducting)
+            size, branches = len(self.nodes), [(*end(a), *end(b), siemens, drop) for a, b, siemens, drop in self.branches]
+            like = shape(size, branches)
+            _, _, amps, core = solve(size, branches, core=self._cores.pop(like, None))
+            if len(self._cores) >= MOST_KNOWN:
+                del self._cores[next(iter(self._cores))]
+            self._cores[like] = core
             self._samples[volts] = max(0.0, sum(((a == self.positive) - (b == self.positive)) * flow
                                                 for (a, b, *_), flow in zip(self.branches, amps)))
         return self._samples[volts]
@@ -64,9 +85,6 @@ class DCLoad:
         """This circuit, or the same one from before with what it worked out. Loads come and go, so a few are kept."""
         key = self.positive, self.ground, self.branches
         if (found := known.get(key)) is None:
-            last = next(reversed(known.values()), None)
-            if last is not None and [branch[::3] for branch in last.branches] == [branch[::3] for branch in self.branches]:
-                self._conducting = last._conducting[:]  # other resistances seldom turn a diode around
             if len(known) >= MOST_KNOWN:
                 del known[next(iter(known))]
             found = known[key] = self

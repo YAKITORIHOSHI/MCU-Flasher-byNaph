@@ -6,7 +6,7 @@ from .boards import CHIP_BOARDS
 from .parts.base import PoweredPart
 from .parts.capacitors import CAPACITORS
 from .parts.diodes import DiodePart
-from .parts.analog import OptocouplerIC, Regulator, Warms
+from .parts.analog import AmplifierIC, OptocouplerIC, Regulator, Warms
 from .parts.batteries import BatteryPart
 from .parts.basic import RESISTIVE_SENSORS, BuzzerPart, SlideSwitchPart
 from .parts.instruments import OscilloscopePart
@@ -18,6 +18,7 @@ from .power import ATTINYS, input_label, input_limits, usb_amps
 
 
 PIN_AMPS = .04  # the ATmega328P's and ESP32's absolute maximum for one pin
+SPIKE = .02  # of the time: what is shorter does not wear a transistor out by its voltage
 PIN_SHORT_AMPS = .2  # estimate: what a pin's own transistor lets through into a short circuit
 
 
@@ -156,7 +157,8 @@ def stress_readings(engine):
             path, name = part.path(), part.LABEL.split(" ")[0]
             if path is not None:
                 record(uid, "Overcurrent", name, path.means[1], getattr(part, "WARN_AMPS", part.MOST_AMPS), part.MOST_AMPS, "A")
-                record(uid, "Overvoltage", name, path.peak(lambda volts, amps: volts), .9 * part.MOST_VOLTS, part.MOST_VOLTS, "V")
+                # The short spike of a coil that it switches off only counts by its heat, which is among its watts.
+                record(uid, "Overvoltage", name, path.peak(lambda volts, amps: volts, SPIKE), .9 * part.MOST_VOLTS, part.MOST_VOLTS, "V")
             if isinstance(part, Warms):
                 record(uid, "Overheating", name, part.celsius, 100.0, 400.0, "°C")
             else:
@@ -182,8 +184,9 @@ def stress_readings(engine):
                         record(uid, "Overcurrent", role["label"], abs(hub.net_amps(hub.nets[nets[uid, pin]])), most, 2 * most, "A")
                 for branch in hub.part_branches.get(uid, ()):
                     if branch.index in part.switches:
-                        record(uid, "Overcurrent", part.terminals()[branch.pins[0]]["label"],
-                               branch.means[1], most, 3 * most, "A")
+                        legs = part.terminals()
+                        record(uid, "Overcurrent", next(legs[pin]["label"] for pin in branch.pins if pin in legs),
+                               branch.means[1], most, (2 if part.INNER else 3) * most, "A")
             elif isinstance(part, RelayPart):
                 for name in part.names:
                     record(uid, "Overcurrent", f"Contact COM{name}", abs(engine.measure().edge((uid, f"COM{name}")).mean()),
@@ -191,7 +194,7 @@ def stress_readings(engine):
             ground = nets.get((uid, "GND"))
             max_vcc = part.SUPPLY_MAX if isinstance(part, PoweredPart) else part.MODEL.supply_range[1]
             label = part.MODEL.supply if isinstance(part, LogicIC) else "VCC"
-            check_voltage(uid, label, rail(nets.get((uid, "VCC")), ground), getattr(part, "SUPPLY_WARNS", max_vcc), max_vcc)
+            check_voltage(uid, label, (part.supply_volts,) * 2 if isinstance(part, AmplifierIC) else rail(nets.get((uid, "VCC")), ground), getattr(part, "SUPPLY_WARNS", max_vcc), max_vcc)
             if (vccb := nets.get((uid, "VCCB"))) is not None:
                 check_voltage(uid, "VCCB", rail(vccb, ground), 5.5, 5.5)
             if known_rails or alternating:

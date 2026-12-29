@@ -1,20 +1,23 @@
 """Transistors, and the LM317 regulator, which is one with its own reference voltage.
 
 Each has a path that opens as far as another path of it tells: the base current, the voltage at the gate, or the voltage
-between OUT and ADJ. `sim/circuit.py::solve` works that out together with everything around it.
+between OUT and ADJ. The number after a path's law is that other path. `sim/solver/core.py` works both out together with
+everything around them.
 """
 
 from __future__ import annotations
 
+from ..solver import laws
 from .analog import Warms
 from .base import CATALOG, Part
+
+
+IDLE_AMPS = 1e-9  # what a closed one lets through at most
 
 
 class Transistor(Part):
     """Its first path controls the second one, which carries the load."""
     SIZE = (50, 65)
-    GAIN, STARTS = 0.0, 0.0  # amperes for each volt beyond the voltage at which it starts to open
-    ON_OHMS = 1.0
     WARN_AMPS, MOST_AMPS, MOST_VOLTS, MOST_WATTS = .6, .8, 40.0, .625
     PINS = ()  # from left to right, as (terminal, label)
     LOAD = 1  # the path that carries the load
@@ -32,21 +35,24 @@ class Transistor(Part):
 
     @property
     def amps(self) -> float:
+        """What it carries, or below zero what comes back through the diode inside it."""
         path = self.path() if self.live else None
-        return path.means[1] if path else 0.0
+        amps = 0.0 if path is None else sum(branch.means[1] * (1 if branch.a is path.a else -1) for branch in self.hub.part_branches[self.id]
+                                            if {branch.a, branch.b} == {path.a, path.b})
+        return amps if abs(amps) > IDLE_AMPS else 0.0
 
     @property
     def watts(self) -> float:
-        return sum(branch.means[2] for branch in self.hub.part_branches.get(self.id, ())) if self.live else 0.0
+        return max(0.0, sum(branch.means[2] for branch in self.hub.part_branches.get(self.id, ()))) if self.live else 0.0
 
     def on_current(self, pins, flow, strength, nominal, cycles):
-        if pins != self.conductors()[self.LOAD][:2]:
+        if (path := self.path()) is None or pins != path.pins or not path.flows:
             return
-        if (path := self.path()) is not None and len(path.flows) > 1:  # behind an AC supply it opens and closes with every wave
+        if len(path.flows) > 1:  # behind an AC supply it opens and closes with every wave
             volts, amps, _ = path.means
             siemens = amps / volts if amps > 1e-9 and volts > 1e-9 else 0.0
         else:
-            siemens = sum(share * amps / volts for share, volts, amps in flow if amps > 1e-9 and volts > 1e-9)
+            siemens = sum(share * amps / volts for share, volts, amps in path.flows[0] if amps > 1e-9 and volts > 1e-9)
         if abs(siemens - self.lets_through) > .02 * max(siemens, self.lets_through):
             self.lets_through, self.hub.turned = siemens, True
 
@@ -61,18 +67,19 @@ class Transistor(Part):
 class NpnPart(Transistor):
     KIND, LABEL = "npn", "2N2222 NPN transistor"
     PINS = ("E", "Emitter"), ("B", "Base"), ("C", "Collector")
-    BASE_OHMS, STARTS = 10.0, .65
-    GAIN = 200 / BASE_OHMS  # it multiplies the base current by 200
+    LAW = laws.bipolar(1e-14, 200)  # it multiplies the base current by 200
+    BREAKS_AT = 65.0  # volts between C and E, typically, where the datasheet only promises MOST_VOLTS
 
     def conductors(self):
-        return ("B", "E", self.BASE_OHMS, self.STARTS), ("C", "E", self.ON_OHMS, 0.0, (0, self.GAIN, self.STARTS))
+        return ("B", "E", 1.0, laws.BASE, 1), ("C", "E", 1.0, self.LAW, 0), ("C", "E", 5.0, self.BREAKS_AT)
 
 
 class PnpPart(NpnPart):
     KIND, LABEL = "pnp", "2N2907 PNP transistor"
+    LAW = laws.bipolar(1e-14, 250, early=120)
 
     def conductors(self):
-        return ("E", "B", self.BASE_OHMS, self.STARTS), ("E", "C", self.ON_OHMS, 0.0, (0, self.GAIN, self.STARTS))
+        return ("E", "B", 1.0, laws.BASE, 1), ("E", "C", 1.0, self.LAW, 0), ("E", "C", 5.0, self.BREAKS_AT)
 
 
 class DarlingtonPart(NpnPart):
@@ -80,13 +87,16 @@ class DarlingtonPart(NpnPart):
     KIND, LABEL = "tip120", "TIP120 Darlington transistor"
     SIZE = (60, 110)
     PINS = ("B", "Base"), ("C", "Collector"), ("E", "Emitter")
-    STARTS, ON_OHMS, LOSS = 1.25, .25, .7
-    GAIN = 1000 / NpnPart.BASE_OHMS
+    INNER = {"inside": {}}  # where the first one drives the second
+    LOAD = 3
+    FIRST = laws.bipolar(2e-13, 60, crowds=.5, base=5.0, collector=.5, emitter=.1)
+    SECOND = laws.bipolar(3e-12, 40, crowds=3.0, base=1.0, collector=.12, emitter=.04)
     WARN_AMPS, MOST_AMPS, MOST_VOLTS, MOST_WATTS = 4.0, 5.0, 60.0, 2.0  # watts without a heat sink
 
     def conductors(self):
-        return (("B", "E", self.BASE_OHMS, self.STARTS), ("C", "E", self.ON_OHMS, self.LOSS, (0, self.GAIN, self.STARTS)),
-                ("E", "C", .1, .8))
+        return (("B", "inside", 1.0, laws.BASE, 1), ("C", "inside", 1.0, self.FIRST, 0),
+                ("inside", "E", 1.0, laws.BASE, 3), ("C", "E", 1.0, self.SECOND, 2),
+                ("B", "inside", 8000.0, 0.0), ("inside", "E", 120.0, 0.0), ("E", "C", 1.0, laws.junction(1e-11, 1.1, .05, 75)))
 
 
 class NmosPart(Transistor):
@@ -94,29 +104,29 @@ class NmosPart(Transistor):
     SIZE = (60, 110)
     PINS = ("G", "Gate"), ("D", "Drain"), ("S", "Source")
     GATE_OHMS = 100e6  # a gate without a wire counts as LOW. A real one keeps any charge, so give it a resistor
-    GAIN, STARTS, ON_OHMS = 10.0, 1.6, .025
+    LAW, DIODE = laws.mosfet(50, 2.02, slope=.0026, source=.012, drain=.001), laws.junction(1e-11, 1.1, .01, 60)
     WARN_AMPS, MOST_AMPS, MOST_VOLTS, MOST_WATTS = 30.0, 47.0, 55.0, 2.0  # watts without a heat sink
     MOST_GATE_VOLTS = 16.0
 
     def conductors(self):
-        return ("G", "S", self.GATE_OHMS, 0.0), ("D", "S", self.ON_OHMS, 0.0, (0, self.GAIN, self.STARTS)), ("S", "D", .02, .7)
+        return ("G", "S", self.GATE_OHMS, 0.0), ("D", "S", 1.0, self.LAW, 0), ("S", "D", 1.0, self.DIODE)
 
 
 class PmosPart(NmosPart):
     KIND, LABEL = "pmos", "IRF9540N MOSFET P-channel"
-    GAIN, STARTS, ON_OHMS = 5.0, 3.0, .117
+    LAW, DIODE = laws.mosfet(8, 3.4, slope=.01, source=.05, drain=.03), laws.junction(1e-11, 1.1, .01, 110)
     WARN_AMPS, MOST_AMPS, MOST_VOLTS = 15.0, 23.0, 100.0
     MOST_GATE_VOLTS = 20.0
 
     def conductors(self):
-        return ("S", "G", self.GATE_OHMS, 0.0), ("S", "D", self.ON_OHMS, 0.0, (0, self.GAIN, self.STARTS)), ("D", "S", .02, .7)
+        return ("S", "G", self.GATE_OHMS, 0.0), ("S", "D", 1.0, self.LAW, 0), ("D", "S", 1.0, self.DIODE)
 
 
 class SmallNmosPart(NmosPart):
     KIND, LABEL = "nmos-small", "2N7000 small MOSFET N-channel"
     SIZE = (50, 65)
     PINS = ("S", "Source"), ("G", "Gate"), ("D", "Drain")
-    GAIN, STARTS, ON_OHMS = .32, 2.1, 1.8
+    LAW, DIODE = laws.mosfet(.25, 2.1, source=.3, drain=.2), laws.junction(1e-11, 1.1, .1, 66)
     WARN_AMPS, MOST_AMPS, MOST_VOLTS, MOST_WATTS, MOST_GATE_VOLTS = .2, .35, 60.0, .4, 20.0
 
 
@@ -124,7 +134,7 @@ class SmallPmosPart(PmosPart):
     KIND, LABEL = "pmos-small", "BS250 small MOSFET P-channel"
     SIZE = (50, 65)
     PINS = ("D", "Drain"), ("G", "Gate"), ("S", "Source")
-    GAIN, STARTS, ON_OHMS = .15, 2.2, 9.0
+    LAW, DIODE = laws.mosfet(.056, 2.3, slope=.01, source=3, drain=3), laws.junction(1e-11, 1.1, .5, 50)
     WARN_AMPS, MOST_AMPS, MOST_VOLTS, MOST_WATTS, MOST_GATE_VOLTS = .18, .3, 45.0, .7, 20.0
 
 
@@ -135,14 +145,14 @@ class Lm317Part(Warms, Transistor):
     SIZE = (60, 110)
     ART = "REGULATOR_LM317"
     PINS = ("ADJ", "ADJ"), ("OUT", "OUT"), ("IN", "IN")
-    REFERENCE, DROPOUT = 1.25, 1.7
-    GAIN, ON_OHMS = 1000.0, .3
+    LAW = laws.regulator(1.25, 1.7, .3, 2.2)  # the volts that it holds and loses, its ohms, and the most amperes
+    ADJ_AMPS = laws.light(50e-6)  # what leaves at ADJ whatever happens
     MOST_VOLTS, MOST_AMPS, KELVIN_PER_WATT = 40.0, 1.5, 62.0  # volts between IN and OUT
 
     def conductors(self):
         if self.resting:
             return ()
-        return ("ADJ", "OUT", 1e6, 0.0), ("IN", "OUT", self.ON_OHMS, self.DROPOUT, (0, self.GAIN, -self.REFERENCE))
+        return ("ADJ", "OUT", 1e8, 0.0), ("IN", "OUT", 1.0, self.LAW, 0), ("IN", "ADJ", 1.0, self.ADJ_AMPS)
 
     def _regulate(self):
         self.hub.conductors_changed()

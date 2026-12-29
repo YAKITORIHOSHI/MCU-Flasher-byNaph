@@ -5,7 +5,7 @@ description: Step by step guide for adding a new part to MCU Simulator, from its
 
 # Add a component
 
-Read `simulator-components` and `simulator-electrical` first. For a logic IC, a row in `sim/parts/integrated.py::MODELS` and its picture may be all you need. Then go to Test.
+Read `simulator-components` and `simulator-electrical` first, and `simulator-solver` for a part that conducts. For a logic IC, a row in `sim/parts/integrated.py::MODELS` and its picture may be all you need. Then go to Test.
 
 Start from the part that is most like the new one:
 

@@ -37,6 +37,7 @@ On Windows the Python is `python.exe` in the local runtime named by `sim/host.py
 | `selftest/test_new_parts.py` | Transistors, regulators, batteries, motors, relays, sensors, segments, infrared, generator and oscilloscope, and a sketch with IRremote and Adafruit's LED Backpack | Python only |
 | `selftest/test_more_parts.py` | Inductor, bulb, light sensors, DIP and tilt switches, keypads, TMP36, soil and gas sensors, TIP120, small MOSFETs, bare relays, vibration and stepper motors, USB cable, NeoPixels, distance sensors, SD card, touch TFT, and sketches with Adafruit_NeoPixel, Stepper, VL53L1X, SD, Adafruit_ILI9341 and XPT2046_Touchscreen | Python only |
 | `selftest/test_solver.py` | The circuit solver against the answers of spice-lite in `selftest/spice_reference.json`, diodes in series, and how many tries a supply's limit takes | Python only |
+| `selftest/test_accuracy.py` | 71 circuits against ngspice, whose answers are in `selftest/spice_circuits.json`: voltages, waves and spikes. Then supplies above and below ground, what chips and contacts carry, and speed. Give it names, such as `waves`, for a part of it. `selftest/spice_circuits.py` holds the circuits | Python only. Making the answers again needs ngspice |
 | `selftest/test_diagnostics.py` | What Diagnostics finds, and that it is silent about circuits that work, then its tab | Python, and PySide6 for the tab |
 | `selftest/test_graphics_card.py` | The map drawn by the graphics card against the one drawn by the processor: every kind of part, displays, charges, both themes, and starts without a card. `KEEP=FOLDER` saves the pictures | PySide6. On Linux `xvfb-run`, which gives it a hidden screen. On Windows it opens a window |
 | `selftest/test_radio.py` | The ESP32's WiFi, Bluetooth, I2C and SPI link: the router's network, a stand-in for the real one, two boards and the phone | Python only. It uses sockets of this computer and no internet |
@@ -58,7 +59,8 @@ On Windows the Python is `python.exe` in the local runtime named by `sim/host.py
 | You changed | Run |
 | --- | --- |
 | Anything | `selftest/test_skills.py` |
-| `sim/pinhub.py`, `sim/power.py`, `sim/usb_rail.py`, `sim/stress.py`, `sim/dc_load.py`, `sim/circuit.py`, `sim/diagnostics.py`, `sim/parts/` | `selftest/test_solver.py`, `selftest/test_diagnostics.py`, `selftest/test_parts.py`, `selftest/test_new_parts.py`, `selftest/test_more_parts.py`, `selftest/test_chips.py`, then `selftest/test_gui.py` and `selftest/test_wiring.py` |
+| `sim/pinhub.py`, `sim/power.py`, `sim/usb_rail.py`, `sim/stress.py`, `sim/dc_load.py`, `sim/circuit.py`, `sim/diagnostics.py`, `sim/parts/` | `selftest/test_solver.py`, `selftest/test_accuracy.py`, `selftest/test_diagnostics.py`, `selftest/test_parts.py`, `selftest/test_new_parts.py`, `selftest/test_more_parts.py`, `selftest/test_chips.py`, then `selftest/test_gui.py` and `selftest/test_wiring.py` |
+| `sim/solver/`, `sim/transient.py`, `sim/waves.py`, `sim/metering.py` | The same, and `selftest/test_accuracy.py` first, once with the plain core and once with the fast one |
 | `sim/avr/` | `selftest/test_cpu.py`, `selftest/test_attiny.py`, `selftest/test_alu_flags.py`, `selftest/test_parts.py`, once with the plain core and once with the fast one |
 | `sim/arm/`, `sim/boards.py`, `sim/native.py` | `selftest/test_microbit.py`, once with the plain core and once with the fast one |
 | `sim/engine.py`, `gui/main_window.py` | All of them |

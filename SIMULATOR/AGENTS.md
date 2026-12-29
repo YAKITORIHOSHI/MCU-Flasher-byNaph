@@ -23,6 +23,7 @@ This folder is MCU Simulator, a PySide6 desktop app that runs the code of an Ard
 | `.agents/skills/simulator-device-rules/SKILL.md` | The same for displays, WiFi and Bluetooth |
 | `.agents/skills/simulator-app-rules/SKILL.md` | The same for setup, updates, systems, speed and how to work on the app |
 | `.agents/skills/simulator-electrical/SKILL.md` | Nets, supplies, USB power and undervolt, current, overload, damage, warnings |
+| `.agents/skills/simulator-solver/SKILL.md` | How a circuit is calculated: curves, steps of time, meters, the check against SPICE, what is simplified |
 | `.agents/skills/simulator-boards/SKILL.md` | Boards, pin headers, board drawings, USB plugs |
 | `.agents/skills/simulator-components/SKILL.md` | Parts such as LEDs, servos, sensors, displays, ICs and the bench supplies |
 | `.agents/skills/simulator-wiring/SKILL.md` | The circuit canvas, wires, breadboards and the Schematic tab |

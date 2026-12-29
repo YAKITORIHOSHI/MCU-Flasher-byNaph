@@ -3,10 +3,10 @@
 from __future__ import annotations
 
 from .base import CATALOG
-from .switches import _ContactPart
+from .switches import ContactPart
 
 
-class KeypadPart(_ContactPart):
+class KeypadPart(ContactPart):
     """A membrane keypad. There are no diodes in it, so three keys held at the corners of a rectangle join the fourth
     corner as well, as on the real one."""
     KIND, LABEL = "keypad-4x4", "Membrane keypad 4x4"

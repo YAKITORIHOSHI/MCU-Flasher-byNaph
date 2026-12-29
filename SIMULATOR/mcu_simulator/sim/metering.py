@@ -5,7 +5,6 @@ current through everything that joins two nets without resistance, such as an am
 board's pin, follows from Kirchhoff's current law: what flows into a net also flows out of it.
 """
 
-from bisect import bisect_right
 from collections import defaultdict
 from dataclasses import dataclass
 from itertools import accumulate, chain
@@ -13,10 +12,12 @@ from math import copysign, sqrt
 
 from .circuit import LEAK_SIEMENS, invert
 from .parts.base import PoweredPart
-from .parts.analog import OptocouplerIC, Regulator
+from .parts.analog import AmplifierIC, OptocouplerIC, Regulator
 from .parts.basic import ButtonPart, BuzzerPart, SlideSwitchPart
+from .parts.capacitors import CapacitorPart
 from .parts.keypads import KeypadPart
-from .parts.integrated import SUPPLIES, ACSupply, LogicIC
+from .parts.integrated import SUPPLIES, ACSupply, DCSupply, LogicIC
+from .parts.switches import ContactPart
 from .parts.transistors import Transistor
 from .parts.meter import MultimeterPart, amount
 from .parts.motors import RelayPart
@@ -74,7 +75,7 @@ class Currents:
     def __init__(self, engine):
         self.engine, self.hub = engine, engine.hub
         parts = engine.parts.values()
-        contacts = ButtonPart, MultimeterPart, SlideSwitchPart, RelayPart, KeypadPart
+        contacts = ButtonPart, MultimeterPart, SlideSwitchPart, RelayPart, ContactPart
         open_links = {(part.id, link) for part in parts if isinstance(part, contacts) for link in part.internal_connections()}
         # The nets again, with every ammeter, button, switch and relay contact taken out.
         links = (((part.id, a), (part.id, b)) for part in parts for a, b in (
@@ -82,14 +83,16 @@ class Currents:
         self._roots = net_roots(chain(engine.wires, links))
         now = self.hub._now()
         self._lately = {branch: branch.lately(now) for branches in self.hub.part_branches.values() for branch in branches}
+        self._grids = {branch: tuple([piece[0] for piece in pieces]) for branch, pieces in self._lately.items()}
         self._cuts = self._time_grid()
+        self._places = {grid: self._place(grid) for grid in set(self._grids.values())}
         self._shares = [end - start for start, end in zip([0.0, *self._cuts], self._cuts)]
         self._rows, self._edges, self._flows = {}, {}, defaultdict(lambda: [0.0] * len(self._shares))
         for uid, (a, b) in open_links:
             fixed = {pair for pair in engine.parts[uid].fixed_connections()}
             if (a, b) not in fixed:
                 part = engine.parts[uid]
-                key = (uid, a, b) if isinstance(part, KeypadPart) else (uid, a) if isinstance(part, RelayPart) else uid
+                key = (uid, a, b) if isinstance(part, KeypadPart) else (uid, a) if isinstance(part, (RelayPart, ContactPart)) else uid
                 self._edges[key] = self._row((uid, a)), self._row((uid, b))
         self._add_parts()
         self._add_boards()
@@ -106,25 +109,28 @@ class Currents:
         """Where the pieces of time end that every branch is constant in."""
         ac = any(isinstance(part, ACSupply) and part.levels for part in self.engine.parts.values())
         cuts = {round(phase / AC_PHASES, 9) for phase in range(1, AC_PHASES)} if ac else set()
-        for pieces in self._lately.values():
-            cuts.update(round(end, 9) for end in accumulate(share for share, _, _ in pieces))
+        for grid in set(self._grids.values()):  # the same for all paths of one part of the circuit
+            cuts.update([round(end, 9) for end in accumulate(grid)])
         return [*sorted(cut for cut in cuts if 0 < cut < 1 - 1e-8), 1.0]
 
-    def _wave(self, pieces) -> Wave:
-        """Pieces of (share of the time, value), laid over the time that all branches agree on."""
-        values, cuts, end, value = [], self._cuts, None, 0.0
-        for share, following in pieces:
-            if end is None:
-                end = share
-            else:
-                values += [value] * (bisect_right(cuts, round(end, 9)) - len(values))
-                end += share
-            value = following
-        values += [value] * (len(cuts) - len(values))
-        return Wave(self._shares, values)
+    def _place(self, grid) -> list:
+        """Which of the pieces that take these shares of the time goes on in each piece that all branches agree on."""
+        ends, at, places = [round(end, 9) for end in accumulate(grid)], 0, []
+        for cut in self._cuts:
+            while at < len(ends) - 1 and ends[at] < cut:
+                at += 1
+            places.append(at)
+        return places
+
+    def _wave(self, values) -> Wave:
+        """The values in the steps of an AC cycle, laid over the time that all branches agree on."""
+        return Wave(self._shares, [values[at] for at in self._place((1 / AC_PHASES,) * AC_PHASES)])
 
     def _waves(self, branch) -> tuple[Wave, Wave]:
-        return tuple(self._wave((piece[0], piece[index]) for piece in self._lately[branch]) for index in (1, 2))
+        pieces, places = self._lately[branch], self._places[self._grids[branch]]
+        if not pieces:
+            return Wave(self._shares, [0.0] * len(places)), Wave(self._shares, [0.0] * len(places))
+        return Wave(self._shares, [pieces[at][1] for at in places]), Wave(self._shares, [pieces[at][2] for at in places])
 
     def _push(self, start, end, amps) -> None:
         """Known current from one net to another, through a part."""
@@ -141,12 +147,12 @@ class Currents:
             self._waves_of[uid] = waves = [(branch, *self._waves(branch)) for branch in self.hub.part_branches.get(uid, ())]
             for branch, _, amps in waves:
                 self._push((uid, branch.pins[0]), (uid, branch.pins[1]), amps.values)
-            if isinstance(part, SUPPLIES):
-                line, ground = part.terminals()
+            if isinstance(part, SUPPLIES) and not getattr(part, "floats", False):
+                line, ground = part.SOURCE, "GND"
                 if self.hub.term_net[uid, line] != self.hub.term_net[uid, ground]:
                     self._edges[uid] = self._row((uid, ground)), self._row((uid, line))
                 elif isinstance(part, ACSupply):
-                    self._push((uid, ground), (uid, line), self._wave((1 / AC_PHASES, copysign(amps, volts)) for volts, amps in part.waves).values)
+                    self._push((uid, ground), (uid, line), self._wave([copysign(amps, volts) for volts, amps in part.waves]).values)
                 else:  # a short circuit takes whatever the supply lets through
                     self._push((uid, ground), (uid, line), part.amps)
             elif isinstance(part, PoweredPart) and (amps := self._module(part)[1]):
@@ -156,7 +162,9 @@ class Currents:
             elif isinstance(part, BuzzerPart) and part.active:
                 self._push((uid, "S"), (uid, "GND"), part.SOUND_AMPS)
             if isinstance(part, LogicIC):
-                for pin, role in part.terminals().items():
+                if own := part.load_amps(part.supply_volts):
+                    self._push((uid, "VCC"), (uid, "GND"), own)
+                for pin, role in (part.terminals() | part.INNER).items():
                     level, _ = part.pin_drive(pin)
                     if level is None and role.get("kind") == "analog" and part._analog_volts is not None:
                         level = 1
@@ -251,11 +259,14 @@ class Currents:
         part = self.engine.parts[uid]
         if part.broken or not self.hub.live:
             return Reading(0.0, 0.0, 0.0, gives=part.GIVES)
-        if isinstance(part, SUPPLIES):
+        if isinstance(part, SUPPLIES) and not getattr(part, "floats", False):
             return self._supply(part)
         if isinstance(part, (ButtonPart, SlideSwitchPart)):
             amps, ac = self.edge(uid).shown()
             return Reading(0.0, abs(amps), 0.0, ac)
+        if isinstance(part, ContactPart):  # all that goes through its contacts together
+            shown = [self.edge((uid, *link) if isinstance(part, KeypadPart) else (uid, link[0])).shown() for link in part.internal_connections()]
+            return Reading(0.0, sum(abs(amps) for amps, _ in shown), 0.0, any(ac for _, ac in shown))
         if part.ONLY_JOINS or part.KIND == "multimeter":
             return None
         if isinstance(part, Transistor):  # what lies across it, what it lets through, and the heat
@@ -268,10 +279,7 @@ class Currents:
         if (waves := self._waves_of.get(uid)) and (not isinstance(part, LogicIC) or isinstance(part, OptocouplerIC)):
             shown = [(volts.shown(), amps.shown(), volts.mean(amps)) for _, volts, amps in waves]
             (volts, ac), _, _ = max(shown, key=lambda row: abs(row[0][0]))
-            if part.STORES and part.KEEPS:
-                (volts, ac), (amps, _), watts = shown[0]
-                return Reading(volts, amps, abs(watts), ac)
-            if part.STORES:  # it gives back what it took, so a whole cycle only costs what its own resistance loses
+            if isinstance(part, CapacitorPart):  # it gives back what it took, so a whole cycle only costs what its own resistance loses
                 (_, _, amps), = waves
                 return Reading(volts, amps.shown()[0], abs(volts * amps.mean()) + part.OHMS * amps.mean(amps), ac)
             if part.KIND in ("rgbled", "seven-segment", "pot"):
@@ -284,9 +292,12 @@ class Currents:
             volts, amps = self.hub.volts((uid, "S")), part.SOUND_AMPS if part.active else 0.0
             if part.pulsed:  # the sketch switches it on and off
                 volts = self.hub.nets[self.hub.term_net[uid, "S"]].nominal / 2
+        elif isinstance(part, AmplifierIC):
+            _, volts, amps = next((wave for wave in self._waves_of.get(uid, ()) if wave[0].index == part.LOAD), (None, None, None))
+            volts, amps = (volts.mean(), amps.mean()) if volts else (0.0, 0.0)
         elif isinstance(part, LogicIC):
-            volts = self.hub.supply_voltage(uid, implicit=False)
-            amps = sum(max(0.0, self.edge((uid, pin)).mean()) for pin in part.terminals() if (uid, pin) in self._edges)
+            volts = part.supply_volts
+            amps = part.load_amps(volts) + sum(max(0.0, self.edge((uid, pin)).mean()) for pin in (*part.terminals(), *part.INNER) if (uid, pin) in self._edges)
         elif isinstance(part, PoweredPart):
             volts, amps = self._module(part)
         else:
@@ -294,14 +305,18 @@ class Currents:
         return Reading(volts, amps, volts * amps)
 
     def _supply(self, part) -> Reading:
-        state = part.state()
         amps, ac = self.edge(part.id).shown()
-        if state["mode"] in ("CC", "CP") or not amps:  # at its limit, or into a short circuit
+        if part.mode in ("CC", "CP") or not amps:  # at its limit, or into a short circuit
+            state = part.state()
             return Reading(state["volts"], state["amps"] or 0.0, state["watts"] or 0.0, "hertz" in state, True)
-        if "hertz" not in state:
-            return Reading(state["volts"], amps, state["volts"] * amps, gives=True)
-        volts = self._wave((1 / AC_PHASES, volts) for volts in part.levels)
-        return Reading(state["volts"], sqrt((wave := self.edge(part.id)).mean(wave)), abs(volts.mean(wave)), True, True)
+        if isinstance(part, DCSupply):
+            return Reading(part.output_voltage, amps, part.output_voltage * amps, gives=True)
+        if part.INNER:  # behind its own resistance, so its terminals tell
+            (_, _, amps), (_, volts, _) = self._waves_of[part.id]
+            (shown, ac), (through, _) = volts.shown(), amps.shown()
+            return Reading(shown, through, abs(volts.mean(amps)), ac, True)
+        volts = self._wave(part.levels)
+        return Reading(round(sqrt(volts.mean(volts)), 4), sqrt((wave := self.edge(part.id)).mean(wave)), abs(volts.mean(wave)), True, True)
 
     def board(self, uid) -> tuple[Reading, Reading]:
         """What a board takes in, and what its pins and supply outputs hand on."""

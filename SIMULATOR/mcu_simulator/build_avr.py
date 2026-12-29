@@ -1,8 +1,8 @@
-"""Build the fast processors that the simulator ships: the Uno's in ``prebuilt/avr-native`` and the micro:bit's in
-``prebuilt/arm-native``.
+"""Build the fast cores that the simulator ships: the Uno's processor in ``prebuilt/avr-native``, the micro:bit's in
+``prebuilt/arm-native`` and the equations of the circuit in ``prebuilt/solver-native``.
 
-Run it with any Python that has pip, after every change to ``core.py`` or ``core.pxd`` in ``sim/avr``
-or ``sim/arm``. It builds what is out of date, takes about a minute and needs the internet:
+Run it with any Python that has pip, after every change to ``core.py`` or ``core.pxd`` in ``sim/avr``,
+``sim/arm`` or ``sim/solver``. It builds what is out of date, takes about a minute and needs the internet:
 
 * Cython turns ``core.py`` into C, and Zig compiles that for each Python version that a
   supported system has, and for Windows' bundled Python. Zig compiles for the other
@@ -140,9 +140,25 @@ def _pointers(source: str) -> str:
     return source.replace("import heapq\n", "import cython\nimport heapq\n", 1)
 
 
-# How each processor becomes C, options for Cython and the compiler, and a function that shows whether its .pxd was applied.
+def _plain_numbers(source: str) -> str:
+    """The circuit's equations with C's own exp and sqrt, and with numbers in place of the names that `core.py` gives them.
+    Those names stay for whoever imports them, but looking one up takes longer than the sum around it."""
+    changed, found = re.subn(r"^from math import (.+)$", r"import cython\nfrom cython.cimports.libc.math import \1", source, flags=re.M)
+    if found != 1:
+        raise BuildError("sim/solver/core.py imports its functions in another way than this script expects.")
+    values = {}
+    exec(source[:source.index("\ndef ")], values)
+    names = {name: repr(value) for name, value in values.items() if name.isupper() and isinstance(value, (int, float))}
+    return re.sub(r"^[ ]+\S.*$", lambda line: re.sub(r"(?<![\w.])(" + "|".join(names) + r")\b", lambda name: names[name[0]], line[0]), changed, flags=re.M)
+
+
+# Every place of its arrays comes from its own plan of the circuit, so nothing has to check them again.
+_UNCHECKED = tuple(word for option in ("boundscheck=False", "wraparound=False", "initializedcheck=False", "cdivision=True") for word in ("-X", option))
+
+# How each core becomes C, options for Cython and the compiler, and a function that shows whether its .pxd was applied.
 CORES = {"avr": (lambda source: _direct_registers(_switched(source)), ("-X", "infer_types=True"), (), "__pyx_f_3sim_3avr_4core__h_adc"),
-         "arm": (_pointers, (), ("-fwrapv",), "__pyx_f_3sim_3arm_4core_6ARMCPU_load")}
+         "arm": (_pointers, (), ("-fwrapv",), "__pyx_f_3sim_3arm_4core_6ARMCPU_load"),
+         "solver": (_plain_numbers, _UNCHECKED, (), "__pyx_f_3sim_6solver_4core_4Core__fill")}
 
 
 def _cythonize(name: str, work: Path, environment: dict) -> Path:

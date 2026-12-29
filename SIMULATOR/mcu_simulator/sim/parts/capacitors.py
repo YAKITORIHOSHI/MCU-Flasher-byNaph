@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from functools import cached_property
 
+from ..solver import laws
 from .base import CATALOG, Part, PropDef
 
 
@@ -12,8 +13,6 @@ class CapacitorPart(Part):
     KIND = "capacitor-ceramic"
     LABEL = "Ceramic capacitor"
     SIZE = (35, 45)
-    STORES = True
-    KEEPS = 0  # its voltage goes on when everything else changes. An inductor's current does
     UNIT, SYMBOL = 1e-9, "nF"
     OHMS = .05  # the resistance inside, its ESR
     POLARIZED = False
@@ -28,22 +27,13 @@ class CapacitorPart(Part):
     def farads(self) -> float:
         return max(1e-12, float(self.props["capacitance"]) * self.UNIT)
 
-    @property
-    def size(self) -> float:
-        return self.farads
+    def charge(self, index):
+        return self.volts, 0.0
 
-    def companion(self, seconds) -> tuple[float, float]:
-        """What it is during a step: siemens, and the voltage behind them."""
-        return 1 / (self.OHMS + seconds / self.farads), self.volts
-
-    def take(self, amps, seconds) -> None:
-        self.volts += amps * seconds / self.farads
-        self.amps = amps
-
-    @property
-    def settled(self) -> bool:
-        """Whether nothing charges it any more."""
-        return abs(self.amps) < 1e-11
+    def keep(self, index, one, two, volts, amps):
+        self.volts = one
+        if amps is not None:
+            self.amps = amps
 
     def terminals(self):
         if self.POLARIZED:
@@ -51,7 +41,7 @@ class CapacitorPart(Part):
         return {"1": {"kind": "digital", "label": "1"}, "2": {"kind": "digital", "label": "2"}}
 
     def conductors(self):
-        return ((*self.terminals(), self.OHMS, 0.0),)
+        return ((*self.terminals(), self.OHMS, laws.capacitor(self.farads, self.OHMS)),)
 
     def spec(self):
         value, symbol = float(self.props["capacitance"]), self.SYMBOL

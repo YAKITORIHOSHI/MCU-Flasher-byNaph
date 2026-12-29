@@ -4,17 +4,16 @@ from __future__ import annotations
 
 from math import sqrt
 
+from ..solver import laws
 from .base import CATALOG, Part, PropDef
 
+SPARK_VOLTS, SPARK_OHMS = 400.0, 10.0  # where the current of a coil finds a way through the air, once nothing else is left
 UNITS = {"pH": 1e-12, "nH": 1e-9, "uH": 1e-6, "mH": 1e-3, "H": 1.0, "kH": 1e3, "MH": 1e6, "GH": 1e9}
 
 
 class InductorPart(Part):
     KIND, LABEL = "inductor", "Inductor"
-    STORES = HUNGRY = True
-    KEEPS = 1  # its current goes on when everything else changes
-    SPARK_VOLTS, SPARK_OHMS = 400.0, 10.0  # where its current finds a way through the air
-    SHORTEST = 1e-9  # seconds: an instant, for whoever asks what happens before the current moves
+    HUNGRY = True
     inductance = PropDef("float", 100.0, "Inductance", minimum=.01, maximum=1000.0, step=1.0)
     unit = PropDef("choice", "uH", "Unit", choices=list(UNITS))
     rating = PropDef("float", 1.0, "Current rating (A)", minimum=.01, maximum=100.0, step=.1)
@@ -26,8 +25,6 @@ class InductorPart(Part):
     @property
     def henries(self) -> float:
         return max(1e-12, float(self.props["inductance"]) * UNITS[self.props["unit"]])
-
-    size = henries
 
     @property
     def OHMS(self) -> float:
@@ -52,24 +49,16 @@ class InductorPart(Part):
         return {"1": {"kind": "digital", "label": "1"}, "2": {"kind": "digital", "label": "2"}}
 
     def conductors(self):
-        return (("1", "2", self.OHMS, 0.0), ("1", "2", self.SPARK_OHMS, self.SPARK_VOLTS), ("2", "1", self.SPARK_OHMS, self.SPARK_VOLTS))
+        return (("1", "2", self.OHMS, laws.coil(self.henries, self.OHMS)), ("1", "2", SPARK_OHMS, SPARK_VOLTS), ("2", "1", SPARK_OHMS, SPARK_VOLTS))
 
-    # ── its first path in `sim/transient.py` ─────────────────────────────────
-    def companion(self, seconds) -> tuple[float, float]:
-        """What it is during a step: siemens, and the voltage behind them that keeps the current going."""
-        push = self.henries / max(seconds, self.SHORTEST)
-        return 1 / (self.OHMS + push), -push * self.amps
+    def charge(self, index):
+        return self.amps, 0.0
 
-    def take(self, amps, seconds) -> None:
-        self.volts = self.OHMS * amps + self.henries * (amps - self.amps) / max(seconds, self.SHORTEST)
-        self.amps = amps
+    def keep(self, index, one, two, volts, amps):
+        self.amps = one
+        if volts is not None:
+            self.volts = volts
 
-    @property
-    def settled(self) -> bool:
-        """Whether its current stays as it is, so that only its wire is left of it."""
-        return abs(self.volts - self.OHMS * self.amps) < 2e-6 * max(1.0, abs(self.volts))
-
-    # ─────────────────────────────────────────────────────────────────────────
     def spec(self):
         return f"{float(self.props['inductance']):g} {self.props['unit'].replace('u', 'µ')}, {float(self.props['rating']):g} A"
 

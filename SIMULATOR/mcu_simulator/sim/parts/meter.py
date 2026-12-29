@@ -11,7 +11,7 @@ PREFIXES = ((1, ""), (1e-3, "m"), (1e-6, "µ"), (1e-9, "n"))
 def amount(value: float, unit: str) -> str:
     """Three digits and a prefix, such as 12.3 mA."""
     size = abs(value)
-    if size < 5e-10:
+    if size < (1e-6 if unit == "V" else 5e-10):
         return f"0 {unit}"
     scale, prefix = next(((scale, prefix) for scale, prefix in PREFIXES if size >= scale * .9995), PREFIXES[-1])
     number = value / scale

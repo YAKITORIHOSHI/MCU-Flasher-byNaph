@@ -9,11 +9,11 @@ from operator import attrgetter
 
 from .transient import CLOCK_HZ, SHORT_PHASE
 
-ALIKE_VOLTS = 1e-3  # between a net and the same one in the kept cycle. Its steps can be one clock cycle longer
+ALIKE_VOLTS = 2e-2  # between a net and the same one in the kept cycle. A diode that hardly conducts leaves its voltage a little open
 ALIKE_CHARGE = 2e-5  # the same for a capacitor, in volts. It drifts for a long time when it is large
 ALIKE_CYCLES = 4  # in a row before the kept cycle goes on by itself. More of them notice a slower drift
-IDLE_AMPS = 1e-9
-_DRIVEN = attrgetter("source", "high", "ref", "phase", "nominal")
+IDLE_AMPS = 1e-7
+_DRIVEN = attrgetter("source", "high", "ref", "phase", "nominal", "rise", "wave")
 _SEEN = attrgetter("level", "pwm", "analog", "rail_voltage", "strength", "shorted", "passive", "loose")
 
 
@@ -47,18 +47,18 @@ class Wave:
         """Something else changed this part of the circuit. Go on from the last step, and work out what follows."""
         if self.repeats:
             for group, _ in self.steps[self.supply.phase][1]:
-                group.still, group.time = False, self.at
+                group.go_on(self.at)
         self.alike = 0
 
     def _work(self) -> None:
         hub, supply = self.hub, self.supply
         self.works = []
         try:
-            hub.outputs_changed(supply.id, ("V~",))
+            hub.outputs_changed(supply.id, (supply.SOURCE,))
         finally:
             works, self.works = self.works, None
         branches = frozenset(branch for _, branches in works for branch in branches)
-        nets = dict.fromkeys((hub.nets[hub.term_net[supply.id, "V~"]], *(net for nets, _ in works for net in nets)))
+        nets = dict.fromkeys((hub.nets[hub.term_net[supply.id, supply.SOURCE]], *(net for nets, _ in works for net in nets)))
         groups = {hub._charging[branch] for branch in branches if branch in hub._charging}
         step = [(net, _DRIVEN(net), _SEEN(net)) for net in nets], [(group, group.state()) for group in groups]
         if branches != self.branches:
@@ -70,7 +70,7 @@ class Wave:
             return
         self.alike += 1
         if self.repeats:
-            self.lights = [(branch, *hub.light_supply(branches)) for _, branches in works for branch in branches if branch.drop]
+            self.lights = [(branch, *hub.light_supply(branches)) for _, branches in works for branch in branches if branch.tells]
 
     def _is_alike(self, step) -> bool:
         if (kept := self.steps[self.supply.phase]) is None or len(kept[0]) != len(step[0]) or len(kept[1]) != len(step[1]):
@@ -82,22 +82,26 @@ class Wave:
                 return False
         old = dict(kept[1])
         return all(group in old and all(
-            abs(now[store.KEEPS] - before[store.KEEPS]) < ALIKE_CHARGE + 3 * abs(now[1 - store.KEEPS]) / (CLOCK_HZ * store.size)
-            for store, now, before in zip(group.stores, state[-1], old[group][-1])) for group, state in step[1])
+            abs(now - before) < ALIKE_CHARGE + 3 * drift for now, before, drift in zip(state[1], old[group][1], state[2]))
+            for group, state in step[1])
 
     def _carries(self, net) -> bool:
-        """Whether current flows here. An end that hangs behind an open button takes any voltage, another in each cycle."""
-        return any(net in (branch.a, branch.b) and branch.peak(lambda volts, amps: abs(amps)) > IDLE_AMPS for branch in self.branches)
+        """Whether current flows here in this step. An end that hangs behind an open button takes any voltage, another in each cycle,
+        and so does the whole supply while no diode of a rectifier conducts."""
+        phase = self.supply.phase
+        return any(net in (branch.a, branch.b) and len(branch.flows) > phase and any(abs(amps) > IDLE_AMPS for _, _, amps in branch.flows[phase])
+                   for branch in self.branches)
 
     def _repeat(self) -> None:
         hub, phase = self.hub, self.supply.phase
         nets, groups = self.steps[phase]
         self.at = now = hub._now()
+        later, cycles = dict(self.steps[(phase + 1) % self.phases][1]), CLOCK_HZ / (self.phases * self.gives[1])
         for group, state in groups:
-            group.restore(state, now)
+            group.restore(state, now, (later[group][0], cycles) if group in later else None)
         changed = []
         for net, driven, (level, pwm, analog, rail, strength, shorted, passive, loose) in nets:
-            net.source, net.high, net.ref, net.phase, net.nominal = driven
+            net.source, net.high, net.ref, net.phase, net.nominal, net.rise, net.wave = driven
             if hub._set(net, level, pwm, analog, rail, strength, shorted, passive, loose):
                 changed.append(net)
         for branch, strength, nominal in self.lights:

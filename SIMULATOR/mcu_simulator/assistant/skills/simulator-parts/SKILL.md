@@ -155,7 +155,7 @@ built, tell them first.
 - `ic-cd4511`: /LT and /BL to VCC, LE to GND. Each segment output has its own 330 Ω, for a display with a common cathode.
 - `ic-l293d`: 5 V on VCC1, the motor's supply on VCC2, all four GND pins together, and EN to VCC1 or a PWM pin. It loses about 2 V and has its
   diodes inside.
-- `ic-lm741`: it cannot reach its supplies, by 1 to 2 V at either end, so give it 9 V or more. Feed back from OUT to IN− for an amplifier.
+- `ic-lm741`: it cannot reach its supplies, by 1 to 2 V at either end, so give it 9 V or more, or two supplies for plus and minus. It gives 25 mA at most. Feed back from OUT to IN− for an amplifier.
 - `ic-lm393`, `ic-lm339`: the outputs only pull down, so each one needs 10 kΩ to the supply of what reads it. A 100 kΩ from the output to IN+
   stops it from flickering.
 - `ic-4n35`: 330 Ω at the LED side for 5 V, a 10 kΩ pull-up at C, and E to GND. The output is upside down. The two sides share no GND.

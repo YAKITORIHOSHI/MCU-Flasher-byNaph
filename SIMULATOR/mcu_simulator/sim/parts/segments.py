@@ -28,7 +28,7 @@ class SevenSegmentPart(ColoredLight):
 
     def conductors(self):
         anode = self.props["common"] == "anode"
-        return tuple((("COM", pin) if anode else (pin, "COM")) + (self._ohms(), self.drop) for pin in SEGMENTS)
+        return tuple((("COM", pin) if anode else (pin, "COM")) + (1.0, self.law) for pin in SEGMENTS)
 
     def spec(self):
         return f"{self.props['color']}, common {self.props['common']}"

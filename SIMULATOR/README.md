@@ -4,6 +4,8 @@ Draw a circuit, write the sketch for each board in it, and press **Play**. The s
 
 Each board takes the languages that it takes on a real bench: Arduino C++ everywhere, **MicroPython** on the ESP32 boards and the micro:bit, plain **C** on the Uno and the ATtiny, and the **micro:bit's own C++**.
 
+It needs no board either: a circuit of batteries, supplies, transistors, chips and instruments [runs by itself](#electronics-without-a-board).
+
 It comes with MCU Flasher and runs the same sketches.
 
 ![MCU Simulator](mcu_simulator/selftest/window_light.png)
@@ -120,6 +122,16 @@ Parts, ESP32 boards, the ATtiny and the micro:bit's breakout also stand in a bre
 - **Print** saves the circuit, the schematic and the table as one PDF. Each time you choose the default folder, `Exports` beside your Arduino libraries (`_MCUFlasherByNaph_src`), or another one.
 - **Resources** shows the installed Arduino libraries and the library index, and installs more.
 
+## Electronics without a board
+
+Leave the board out, place a battery, a **DC supply**, an **AC supply** or the **Function generator**, and press **Play**. The multimeter, the oscilloscope, Inspector, **Diagnostics** and saving work as they do with one.
+
+- Every part follows the typical curve of its datasheet: diodes and LEDs with their exponential curve, transistors with a gain that falls at high current, op-amps with their speed and their limits, coils and motors with the voltage that they give back.
+- We compare 71 circuits with SPICE, the program that engineers use for this. Steady voltages agree within a few thousandths of a volt, and waves, ripple and spikes within 1.2 %. A few differ on purpose, where SPICE's part is ideal and ours has the limits of the real one: without a diode, a coil's spike ends where the transistor breaks down.
+- For plus and minus around a middle, as an op-amp likes it, put two supplies or batteries in a row and wire the middle to the GND of a **Function generator** or a board. Without either, the lowest minus is the ground.
+- Simplified: a stepper's coils are resistances, a regulator lets no ripple through, the outputs of logic chips and boards have a fixed resistance, only a lamp's filament changes with its heat, and two equal parts are exactly equal.
+- A circuit that is too much for the computer runs slower than real time, and its values stay right.
+
 ## AI
 
 The **AI** tab has the assistants of MCU Flasher: Antigravity, Codex, Claude, Hermes and OpenCode. They use your own account with their makers. An assistant works in the open project, also in a Ghost Sketch that is not saved yet. It can:
@@ -136,10 +148,10 @@ You see each step on the circuit, and **Undo** takes back what it changed there.
 | Component | Pads | Typical wiring | Interaction |
 | --- | --- | --- | --- |
 | **LED** | `A` (anode, the longer leg), `K` (cathode) | Digital or PWM output → series resistor → `A`. Connect `K` to `GND`. | Brightness follows the current: the resistor, the PWM duty and the voltage of an overloaded board. Sustained overcurrent or excessive reverse voltage can burn it out. Choose its color, 3 or 5 mm, forward voltage, wavelength and highest current in **Properties**; a color brings its usual data along. |
-| **RGB LED** | `R`, `G`, `B`, `COM` | `R`/`G`/`B` → a resistor each → three PWM pins (e.g. D9/D10/D11). `COM` → `GND`, or 5 V for common anode. | `analogWrite` mixes any color, and Inspector shows the mix as three numbers from 0 to 255. Choose common cathode or anode in **Properties**. |
+| **RGB LED** | `R`, `G`, `B`, `COM` | `R`/`G`/`B` → a resistor each → three PWM pins (e.g. D9/D10/D11). `COM` → `GND`, or 5 V for common anode. | `analogWrite` mixes any color, and Inspector shows the mix as three numbers from 0 to 255. With one resistor for all three only red lights, because red needs the least voltage. Choose common cathode or anode in **Properties**. |
 | **Pushbutton** | `1.l`, `1.r`, `2.l`, `2.r`. Both legs of a side always connect. | One side → D2, the other → `GND` with `INPUT_PULLUP`, or → 5 V with a pull-down resistor from D2 to `GND` | Hold the body on the canvas or the **Hold to press** button in Inspector. A right click keeps it down. |
 | **Membrane keypad** 4x3 and 4x4, **Button matrix** 4x4 | `R1` to `R4` and `C1` to `C3` or `C4` | Rows and columns → eight pins, or seven for the 4x3. The library **Keypad** comes with the simulator and needs no resistors. | Press a key while the circuit runs. A right click keeps it down, so you can hold several. Three keys at the corners of a rectangle also press the fourth, as on a real one. |
-| **Diodes**: 1N4007, 1N4148, 1N5819 Schottky, Zener, TVS | `A` (anode), `K` (cathode, the end with the band) | In series, `A` toward the plus side. A Zener or TVS diode goes backward across the voltage it limits, behind a resistor. | Inspector shows the current. Set the voltage of a Zener or TVS diode in **Properties**. Too much current or reverse voltage burns it out. |
+| **Diodes**: 1N4007, 1N4148, 1N5819 Schottky, Zener, TVS | `A` (anode), `K` (cathode, the end with the band) | In series, `A` toward the plus side. A Zener or TVS diode goes backward across the voltage it limits, behind a resistor. | Inspector shows the current. They lose less voltage at a small current, and a Zener holds its voltage best at 5 mA or more. Set the voltage of a Zener or TVS diode in **Properties**. Too much current or reverse voltage burns it out. |
 | **Potentiometer** | `W`, `VCC`, `GND` | `W` → A0–A5, `VCC` → 3.3 V or 5 V, `GND` → GND | Turn its knob on the map, or use the slider in Inspector. |
 | **Photoresistor module** | `S`, `VCC`, `GND` | `S` → an analog pin, `VCC` → 3.3 V or 5 V, `GND` → GND | The light slider changes the analog output within the selected supply. |
 | **Resistor** | `1`, `2` | Any net. Works as a series, pull-up, pull-down or divider resistor. | Set resistance and power rating (0.125 to 50 W) in **Properties**. The resistor opens if it has to turn more watts into heat than its rating. |
@@ -169,7 +181,7 @@ You see each step on the circuit, and **Undo** takes back what it changed there.
 | **Voltage regulators** L7805 (5 V), L7806 (6 V), L7809 (9 V), L7812 (12 V), L7815 (15 V), L7824 (24 V), LD1117V33 (3.3 V) | `VCC` (IN), `GND`, `V+` (OUT) | A supply at least 2 V higher → `VCC`, up to 35 V, or 40 V for the L7824. `V+` → what needs the steady voltage, up to 1.5 A | Inspector shows the output and how warm the regulator is. Above 150 °C it rests until it has cooled down. |
 | **Adjustable regulator** LM317 | `ADJ`, `OUT`, `IN` | 240 Ω from `OUT` to `ADJ` and a resistor R from `ADJ` to GND give 1.25 V × (1 + R / 240 Ω) | With a potentiometer as R you turn the voltage. |
 | **Transistors** 2N2222 (NPN), 2N2907 (PNP), TIP120 (Darlington), 2N7000 and BS250 (small MOSFETs), IRLZ44N (N-channel MOSFET), IRF9540N (P-channel) | `E`, `B`, `C` or `G`, `D`, `S` | A pin → 1 kΩ → `B`, or straight to `G`, with the load at `C` or `D` | They open as far as their base current or gate voltage tells, and burn out from too much current, voltage or heat. |
-| **DC motor**, **Hobby gearmotor** | `M+`, `M-` | Through a transistor or the L293D, from a supply of its own | They speed up and slow down with the voltage and PWM, and turn the other way with the wires swapped. |
+| **DC motor**, **Hobby gearmotor** | `M+`, `M-` | Through a transistor or the L293D, from a supply of its own | They speed up and slow down with the voltage and PWM, and turn the other way with the wires swapped. Put a diode across one, or the voltage that it gives back heats the transistor. |
 | **Vibration motor** | `M+`, `M-` | Like a DC motor, from 3 V | It shakes, the more the faster it turns. |
 | **Stepper motor 28BYJ-48**, **ULN2003 driver**, or both as one | Motor: `BLUE`, `PINK`, `YELLOW`, `ORANGE`, `RED`. Driver: `IN1`–`IN4`, `GND`, `VCC`, `A`–`D`, `COM` | `IN1`–`IN4` → four pins, `VCC` → a 5 V supply. The motor's plug fits the driver's socket. | Works with the Stepper library. The axle turns step by step, and the driver's LEDs show its coils. |
 | **Relay SPDT** and **DPDT** without a module | `COIL1`, `COIL2`, `COM`, `NC`, `NO`, twice for the DPDT | The coil needs a transistor and a diode. | The lever on its case shows which way the contact lies. |
@@ -188,7 +200,7 @@ You see each step on the circuit, and **Undo** takes back what it changed there.
 | **7-segment hex display** | `A`–`G`, `DP`, `COM` | Each segment → 220 Ω → a pin or a decoder. `COM` → GND, or 5 V for common anode | Choose its color, its data and common cathode or anode in **Properties**. |
 | **7-segment clock display** | `SDA`, `SCL`, `VCC`, `GND` | `SDA` → A4, `SCL` → A5 | Four digits and a colon at `0x70`, for Adafruit's LED Backpack library. |
 | **Batteries** 9 V, 1.5 V AA, 3 V coin cell | `V+`, `GND` | In a row, plus to minus, they add up | A load pulls their voltage down, and a short circuit damages them. |
-| **Function generator** | `V~` (red), `GND` (black) | `V~` → what you test | 1 Hz to 1 MHz, 0 to 10 V, moved by −5 to +5 V, as a square, sine or triangle wave. Turn its knobs, also while it runs. |
+| **Function generator** | `V~` (red), `GND` (black) | `V~` → what you test | 1 Hz to 1 MHz, 0 to 10 V, moved by −5 to +5 V, as a square, sine or triangle wave. It has 50 Ω inside, as real ones do. Turn its knobs, also while it runs. |
 | **Oscilloscope** | `CH1`, `CH2`, `GND` | `GND` → the circuit's GND | Two channels with their own scale, from 1 µs to 500 ms for a square. It starts where channel 1 rises through the trigger level. |
 
 The library also has these ICs, with the pins of their datasheets:
@@ -198,7 +210,7 @@ The library also has these ICs, with the pins of their datasheets:
 | **Logic gates** | 74HC00, 02, 04, 08, 10, 11, 14, 20, 21, 27, 30, 32, 86, 132, 4002, 4075, 7266 |
 | **Digital ICs** | Flip-flops 74HC73 and 74HC74, latch 74HC75, counters 74HC93 and 74HC4017, adder 74HC283, 7-segment decoder CD4511, shift registers 74HC165 and 74HC595, port expander PCF8574, the buffer 74HC125 and level shifters |
 | **Timer ICs** | NE555 and NE556. They run at the speed that their resistors and capacitor give, as a clock or for a single pulse |
-| **Analog and driver ICs** | Op-amp LM741, comparators LM393 and LM339, optocoupler 4N35, motor driver L293D |
+| **Analog and driver ICs** | Op-amp LM741, comparators LM393 and LM339, optocoupler 4N35, motor driver L293D. They take a little current for themselves. The LM741 gives 25 mA at most and doesn't reach its supplies, and the L293D keeps about 1 V at each side of a motor |
 
 On an ESP32 board use any two pins for `Wire` and `SPI`, as on a real one.
 

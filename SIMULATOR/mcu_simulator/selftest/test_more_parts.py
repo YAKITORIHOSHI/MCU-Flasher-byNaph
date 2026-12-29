@@ -55,7 +55,8 @@ def test_inductor():
     assert near(coil.amps, high / 120, .02)
     out(engine, 9, 0)
     seconds(engine, .008)
-    assert near(coil.amps, high / 120 * math.exp(-.96), .06), coil.amps
+    volts(engine, "l", "1")  # which brings it to this very moment
+    assert near(coil.amps, high / 120 * math.exp(-.96), .03), coil.amps
 
     # A buck converter: 40 % of 5 V at the Uno's fastest PWM give 2 V behind the coil.
     engine = programmed(bench({"l": ("inductor", {"inductance": 330}), "c": ("capacitor-electrolytic", {}), "r": ("resistor", {"ohms": 100})},
@@ -64,7 +65,7 @@ def test_inductor():
     seconds(engine, .6)
     assert near(engine.parts["c"].volts, 2.0, .03), engine.parts["c"].volts
 
-    # A transistor cuts its current. A diode beside it lets that fade, and without one the voltage jumps far above the supply.
+    # A transistor cuts its current. A diode beside it lets that fade, and without one the voltage jumps to where the transistor breaks down.
     for diode in True, False:
         parts = {"s": ("dc-supply", {"voltage": 9}), "b": ("resistor", {"ohms": 1000}), "q": ("npn", {}),
                  "l": ("inductor", {"inductance": 100, "unit": "mH", "rating": .5})}
@@ -77,12 +78,12 @@ def test_inductor():
         before = engine.parts["l"].amps
         out(engine, 9, 0)
         spike = 0.0
-        for _ in range(40):
+        for _ in range(400):
             seconds(engine, 5e-6)
             engine.hub.charge()
             spike = max(spike, volts(engine, "q", "C"))
         left = engine.parts["l"].amps
-        assert before > .5 and (left > .5 * before and spike < 11 if diode else left < .01 * before and spike > 100), (diode, before, left, spike)
+        assert before > .3 and (left > .5 * before and spike < 11 if diode else left < .01 * before and 60 < spike < 75), (diode, before, left, spike)
 
     looks = {engine.parts["l"].style}
     for value, unit, rating in (100, "nH", 1), (100, "uH", 1), (10, "mH", .5), (470, "uH", 5), (2, "H", .3), (1, "GH", .1), (1, "pH", 1):

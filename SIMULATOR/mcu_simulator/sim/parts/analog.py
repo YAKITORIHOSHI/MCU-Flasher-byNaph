@@ -7,6 +7,7 @@ An output that only pulls down, such as a comparator's, is a conductor to GND th
 from __future__ import annotations
 
 from ..pinhub import INPUT_HIGH_VOLTS
+from ..solver import laws
 from .base import CATALOG, PoweredPart
 from .integrated import ICModel, LogicIC
 
@@ -14,17 +15,17 @@ REACH = .001  # volts beyond a threshold at which a chip acts, so that rounding 
 
 ANALOG_MODELS = (
     ICModel("TIMER_NE555", "555 timer", tuple("GND TRIG OUT RESET CTRL THRES DISCH VCC".split()), "timer",
-            ((2, 3, 4, 5, 6, 7),), supply_range=(4.5, 18.0), most_amps=.2),
+            ((2, 3, 4, 5, 6, 7),), supply_range=(4.5, 18.0), most_amps=.2, own=(-.0005, .0007)),
     ICModel("TIMER_NE556", "556 dual timer", tuple("1DISCH 1THRES 1CTRL 1RESET 1OUT 1TRIG GND 2TRIG 2OUT 2RESET 2CTRL "
                                                    "2THRES 2DISCH VCC".split()), "timer",
-            ((6, 5, 4, 3, 2, 1), (8, 9, 10, 11, 12, 13)), supply_range=(4.5, 18.0), most_amps=.2),
+            ((6, 5, 4, 3, 2, 1), (8, 9, 10, 11, 12, 13)), supply_range=(4.5, 18.0), most_amps=.2, own=(-.001, .0014)),
     ICModel("OPAMP_LM741", "741 op-amp", tuple("NULL1 IN− IN+ V− NULL2 OUT V+ NC".split()), "amplifier",
             supply="V+", supply_range=(4.5, 36.0), ground="V−"),
     ICModel("COMPARATOR_LM393", "LM393 comparator", tuple("1OUT 1IN− 1IN+ GND 2IN+ 2IN− 2OUT VCC".split()), "comparator",
-            ((1, 3, 2), (7, 5, 6)), supply_range=(2.0, 36.0), most_amps=.02),
+            ((1, 3, 2), (7, 5, 6)), supply_range=(2.0, 36.0), most_amps=.02, own=(.0004, .00002)),
     ICModel("COMPARATOR_LM339", "LM339 comparator",
             tuple("2OUT 1OUT VCC 1IN− 1IN+ 2IN− 2IN+ 3IN− 3IN+ 4IN− 4IN+ GND 4OUT 3OUT".split()), "comparator",
-            ((2, 5, 4), (1, 7, 6), (14, 9, 8), (13, 11, 10)), supply_range=(2.0, 36.0), most_amps=.02),
+            ((2, 5, 4), (1, 7, 6), (14, 9, 8), (13, 11, 10)), supply_range=(2.0, 36.0), most_amps=.02, own=(.0008, .00002)),
     ICModel("OPTOCOUPLER_4N35", "4N35 optocoupler", tuple("A K NC E C B".split()), "optocoupler", supply=None),
     ICModel("EXPANDER_PCF8574", "PCF8574 port expander",
             tuple("A0 A1 A2 P0 P1 P2 P3 GND P4 P5 P6 P7 /INT SCL SDA VCC".split()), "expander", supply_range=(2.5, 6.0)),
@@ -139,97 +140,121 @@ class ComparatorIC(AnalogIC):
 
 
 class AmplifierIC(AnalogIC):
-    """An op-amp: it moves its output until both inputs are equal, or as far as the supply lets it."""
+    """An op-amp. Its output moves toward whatever makes both inputs equal, as fast and as far as a 741 can."""
+    WATCHES = False
     OUT, PLUS, MINUS = "6", "3", "2"
     MARGIN = 1.0  # volts to each supply that a 741's output does not reach
+    STEP = .02  # volts: how much the supply has to move before the output's limits follow
 
-    def terminals(self):
-        found = super().terminals()
-        found[self.OUT]["kind"] = "analog"
-        return found
-
-    def _gap(self, volts) -> float:
-        """How far IN+ would be above IN− with this output voltage."""
-        plus, minus = self.hub.trial(self.id, self.OUT, volts, (self.PLUS, self.MINUS))
-        return plus - minus
-
-    def _wanted(self, vcc) -> float:
-        low, high = self.MARGIN, vcc - self.MARGIN
-        below, above = self._gap(low), self._gap(high)
-        if below <= 0 <= above:  # feedback to IN+ holds the output where it is, as in a Schmitt trigger
-            return high if (self._analog_volts or 0.0) > vcc / 2 else low
-        if above >= 0 or below <= 0:
-            return high if above >= 0 else low
-        for _ in range(12):  # exact at once, unless a diode in the feedback bends the way there
-            volts = low + (high - low) * below / (below - above)
-            gap = self._gap(volts)
-            if abs(gap) < 1e-6:
-                break
-            if gap > 0:
-                low, below = volts, gap
-            else:
-                high, above = volts, gap
-        return volts
-
-    def on_net(self, name, net, cycles):
-        if name != self.OUT:
-            self._evaluate()
-
-    def _evaluate(self, changed=None):
-        vcc = self._supply()
-        volts = round(self._wanted(vcc), 6) if vcc and self._wired(int(self.OUT)) else None
-        before = self._analog_volts
-        if (volts is None) != (before is None) or volts is not None and abs(volts - before) > 2e-5:
-            self._analog_volts = volts
-            self.hub.outputs_changed(self.id, (self.OUT,))
-        self.hub.watch(self.id)
-
-    def thresholds(self):
-        vcc, out = self._supply(), self._analog_volts
-        if not vcc or out is None or self.MARGIN < out < vcc - self.MARGIN:
-            return {}
-        beyond = REACH if out > vcc / 2 else -REACH
-        return {self.PLUS: self._volts(2) - beyond, self.MINUS: self._volts(3) + beyond}
-
-
-class OptocouplerIC(AnalogIC):
-    """An LED that switches a transistor by light, so nothing but light joins its two sides."""
-    WATCHES = False
-    LIGHT_AMPS = 1e-4
+    OWN_AMPS = .0017  # that it takes for itself, from about 1 V on
+    LOAD = 0  # the path from its plus to its minus
 
     def __init__(self, pid, props=None):
-        self._ohms = 20.0
         super().__init__(pid, props)
+        self._vcc = self._seen = self._out = 0.0  # its supply that the limits of its output follow, and what that is now
+        self._given = self._gives = 0.0  # amperes that its output hands on from its plus, as worked out with and as they are now
 
     def transistors(self):
-        return 1,
+        return ()
 
     def conductors(self):
-        return ("1", "2", 10.0, 1.15), ("5", "4", self._ohms, .1)
+        inputs = ("VCC", "GND", 1.0, laws.light(self.OWN_AMPS + self._given, .5)), (self.PLUS, self.MINUS, 2e6, 0.0)
+        if not self._vcc:
+            return inputs
+        return *inputs, (self.OUT, "GND", 75.0, laws.amplifier(self.MARGIN, self._vcc - self.MARGIN), 1)
+
+    def charge(self, index):
+        return self._out, 0.0
+
+    def keep(self, index, one, two, volts, amps):
+        self._out = one
 
     def on_current(self, pins, flow, strength, nominal, cycles):
-        if pins != ("1", "2"):
-            return
-        shining = [(share, amps) for share, _, amps in flow if amps > self.LIGHT_AMPS]
-        share = sum(share for share, _ in shining)
-        if shining:
-            # shortcut: a weak light makes the transistor a larger resistor. A real one limits the current to about what
-            # the LED takes, use that once someone drives more than 20 mA with it.
-            ohms = round(max(20.0, .2 * share / sum(share * amps for share, amps in shining)), 1)
-            if abs(ohms - self._ohms) > .02 * self._ohms:
-                self._ohms = ohms
-                for branch in self.hub.part_branches[self.id]:
-                    if branch.index == 1:
-                        branch.siemens = 1 / ohms
-                self.hub.forget_solved()
-                self.switches[1] = None  # not what it was, so that it is worked out again
-        self.hub.turn(self.id, {1: 0 if not shining else 1 if share > .999 else (share, self.hub.pwm_rate((self.id, "1"), (self.id, "2")))})
+        if pins == ("VCC", "GND"):  # which are not always the ground and what lies above it
+            self._seen = sum(share * volts for share, volts, _ in flow)
+        elif pins == (self.OUT, "GND"):
+            self._gives = sum(share * max(0.0, -amps) for share, _, amps in flow)
 
     def on_net(self, name, net, cycles):
         pass
 
+    def on_clock_reset(self):
+        super().on_clock_reset()
+        self._out = 0.0
+        if self.hub is not None:
+            self.hub.charge_changed()
+
     def on_rewire(self):
-        self.hub.turn(self.id, {1: 0})  # dark until a current says otherwise
+        self._seen = self._gives = 0.0
+
+    def shows(self, pin):
+        return (int(self.hub.volts((self.id, pin)) > .05) if pin == self.OUT and self._vcc else None), None
+
+    @property
+    def supply_volts(self) -> float:
+        return self._seen  # its minus is often below the ground
+
+    @property
+    def lets_through(self) -> float:
+        """Siemens, for a supply that adds up its load."""
+        return (self.OWN_AMPS + self._given) / self._vcc if self._vcc else 0.0
+
+    def tick(self, dt, cycles):
+        low, high = self.MODEL.supply_range
+        volts = min(self._seen, high) if self._seen >= low and self.live and not self.broken else 0.0
+        gives = self._gives if volts else 0.0
+        if abs(volts - self._vcc) < self.STEP and bool(volts) == bool(self._vcc) and abs(gives - self._given) < 5e-5 + .03 * gives:
+            return
+        before, self._vcc, self._given = self._vcc, volts, gives
+        if bool(volts) != bool(before):
+            self._out = 0.0
+            self.hub.conductors_changed()
+        else:
+            self.hub.resistance_changed(self.id)
+
+    def _evaluate(self, changed=None):
+        pass
+
+
+class OptocouplerIC(AnalogIC):
+    """An LED that frees a current in a transistor by its light, so nothing but light joins its two sides."""
+    WATCHES = False
+    LIGHT_AMPS = 1e-6
+    LED = laws.diode(1.12, .01, 1.5 * laws.THERMAL_VOLTS, 2.0)
+    SATURATES = .1  # volts between C and E, e times as close to its full current for each
+
+    def __init__(self, pid, props=None):
+        self._freed = 0.0  # amperes
+        super().__init__(pid, props)
+
+    def transistors(self):
+        return ()
+
+    def conductors(self):
+        return ("1", "2", 1.0, self.LED), ("5", "4", 1.0, laws.light(self._freed, self.SATURATES))
+
+    @staticmethod
+    def transfer(amps) -> float:
+        """The current that this much in the LED frees: as much at 10 mA, and a smaller share with less light, or with much more."""
+        return amps * 1.15 * (amps / (amps + .0015)) / (1 + amps / .4) if amps > OptocouplerIC.LIGHT_AMPS else 0.0
+
+    def on_current(self, pins, flow, strength, nominal, cycles):
+        if pins != ("1", "2"):
+            return
+        lit = [(share, self.transfer(amps)) for share, _, amps in flow if amps > self.LIGHT_AMPS]
+        share = min(1.0, sum(share for share, _ in lit))
+        freed = sum(share * amps for share, amps in lit) / share if lit else 0.0
+        if abs(freed - self._freed) > .01 * max(freed, self._freed):
+            self._freed = freed
+            for branch in self.hub.part_branches[self.id]:
+                if branch.index == 1:
+                    branch.law = laws.light(freed, self.SATURATES)
+            self.hub.forget_solved()
+            self.switches[1] = None  # not what it was, so that it is worked out again
+        self.hub.turn(self.id, {1: 1 if share > .999 or not lit else (share, self.hub.pwm_rate((self.id, "1"), (self.id, "2")))})
+
+    def on_net(self, name, net, cycles):
+        pass
 
     def _evaluate(self, changed=None):
         pass

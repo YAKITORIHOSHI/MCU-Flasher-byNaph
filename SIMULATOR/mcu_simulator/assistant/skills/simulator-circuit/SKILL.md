@@ -86,6 +86,16 @@ ground and what a board writes move out to the parts, and what it reads moves in
 - An input needs a defined level: a button always comes with a 10 kΩ pull-down or pull-up resistor. The skill `simulator-parts` says for
   each part what it needs in practice.
 
+## Circuits without a board
+
+- A circuit needs no board. With batteries, supplies or a `function-generator`, `{sim} play` runs it, and there is nothing to compile.
+- Calculate the parts as for a real circuit: they follow the curves of their datasheets. A transistor's gain falls at high current, an
+  LED loses less at a small one, and a coil or motor that is switched off without a diode makes a spike of some 65 V,
+  which heats the transistor and breaks it when it comes often.
+- For plus and minus around a middle put two supplies in a row, and wire the middle to the GND of a `function-generator` or a board.
+  Otherwise the lowest minus is the ground.
+- A circuit that is too much for the computer runs slower than real time, and its values stay right.
+
 ## Measure
 
 - `{sim} inspect` gives the volts, amperes and watts that each part receives or delivers.

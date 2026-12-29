@@ -11,6 +11,7 @@ HERE = Path(__file__).resolve().parent
 sys.path[:0] = [str(HERE), str(HERE.parent)]
 
 from sim.engine import SimulatorEngine
+from sim.parts import create_part
 from sim.pinhub import MCU
 from test_components import G, V, bench, power, run, through
 
@@ -229,7 +230,12 @@ def test_op_amp():
     ohms = lambda value: ("resistor", {"ohms": value})
     twelve = [(("s", "V+"), ("u", "VCC")), (("s", "GND"), ("u", "GND")), (("s", "GND"), G)]
     supply = {"s": ("dc-supply", {"voltage": 12}), "u": ("ic-lm741", None)}
-    out = lambda engine: engine.hub.volts(("u", "6"))
+    def out(engine):
+        """Its output a millisecond later, as that moves by half a volt in a microsecond."""
+        engine.run_idle(.0005)
+        engine.run_idle(.0005)
+        return engine.hub.volts(("u", "6"))
+
     divider = {"a": ohms(9000), "b": ohms(3000)}
     three = [*through("a", ("s", "V+"), ("u", "3")), *through("b", ("u", "3"), G)]  # 3 V at IN+
     follower = on({**supply, **divider, "l": ohms(1000)}, [*twelve, *three, (("u", "2"), ("u", "6")), *through("l", ("u", "6"), G)])
@@ -238,26 +244,30 @@ def test_op_amp():
                    [*twelve, *three, *through("f", ("u", "6"), ("u", "2")), *through("g", ("u", "2"), G)])
     assert abs(out(amplifier) - 9) < .001, out(amplifier)
     amplifier.parts["f"].set_prop("ohms", 90_000)
-    assert abs(out(amplifier) - 11) < .001, "it stops a volt below its supply"
+    assert abs(out(amplifier) - 11) < .02, "it stops a volt below its supply"
     comparator = on({**supply, **divider, "l": ohms(1000)}, [*twelve, *three, (2, ("u", "2")), *through("l", ("u", "6"), G)])
-    assert out(comparator) == 11, "without feedback it compares"
+    assert 10 < out(comparator) < 10.5, "without feedback it compares, and a load takes some of its last volts"
     put(comparator, p2=1)
-    assert out(comparator) == 1
+    assert .8 < out(comparator) < 1
+    # Into 100 Ω it gives its 25 mA and no more, where the same follower would hold 3 V.
+    weak = on({**supply, **divider, "l": ohms(100)}, [*twelve, *three, (("u", "2"), ("u", "6")), *through("l", ("u", "6"), G)])
+    assert 2.2 < out(weak) < 2.6, out(weak)
 
     # An inverting Schmitt trigger with a capacitor oscillates.
     schmitt = {"a": ohms(10_000), "b": ohms(10_000), "h": ohms(10_000), "r": ohms(10_000), "c": ("capacitor-ceramic", {"capacitance": 1000})}
     engine = on({**supply, **schmitt}, [*twelve, *through("a", ("s", "V+"), ("u", "3")), *through("b", ("u", "3"), G),
                                         *through("h", ("u", "6"), ("u", "3")), *through("r", ("u", "6"), ("u", "2")),
                                         (("u", "2"), ("c", "1")), (("c", "2"), G)])
-    turns, before = [], out(engine)
+    now = lambda: engine.hub.volts(("u", "6"))
+    turns, before = [], now()
     for _ in range(4000):
         engine.run_idle(.00001)
-        if abs(out(engine) - before) > 1:
-            before = out(engine)
+        if abs(now() - before) > 6:
+            before = 11 if now() > 6 else 1
             turns.append(engine.hub._now() / engine.freq)
     # Between 1 V and 11 V out, IN+ sits at (12 + out) / 3, so the capacitor swings from 4.333 V to 7.667 V.
     half = .01 * log((11 - 13 / 3) / (11 - 23 / 3))
-    steps = [b - a for a, b in zip(turns, turns[1:])]
+    steps = [b - a for a, b in zip(turns, turns[1:])][1:]  # the first one began at 0 V
     assert len(steps) > 2 and all(abs(step / half - 1) < .02 for step in steps), (steps, half)
 
 
@@ -291,11 +301,20 @@ def test_motor_driver():
     loose = lambda pin: engine.hub.nets[engine.hub.term_net["u", pin]].loose is not None
     assert loose("3") and loose("6"), "off without its enable pin"
     put(engine, p9=1, p2=1)
-    assert out() == [7.6, 0]
+    # Its upper transistor keeps 1.4 V at 0.6 A and its lower one 1.2 V, so a motor gets that much less.
+    load = lambda ohms: engine.set_wires([*engine.wires[:wired], *through("l", ("u", "3"), ("u", "6"))]) or engine.parts["l"].set_prop("ohms", ohms)
+    wired = len(engine.wires)
+    engine.add_part(create_part("resistor", "l", {"ohms": 100, "watts": 50}))
+    load(100)
+    assert 7.9 < out()[0] < 8.1 and .7 < out()[1] < .85, out()
+    load((9 - 2.6) / .6)
+    assert abs(out()[0] - 7.6) < .12 and abs(out()[1] - 1.2) < .12, out()
+    load(100)
     put(engine, p2=0, p3=1)
-    assert out() == [0, 7.6], "backward"
+    assert out()[1] > 7.9 and out()[0] < .9, "backward"
     engine.hub.mcu_update(9, mode="out", level=1, duty=.5, freq=490)
-    assert out() == [0, 3.8] and engine.hub.nets[engine.hub.term_net["u", "6"]].pwm == (.5, 490), "PWM sets the speed"
+    amps = engine.hub.part_branches["l"][0].means[1]
+    assert abs(amps + .5 * .0725) < .001, (amps, "PWM at its enable pin sets the speed")
 
 
 def test_port_expander():

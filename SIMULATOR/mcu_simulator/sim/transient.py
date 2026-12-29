@@ -1,328 +1,463 @@
-"""Joined nets that hold a capacitor or an inductor. Their voltages follow its charge or its current through time.
+"""Groups of joined nets, as the equations that `solver/core.py` solves.
 
-Every other circuit settles at once, so `sim/pinhub.py` solves it once per change. A capacitor remembers, so its group is
-solved again and again in small steps (backward Euler: during a step a capacitor is a source of its present voltage behind
-its own resistance and step / capacitance). The charge that leaves one capacitor arrives in the others exactly, which is
-what makes smoothing, voltage doublers and charge pumps come out right. An inductor is the same with its present current.
-Both say what they are during a step in ``companion``, and ``take`` what it did to them.
+A group without a store settles at once, so `sim/pinhub.py` solves it once per change with `Equations.at_once`. A store
+remembers: a capacitor its charge, a coil its current, a motor how fast it turns, an op-amp where its output is. Such a group
+is a `Charging`, which goes through time in steps that are as long as their error allows.
 """
 
-from math import expm1, inf, log
+from __future__ import annotations
 
-from .circuit import LEAK_SIEMENS, invert, turned
+from .solver import core as solver
 
 CLOCK_HZ = 16_000_000
-FIRST_STEP = 64  # cycles: 4 µs after something switches, then each step is four times as long
-LONGEST_STEP = 4096  # 256 µs
-MOST_STEPS = 200  # for one advance, however long it waited
-# shortcut: PWM above 2 kHz charges capacitors as if it ran at 2 kHz, which keeps the average and shows more ripple.
-# Step its real edges if someone measures the ripple of fast PWM.
-SHORTEST_PERIOD = CLOCK_HZ // 2000
+FIRST_STEP = 64  # cycles, 4 µs: how a group goes on after something switches
+LONGEST_STEP = 16_384  # 1 ms
+PHASE_PIECES = 4  # of time that a meter gets for each step of an AC cycle
+DRAWN_WHOLE = 160_000  # cycles, 10 ms: an oscilloscope draws the turns of a shorter period as one that repeats itself
 SHORT_PHASE = 16_000  # cycles, 1 ms. Meters take a step of an AC cycle that is shorter as a whole, once it has passed
-MOST_SHAPES = 32  # sets of resistances whose solved steps are kept, because a load often goes back and forth
-STILL_VOLTS = 2e-6  # a PWM cycle that ends this close to where it began repeats itself
+MOST_SHAPES = 32  # sets of what drives a group whose equations are kept, because a circuit often goes back and forth
+STILL_VOLTS = 2e-6  # a cycle that ends this close to where it began repeats itself
+LEAPS = 160_000  # cycles, 10 ms: of a shorter period only one now and then is worked out, and the change over it goes on until the next
+MOST_DEFERRED = 480_000  # cycles, 30 ms: how far such a group may lie behind while nobody reads it
+AIR_SIEMENS = 1e-8  # how a loose wire picks up charge around it: 100 MΩ, so any usual resistor outweighs it
+AIR_VOLTS = 5.0
+
+
+class Equations:
+    """What the nets of a group are to each other while the same ones are driven."""
+
+    def __init__(self, hub, nets, branches, held):
+        self.nets, self.branches, self.held = tuple(nets), tuple(branches), tuple(held)
+        rows, apart, loads = hub.unknowns(nets, held)
+        index = {net: number for number, net in enumerate(held)}
+
+        def end(net):
+            return (rows[net], len(index)) if net in rows else (apart.get(net.ref), index[net])
+
+        place = {branch: number for number, branch in enumerate(self.branches)}
+        self.core = solver.Core(len(rows) + len(apart), len(index), [
+            (*end(branch.a), *end(branch.b), *branch.path(place)) for branch in self.branches], loads)
+        self._laws = [branch.law for branch in self.branches]
+        self.carry([(branch.x, branch.y) for branch in self.branches], [net.analog or 0.0 for net in self.nets])
+
+    def carry(self, places, nodes) -> None:
+        """Begin where the curves and nets were before, so that a circuit with two states stays in the one it had."""
+        core = self.core
+        for k, (x, y) in enumerate(places):
+            if x is not None:
+                core.x[k], core.y[k] = x, y
+        for row, volts in enumerate(nodes):
+            core.nodes[row] = volts
+
+    def leave(self) -> None:
+        """Hand the places on their curves back to the paths, before the nets are built anew."""
+        core = self.core
+        for k, branch in enumerate(self.branches):
+            branch.x, branch.y = core.x[k], core.y[k]
+
+    def follow(self) -> None:
+        """Take over what a path conducts now."""
+        core, laws = self.core, self._laws
+        for k, branch in enumerate(self.branches):
+            if (law := branch.law) is None:
+                core.resist(k, branch.siemens, branch.drop)
+            elif law is not laws[k]:
+                laws[k] = law
+                for at, number in enumerate(law.numbers):
+                    core.number(k, at, number)
+
+    def at_once(self, volts, closed):
+        """The voltages that this ends up with, those with some charge from the air, and the volts and amps of each path."""
+        core, many = self.core, len(self.nets)
+        for source, level in enumerate(volts):
+            core.level[source] = level
+        for k, on in enumerate(closed):
+            core.switch(k, 1 if on else 0)
+        core.settle(True)
+        still, across, amps = list(core.nodes[:many]), list(core.volts[:core.count]), list(core.amps[:core.count])
+        core.hang(many, AIR_SIEMENS, AIR_VOLTS)
+        core.save(0)
+        core.settle(True)
+        charged = list(core.nodes[:many])
+        core.hang(many, -AIR_SIEMENS, AIR_VOLTS)
+        core.load(0)
+        return still, across, amps, charged
 
 
 class Charging:
+    """A group with a store, which follows its charges through time."""
+
     def __init__(self, nets, branches):
         self.nets, self.branches = tuple(nets), tuple(branches)
-        self.stores = tuple(branch.store for branch in branches if branch.store is not None)
+        self.stores = tuple((k, branch) for k, branch in enumerate(branches) if branch.store is not None)
         self.time = 0
         self.still = False
         self.nodes = ()
-        self.period = 0  # of the slowest PWM output around it, 0 without one
+        self.period = 0  # of the slowest PWM output or wave around it, 0 without one
         self.phase = None  # the step within the cycle of an AC supply
+        self.core = None
         self._shape = self._volts = None
-        self._matrices, self._rests, self._shapes = {}, {}, {}  # the last holds both for the shapes met before
-        self._controls = {index: (self.branches.index(branch.control[0]), *branch.control[1:])  # as in `sim/circuit.py::solve`
-                          for index, branch in enumerate(branches) if branch.control is not None}
-        self._conducting = tuple(0 if branch.control is not None else branch.drop <= 0 for branch in branches)
-        self._grown = 0
-        self._cycle, self._before = [], None  # the steps of the present PWM cycle, and the charges it began with
-        self._wave = []  # the steps since the AC supply's last one, however often someone looked in between
-        self._coils = tuple(store for store in self.stores if store.KEEPS)  # those that hold a current, not a voltage
-        self.stretch = 1.0  # how much slower than in reality fast PWM goes here
-        self._gates = tuple((1, 0) for _ in branches)  # for each branch: how long it is on in each period
+        self._known = {}  # the equations for each set of driven nets that was met
+        self._before = self._change = None  # the charges that the present cycle began with, and how the last one moved them
+        self._told = None  # until when the paths have a reading of these cycles
+        self._leap = 2  # periods to leave out next time
+        self._leapt = 0  # and how many it was the last time
+        self._turns = 0  # periods worked out since then
+        self._guess = None  # how each charge was going to move after that
+        self._asleep = None  # the state that a repeated wave shows, until something else happens
+        self._next = None  # the voltages that follow in a kept cycle, and in how many cycles of the clock
+        self._scoped, self._drawn = {}, 0  # the inputs of oscilloscopes, and up to when they saw everything
+        self._glimpsed = None  # the time of the last look between two steps of an AC supply
+        self._ends = ()  # the parts' terminals that wait for a voltage
+        self._ahead = None  # the time of the state that was worked out in advance
         self.due = self.end = None  # when a net gets to the threshold of a part, and that part's terminal
 
+    def leave(self) -> None:
+        if self.core is not None:
+            self._rouse()
+            self._equations.leave()
+
+    # ── what drives it ───────────────────────────────────────────────────────
     def wake(self) -> None:
         """Go on from now. Something else drove these nets for a while, and that time must not be caught up with."""
         self._volts = None
 
-    def follow(self, hub, held, now) -> None:
-        """Take over what drives the group from now on."""
+    def recall(self) -> None:
+        """Take the charges from the parts again, because somebody emptied one."""
+        if self.core is None:
+            return
+        self._rouse()
+        for k, branch in self.stores:
+            self.core.one[k], self.core.two[k] = branch.store.charge(branch.index)
+        self.still, self._ahead, self.due = False, None, None
+
+    def _rouse(self) -> None:
+        if self._asleep is not None:
+            state, self._asleep = self._asleep, None
+            core = self.core
+            nodes, charges, _, places, *_ = state
+            for row, volts in enumerate(nodes):
+                core.nodes[row] = volts
+            for (k, _), one, two in zip(self.stores, charges[::2], charges[1::2]):
+                core.one[k], core.two[k] = one, two
+            for k, (x, y) in enumerate(places):
+                core.x[k], core.y[k] = x, y
+
+    def sees(self, now) -> bool:
+        """Whether it knows already what happens until then."""
+        return self.still or self.due is not None or self._ahead is not None and self._ahead[0] >= now or not self._ends
+
+    def drop(self, now) -> None:
+        """Give up on the time until now."""
+        self.due = self._ahead = None
+        self.time = self.core.time = now
+
+    def follow(self, hub, held, now) -> bool:
+        """Take over what drives the group from now on. False when that is what it did already."""
         held = sorted(held, key=lambda net: net.nid)
-        # The current of a coil would swing too far in a cycle that is longer than the real one. Everything here is slower
-        # by as much then, so each cycle has its real shape and only the way there takes longer.
-        self.stretch = 1.0 if not self._coils else max(
-            [1.0, *(pwm[1] * SHORTEST_PERIOD / CLOCK_HZ for pwm in (*(net.pwm for net in held), *(branch.on for branch in self.branches))
-                    if isinstance(pwm, tuple) and pwm[1])])
-        shape = (tuple((net.nid, net.ref) for net in held), tuple((net.pull_up, net.pull_down) for net in self.nets),
-                 tuple(branch.siemens for branch in self.branches), self.stretch)
-        volts = (*((net.source, net.high, net.pwm) for net in held), *(branch.on for branch in self.branches))
-        phase = next((net.phase for net in held if net.phase is not None), None)
-        if self._wave and self.phase is not None:
-            self._record(self._wave)
+        shape = tuple([(net.nid, net.ref) for net in held]), tuple([(net.pull_up, net.pull_down) for net in self.nets])
+        volts = (*[(net.source if net.wave is None else None, net.high, net.pwm, net.wave) for net in held], *[branch.on for branch in self.branches],
+                 *[branch.law or (branch.siemens, branch.drop) for branch in self.branches])
+        phase = next((net.phase for net in held if net.phase is not None and net.wave is None), None)
+        if self.phase is not None and self.core.pieces:
+            self._record()
+        if shape == self._shape and volts == self._volts:
+            if phase is not None:  # both steps at the top of a wave have the same voltage
+                self._slopes(held, now)
+                self.core.pieces = 0
+            same, self.phase = phase == self.phase, phase
+            return not same
+        self._rouse()
+        swings = phase is not None and self.phase is not None and shape == self._shape and all(net.phase is None or net.rise or net.wave for net in held)
         if shape != self._shape:
-            if (known := self._shapes.get(shape)) is None:
-                self._arrange(hub, held)
-                if len(self._shapes) >= MOST_SHAPES:
-                    del self._shapes[next(iter(self._shapes))]
-                known = self._shapes[shape] = self._size, self._matrices, self._rests, self._terms, self._base, self._rest, self._last
-            self._size, self._matrices, self._rests, self._terms, self._base, self._rest, self._last = known
-        elif volts == self._volts:
-            self.phase, self._wave = phase, []  # both steps at the top of a wave have the same voltage
-            return
-        if phase is None or self.phase is None or shape != self._shape:
-            self._grown = 0  # an AC supply only moves on a little, so its steps stay long
-        self._shape, self._volts, self.phase, self.still, self.time = shape, volts, phase, False, now
-        self._cycle, self._before, self.period, self._wave = [], None, 0, []
+            before = self.core
+            if (known := self._known.get(shape)) is None:
+                if len(self._known) >= MOST_SHAPES:
+                    del self._known[next(iter(self._known))]
+                known = self._known[shape] = Equations(hub, self.nets, self.branches, held)
+            self.core = core = known.core
+            if before is None:
+                for k, branch in self.stores:
+                    core.one[k], core.two[k] = branch.store.charge(branch.index)
+            else:
+                known.carry(zip(before.x[:before.count], before.y[:before.count]), before.nodes[:len(self.nets)])
+                for k, _ in self.stores:
+                    core.one[k], core.two[k] = before.one[k], before.two[k]
+            self._equations, self._shape = known, shape
+        core = self.core
+        self._equations.follow()
+        self._scoped = hub.scoped
+        rows = [row for row, net in enumerate(self.nets) if net in hub.scoped][:2]
+        core.traced = len(rows)
+        for number, row in enumerate(rows):
+            core.trace_row[number] = row
+        self._volts, self.phase, self.still, self.time = volts, phase, False, now
+        core.time, core.pieces, core.traces = now, 0, 0
+        if not swings:  # an AC supply only moves on a little, so its steps stay long
+            core.step = min(core.step, FIRST_STEP)
+        self._before = self._change = self._ahead = self.due = self._told = None
+        self._leap, self._leapt, self._turns, self._guess, self.period, jumps = 2, 0, 0, None, 0, 0
+        for source, net in enumerate(held):
+            core.shape[source], core.level[source], core.slope[source] = solver.STEADY, net.source, 0.0
+            if net.pwm is not None and 0 < net.pwm[0] < 1:
+                period = max(2, round(CLOCK_HZ / (net.pwm[1] or 1000)))
+                core.shape[source], core.level[source], core.high[source] = solver.PULSE, 0.0, net.high
+                core.width[source], core.period[source], core.begin[source] = max(1, round(net.pwm[0] * period)), period, 0.0
+                self.period, jumps = max(self.period, period), 1
+            elif net.wave is not None:
+                shape_of, middle, height, period, begin = net.wave
+                core.shape[source], core.level[source], core.high[source] = shape_of, middle, height
+                core.period[source], core.begin[source] = period, begin
+                if shape_of == solver.PULSE:
+                    core.level[source], core.high[source], core.width[source] = middle - height, middle + height, period / 2
+                    jumps = 1
+                self.period = max(self.period, _whole_turns(period))
+        for k, branch in enumerate(self.branches):
+            core.gate_period[k] = 0
+            if isinstance(on := branch.on, tuple) and 0 < on[0] < 1:
+                period = max(2, round(CLOCK_HZ / (on[1] or 1000)))
+                core.gate_width[k], core.gate_period[k] = max(1, round(on[0] * period)), period
+                self.period, jumps = max(self.period, period), 1
+            else:
+                core.switch(k, int((on[0] if isinstance(on, tuple) else on) > 0))
+        core.jumps = jumps
+        self._slopes(held, now)
+        return True
 
-        def pulse(pwm):
-            period = max(SHORTEST_PERIOD, round(CLOCK_HZ / (pwm[1] or 1000)))
-            self.period = max(self.period, period)
-            return max(1, round(pwm[0] * period)), period
+    def _slopes(self, held, now) -> None:
+        for source, net in enumerate(held):
+            if net.phase is not None and net.wave is None:
+                self.core.slope[source], self.core.begin[source], self.core.width[source] = net.rise, now, net.lasts
 
-        self._drives = [(source, 0, 0) if pwm is None or not 0 < pwm[0] < 1 else (high, *pulse(pwm))
-                        for source, high, pwm in volts[:len(held)]]
-        self._gates = tuple(pulse(on) if isinstance(on, tuple) and 0 < on[0] < 1 else (on[0] if isinstance(on, tuple) else on, 0)
-                            for on in volts[len(held):])
-
-    def _arrange(self, hub, held) -> None:
-        rows, apart, loads = hub.unknowns(self.nets, held)
-        index = {net: number for number, net in enumerate(held)}
-
-        def end(net):
-            return (rows[net], -1) if net in rows else (apart.get(net.ref), index[net])
-
-        self._size, self._matrices, self._rests = len(rows) + len(apart), {}, {}
-        self._terms = [(*end(branch.a), *end(branch.b), branch.drop, branch.store) for branch in self.branches]
-        self._base = [LEAK_SIEMENS] * self._size
-        self._rest = [0.0] * self._size
-        self._last = {row for index, (other, *_) in self._controls.items() for term in (self._terms[index], self._terms[other])
-                      for row in (term[0], term[2]) if row is not None}  # as in `sim/circuit.py::solve`
-        for row, siemens, volts in loads:
-            self._base[row] += siemens
-            self._rest[row] += siemens * volts
-
-    def _span(self, step, conducting) -> float:
-        """The length of a step for the backward Euler rule. Stretched like this, one capacitor alone comes out exact."""
-        if len(self.stores) != 1 or not 0 < step < inf:
-            return step
-        slow = self._slowness(conducting)
-        return slow * expm1(min(step / slow, 30.0))
-
-    def _seconds(self, span) -> float:
-        """How long a step of so many cycles is for the stores."""
-        return span / (CLOCK_HZ * self.stretch)
-
-    def _slowness(self, conducting) -> float:
-        """The time constant of the only capacitor or inductor, in cycles."""
-        inverse, _, _ = self._matrices.get((inf, conducting)) or self._matrix(inf, conducting)
-        (a, _, b, _, _, store), = (term for term in self._terms if term[5] is not None)
-        ohms = sum(sign * inverse[row][col] for row, col, sign in ((a, a, 1), (b, b, 1), (a, b, -1), (b, a, -1))
-                   if row is not None and col is not None)
-        if store.KEEPS:  # its own resistance was part of what this measured, beside everything else
-            around = 1 / max(1e-12, 1 / max(1e-12, ohms) - 1 / store.OHMS)
-            return max(1e-9, CLOCK_HZ * self.stretch * store.size / (store.OHMS + around))
-        return max(1e-9, CLOCK_HZ * store.size * (store.OHMS + ohms))
-
-    def _matrix(self, step, conducting):
-        if len(self._matrices) > 400:
-            self._matrices.clear()
-        span = self._span(step, conducting)
-        limited = [(index, *control) for index, control in self._controls.items() if conducting[index] == 2]
-        seconds = self._seconds(span)
-        siemens = [0.0 if not on or on == 2 and index in self._controls else branch.siemens if branch.store is None else
-                   branch.store.companion(seconds)[0]
-                   for index, (branch, on) in enumerate(zip(self.branches, conducting))]
-        matrix = [[self._base[row] if row == col else 0.0 for col in range(self._size)] for row in range(self._size)]
-        for (a, _, b, *_), value in zip(self._terms, siemens):
-            for row, other in ((a, b), (b, a)):
-                if row is not None:
-                    matrix[row][row] += value
-                    if other is not None:
-                        matrix[row][other] -= value
-        for index, other, value, _ in limited:
-            (a, _, b, *_), (c, _, d, *_) = self._terms[index], self._terms[other]
-            for row, sign in ((a, value), (b, -value)):
-                if row is not None:
-                    if c is not None:
-                        matrix[row][c] += sign
-                    if d is not None:
-                        matrix[row][d] -= sign
-        found = self._matrices[step, conducting] = invert(matrix, self._last), siemens, span
-        return found
-
-    def _sources(self, now) -> list:
-        """The voltages that drive the group at this moment, and 0 for an end without a source, which finds it at -1."""
-        return [*(high if not period or now % period < on else 0.0 for high, on, period in self._drives), 0.0]
-
-    def _readings(self, volts, inverse, siemens, conducting, span):
-        pushed, seconds = self._rest[:], self._seconds(span)
-        for index, (other, value, over) in self._controls.items():
-            if conducting[index] == 2:
-                (a, _, b, *_), (_, from_c, _, from_d, *_) = self._terms[index], self._terms[other]
-                push = value * (volts[from_c] - volts[from_d] - over)
-                if a is not None:
-                    pushed[a] -= push
-                if b is not None:
-                    pushed[b] += push
-        for (a, from_a, b, from_b, drop, store), value in zip(self._terms, siemens):
-            if value:
-                push = value * (volts[from_a] - volts[from_b] - (drop if store is None else store.companion(seconds)[1]))
-                if a is not None:
-                    pushed[a] -= push
-                if b is not None:
-                    pushed[b] += push
-        nodes = [sum(map(float.__mul__, row, pushed)) for row in inverse]
-        return nodes, [volts[from_a] + (0.0 if a is None else nodes[a]) - volts[from_b] - (0.0 if b is None else nodes[b])
-                       for a, from_a, b, from_b, _, _ in self._terms]
-
-    def _amps(self, siemens, across, conducting, span) -> list:
-        seconds = self._seconds(span)
-        amps = [value * (volts_across - (term[4] if term[5] is None else term[5].companion(seconds)[1]))
-                for term, value, volts_across in zip(self._terms, siemens, across)]
-        for index, (other, value, over) in self._controls.items():
-            if conducting[index] == 2:
-                amps[index] = value * (across[other] - over)
-        return amps
-
-    def _at_rest(self, now):
-        """The nodes, and the volts and amps of each branch, that the present drives would lead to in the end."""
-        volts = self._sources(now)
-        key = self._conducting, *volts
-        if (found := self._rests.get(key)) is None:
-            if len(self._rests) > 100:
-                self._rests.clear()
-            inverse, siemens, _ = self._matrices.get((inf, self._conducting)) or self._matrix(inf, self._conducting)
-            nodes, across = self._readings(volts, inverse, siemens, self._conducting, inf)
-            found = self._rests[key] = nodes, across, self._amps(siemens, across, self._conducting, inf)
-        return found
-
-    def _solve(self, step, now):
-        """The nodes, the volts and amps of each branch at the end of a step, and how long it counts for the charges.
-
-        A step of 0 shows the instant itself.
-        """
-        volts = self._sources(now)
-        closed = [on > 0 if not period else now % period < on for on, period in self._gates]
-        conducting = tuple([shut and (on or term[4] <= 0 and index not in self._controls)
-                            for index, (term, shut, on) in enumerate(zip(self._terms, closed, self._conducting))])
-        for attempt in range(80):
-            inverse, siemens, span = self._matrices.get((step, conducting)) or self._matrix(step, conducting)
-            nodes, across = self._readings(volts, inverse, siemens, conducting, span)
-            # A diode that conducts next to nothing goes on, or a floating group would switch it back and forth.
-            wanted = [shut and (term[4] <= 0 or value > term[4] + (-1e-9 if on else 1e-9))
-                      for term, value, on, shut in zip(self._terms, across, conducting, closed)]
-            for index, (other, value, over) in self._controls.items():
-                wanted[index] = turned(conducting[index], across[index], self.branches[index].siemens, self._terms[index][4],
-                                       value * (across[other] - over))
-            wanted = tuple(wanted)
-            if wanted == conducting:
-                break
-            if attempt < 12:
-                conducting = wanted
-            else:  # diodes that wait for each other settle when they switch one at a time
-                turn = next(index for index, on in enumerate(wanted) if on != conducting[index])
-                conducting = (*conducting[:turn], wanted[turn], *conducting[turn + 1:])
-        if conducting != self._conducting:
-            self._conducting, self.due = conducting, None
-        return nodes, across, self._amps(siemens, across, conducting, span), span
-
-    def expect(self, thresholds) -> None:
-        """Work out when the first of these is reached: [(row of the net, volts, the terminal that waits for it), ...]."""
-        self.due = self.end = None
-        # shortcut: only beside one capacitor and without PWM. Otherwise a part notices with the next look, 0.26 ms later
-        # at most. Step up to the crossing if someone needs a precise oscillator with two capacitors.
-        if not thresholds or len(self.stores) != 1 or self.period or not self.nodes:
-            return
-        rest, _, _ = self._at_rest(self.time)
-        slow = self._slowness(self._conducting)
-        for row, volts, end in thresholds:
-            here, there = self.nodes[row] - volts, rest[row] - volts
-            if here * there < 0:
-                at = self.time + max(1, int(slow * log((there - here) / there)) + 1)
-                if self.due is None or at < self.due:
-                    self.due, self.end = at, end
-
-    def state(self) -> tuple:
-        """Everything that differs from one step of an AC cycle to the next."""
-        return (self.nodes, self._drives, self._volts, self.phase, self._conducting,
-                tuple([(store.volts, store.amps) for store in self.stores]))
-
-    def restore(self, state, now) -> None:
-        """Take over such a state, and rest in it."""
-        self.nodes, self._drives, self._volts, self.phase, self._conducting, charges = state
-        for store, (volts, amps) in zip(self.stores, charges):
-            store.volts, store.amps = volts, amps
-        self.time, self.still = now, True
-
+    # ── time ─────────────────────────────────────────────────────────────────
     def look(self) -> None:
         """See the voltages of this instant, before any charge has moved."""
-        self.nodes = self._solve(0, self.time)[0]
+        self.core.settle(False)
+        self._show()
 
-    def _record(self, steps) -> None:
-        """Give each branch what it carried in these steps, as shares of their time."""
-        total = sum(step for step, _, _ in steps)
-        for index, branch in enumerate(self.branches):
-            branch.record([(step / total, across[index], amps[index]) for step, across, amps in steps], self.phase,
-                          self.time - total, self._volts, total)
+    def _show(self) -> None:
+        self.nodes = list(self.core.nodes[:len(self.nets)])
+
+    def _keep(self) -> None:
+        """Tell the parts what they hold now."""
+        core = self.core
+        for k, branch in self.stores:
+            branch.store.keep(branch.index, core.one[k], core.two[k], core.volts[k], core.amps[k])
+
+    def _record(self) -> None:
+        """Give each branch what it carried in these pieces of time, as shares of it."""
+        if self.phase is not None:  # there are forty of these in a cycle
+            self.core.gather(PHASE_PIECES)
+        flows, total = self.core.flows()
+        start = self.time - total if self._told is None or self._told > self.time else self._told
+        for branch, flow in zip(self.branches, flows):
+            branch.record(flow, self.phase, start, self._volts, self.time - start)
+
+    def expect(self, thresholds, until) -> None:
+        """Work out when the first of these is reached: [(row of the net, volts, the terminal that waits for it), ...]."""
+        self.due = self.end = self._ahead = None
+        self._ends = tuple(end for _, _, end in thresholds[:8])
+        core = self.core
+        core.watched = len(self._ends)
+        if not thresholds or not self.nodes or self.still or until <= self.time:
+            return
+        for w, (row, volts, _) in enumerate(thresholds[:8]):
+            core.watch_row[w], core.watch_volts[w] = row, volts
+            core.watch_side[w] = 1 if self.nodes[row] < volts else -1
+        core.save(0)
+        core.pieces = core.traces = 0
+        hit = core.advance(until, LONGEST_STEP, True)
+        core.save(1)
+        self._ahead = core.time, hit
+        if hit >= 0:
+            self.due, self.end = core.time, self._ends[hit]
+        core.load(0)
+        core.watched = 0
 
     def advance(self, now, *, exact=False) -> bool:
         """Follow the charges up to now. Without ``exact`` a last piece shorter than a step waits for the next call."""
         if now <= self.time:
             if self.time - now > CLOCK_HZ // 10:  # the clock started again
                 self.time = now
+                self.core.time = now
             return False
+        core = self.core
+        if core.traced and not core.traces:
+            self._drawn = self.time
         if self.still:
             self.time += (now - self.time) // self.period * self.period if self.period else now - self.time
+            core.time = self.time
             if not exact or now == self.time:
                 return False
-        longest = LONGEST_STEP * ((now - self.time) // (MOST_STEPS * LONGEST_STEP) + 1)
-        steps = []
-        while (left := now - self.time) > 0:
-            step = min(longest, FIRST_STEP << 2 * self._grown)
-            edge = min((on - at if (at := self.time % period) < on else period - at
-                        for *_, on, period in (*self._drives, *self._gates) if period), default=0)
-            if edge:
-                step = min(step, edge)
-            if step > left:
-                if not exact:
-                    break
-                step = left
-            self.nodes, across, amps, span = self._solve(step, self.time)
-            for (*_, store), flowing in zip(self._terms, amps):
-                if store is not None:
-                    store.take(flowing, self._seconds(span))
-            if span != step:  # all voltages and currents move together, so their average over the step is known too
-                _, volts_then, amps_then = self._at_rest(self.time)
-                across = [then + (value - then) * span / step for value, then in zip(across, volts_then)]
-                amps = [then + (value - then) * span / step for value, then in zip(amps, amps_then)]
-            self.time += step
-            self._grown = 0 if step == edge else min(self._grown + 1, 12)
-            steps.append((step, across, amps))
-            if self.period:
-                self._cycle.append(steps[-1])
-                if self.time % self.period == 0:
-                    self._end_cycle()
-        if not steps:
+            self._rouse()
+        elif not exact and self.period and self._turns == 2 and not self._ends and (
+                now - self.time < min(self._leap * self.period, MOST_DEFERRED)):
+            return False  # it goes on as it did, until somebody looks or there is a leap to make
+        ahead, self._ahead = self._ahead, None
+        if ahead is not None and self.time < ahead[0] <= now and not self.period:
+            core.load(1)
+        elif ahead is not None:
+            core.pieces = core.traces = 0
+        if self.period:
+            moved = self._through_cycles(now, exact)
+        else:
+            core.advance(now, LONGEST_STEP, exact)
+            moved = core.time > self.time
+        self.time = core.time
+        if not moved:
             return False
+        if core.traces and self.phase is None and not 0 < self.period < DRAWN_WHOLE:
+            self._draw(0)
+        self._show()
+        self._keep()
         if not self.period:
-            if self.phase is not None:
-                self._wave += steps
-                steps = self._wave
             # A look in the middle of a charging pulse would take its peak for the whole step.
-            if self.phase is None or sum(step for step, _, _ in steps) > SHORT_PHASE:
-                self._record(steps)
-            self.still = self.phase is None and all(store.settled for store in self.stores)
+            if self.phase is None:
+                self._record()
+                core.pieces = 0
+            elif sum(core.lengths[:core.pieces]) > SHORT_PHASE:
+                self._record()
+            if self.phase is None and core.restless() < 1:
+                self.still = True
+                core.settle(False)  # its last step still had some way to go, and this is what stays
+                for k, branch in enumerate(self.branches):
+                    branch.record([(1.0, core.volts[k], core.amps[k])], None, self.time, self._volts)
         return True
 
-    def _end_cycle(self) -> None:
-        cycle, self._cycle = self._cycle, []
-        charges = [store.amps if store.KEEPS else store.volts for store in self.stores]
-        if sum(step for step, _, _ in cycle) == self.period:
-            self._record(cycle)
-            self.still = self._before is not None and all(
-                abs(after - before) < STILL_VOLTS for after, before in zip(charges, self._before))
-        self._before = charges
+    def _draw(self, period) -> None:
+        """Give the oscilloscopes every step since the last time, or one whole turn of this period."""
+        core = self.core
+        times = list(core.trace_time[:core.traces])
+        for number in range(core.traced):
+            volts = list(core.trace_volts[number:2 * core.traces:2])
+            for scope, pin in self._scoped[self.nets[core.trace_row[number]]]:
+                scope.trace(pin, times, volts, self._drawn, period)
+        core.traces = 0
+
+    def glimpse(self, now) -> bool:
+        """See the voltages at this moment between two steps of an AC supply, and go on from where it was. So a look does not
+        change how a cycle is cut into steps, and it can repeat itself."""
+        if now <= self.time or self._glimpsed == now or self.still and not self._next:
+            return False
+        core, self._glimpsed = self.core, now
+        if self.still:  # a kept cycle
+            nodes, cycles = self._next
+            share = min(1.0, (now - self.time) / cycles)
+            self.nodes = [volts + (later - volts) * share for volts, later in zip(self._asleep[0], nodes)]
+            return True
+        core.save(0)
+        core.quiet = 1
+        core.advance(now, LONGEST_STEP, True)
+        self._show()
+        core.quiet = 0
+        core.load(0)
+        return True
+
+    def _charges(self) -> list:
+        core = self.core
+        return [value for k, _ in self.stores for value in (core.one[k], core.two[k])]
+
+    def _through_cycles(self, now, exact) -> bool:
+        """The same with something that repeats itself, such as a PWM output or a function generator.
+
+        A meter then shows the last whole cycle. A fast one is not worked out each time: how it moves the charges changes
+        slowly, so that change goes on for some cycles before the next is looked at.
+        """
+        core, period, start = self.core, self.period, self.core.time
+        while core.time < now:
+            began = core.time % period
+            if self._before is None and not began:
+                self._before = self._charges()
+                core.pieces = 0
+                if period < DRAWN_WHOLE:
+                    core.traces = 0
+            end = min(now, core.time - began + period)
+            core.advance(end, LONGEST_STEP, exact or end < now or not (end - began) % period)
+            if core.time < end:
+                break
+            if core.time % period:
+                continue
+            if self._before is None:
+                core.pieces = 0
+                continue
+            self.time = core.time
+            after = self._charges()
+            change = [new - old for new, old in zip(after, self._before)]
+            self.still = self._change is not None and all(abs(value) < STILL_VOLTS for value in change)
+            if self.still or self.time + (2 * self._leap + 1) * period > now:  # nobody sees the ones before the last
+                self._record()
+                self._told = self.time
+                if core.traces and period < DRAWN_WHOLE:
+                    self._draw(period)
+            core.pieces = 0
+            self._before = None
+            if self.still:
+                core.time += (now - core.time) // period * period
+                break
+            if period <= LEAPS:
+                self._jump(change, after, now)
+            self._change = change
+        return core.time > start
+
+    def _jump(self, change, after, now) -> None:
+        """Leave out some cycles. Each charge goes on as in the last two, where it moved less in one than in the one before.
+
+        What fades within a cycle needs one after the leap to do so. The one after that tells how good the guess was.
+        """
+        core, period = self.core, self.period
+        if self._change is None:
+            return
+        if self._turns < 2:
+            self._turns += 1
+            return
+        if self._guess is not None:
+            wrong = max((abs(new - guess) * self._leapt / (2e-3 + 4e-3 * abs(at)) for new, guess, at in zip(change, self._guess, after)), default=0)
+            self._leap = max(2, self._leap // 2) if wrong > 1 else min(1 << 16, self._leap * 2) if wrong < .25 else self._leap
+        leapt = min(self._leap, (now - core.time) // period)
+        if leapt < 2:
+            return
+        self._guess, moves = [], []
+        for new, old in zip(change, self._change):
+            ratio = min(1.0, max(0.0, new / old)) if old else 1.0
+            left = ratio ** leapt
+            moves.append(new * leapt if ratio > 1 - 1e-9 else new * ratio * (1 - left) / (1 - ratio))
+            self._guess.append(new * left)
+        for number, (k, _) in enumerate(self.stores):
+            core.one[k] += moves[2 * number]
+            core.two[k] += moves[2 * number + 1]
+        core.time += leapt * period
+        self._turns, self._leapt = 0, leapt
+
+    # ── a cycle that repeats itself, see `sim/waves.py` ──────────────────────
+    def state(self) -> tuple:
+        """Everything that differs from one step of an AC cycle to the next, and how fast each charge moves in it."""
+        core = self.core
+        return (self.nodes, self._charges(), [core.drift(k, at) / CLOCK_HZ for k, _ in self.stores for at in (0, 1)],
+                list(zip(core.x[:core.count], core.y[:core.count])), self._volts, self.phase,
+                [(core.level[source], core.slope[source]) for source in range(len(self._shape[0]))])
+
+    def restore(self, state, now, following) -> None:
+        """Take over such a state, and rest in it. ``following`` are the voltages after it, and in how many cycles they come."""
+        self._next = following
+        self.nodes, charges, _, _, self._volts, self.phase, sources = self._asleep = state
+        core = self.core
+        for source, (volts, rise) in enumerate(sources):  # for whoever goes on from here
+            core.level[source], core.slope[source], core.begin[source] = volts, rise, now
+        for (_, branch), one, two in zip(self.stores, charges[::2], charges[1::2]):
+            branch.store.keep(branch.index, one, two, None, None)
+        self.time = core.time = now
+        self.still, core.pieces = True, 0
+
+
+    def go_on(self, since) -> None:
+        """The kept cycle ends. Work out what followed its last step, which came at this time."""
+        if self._asleep is not None:  # else the first kept step has not come yet, and it knows its time itself
+            self.still, self.time = False, since
+
+
+def _whole_turns(period) -> int:
+    """The cycles of the clock after which a wave of this many comes back nearly to the same place."""
+    for turns in range(1, 65):
+        if abs((whole := turns * period) - round(whole)) < 2e-4 * period:
+            return round(whole)
+    return round(64 * period)

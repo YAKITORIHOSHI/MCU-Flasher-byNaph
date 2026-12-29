@@ -6,6 +6,7 @@ from math import copysign, inf, prod, sin, sqrt, tau
 
 from ..dc_load import DCLoad
 from ..pinhub import AC_PHASES
+from ..solver import laws
 from ..transient import CLOCK_HZ
 from .base import CATALOG, Part, PropDef
 
@@ -16,9 +17,11 @@ OVERLOAD_SECONDS = 1.5  # keeps the warning readable, since a motor starts in a 
 class DCSupply(Part):
     KIND = "dc-supply"
     CALM = True
-    GIVES = True
+    GIVES = STACKS = True
+    grounded, floats = True, False  # set by the hub: whether its minus is a ground, and whether it only holds its own two terminals apart
     LABEL = "DC power supply"
     SIZE = (177, 180)
+    SOURCE = "V+"  # the net that it holds
     voltage = PropDef("float", 5.0, "Voltage setpoint (V)", minimum=0, maximum=60, step=.1)
     current_limit = PropDef("float", 20.0, "Current limit (A)", minimum=0, maximum=20, step=.001)
     power_limit = PropDef("float", 300.0, "Power limit (W)", minimum=0, maximum=300, step=.01)
@@ -26,9 +29,9 @@ class DCSupply(Part):
 
     def __init__(self, pid, props=None):
         super().__init__(pid, props)
-        self._load, self._known = DCLoad(pid, (), {}), {}
+        self._load, self._known, self._cores = DCLoad(pid, (), {}), {}, {}
         self._load_conductance = 0.0
-        self.output_voltage = None
+        self.output_voltage = self.measured = None  # what the meters read there last
         self.on_clock_reset()
         self.on_prop(None, None)
 
@@ -62,13 +65,16 @@ class DCSupply(Part):
 
     def pin_drive(self, pin):
         if pin == "GND":
-            return 0, None
-        if self.output_voltage is not None:
+            return 0 if self.grounded else None, None
+        if self.output_voltage is not None and not self.floats:
             return int(self.output_voltage > 0), self.output_voltage
         return None, None
 
+    def conductors(self):
+        return (("GND", "V+", .02, -self.output_voltage),) if self.floats and self.output_voltage is not None else ()
+
     def refresh_load(self, parts):
-        self._load = DCLoad(self.id, parts, self.hub.term_net, behind=self.hub.loads_behind()).among(self._known)
+        self._load = DCLoad(self.id, parts, self.hub.term_net, behind=self.hub.loads_behind(), cores=self._cores).among(self._known)
         self.on_prop(None, None)
 
     def set_load_conductance(self, conductance):
@@ -88,13 +94,26 @@ class DCSupply(Part):
                 self.wanted, self.lowest = max(self.wanted, wanted), min(self.lowest, self.output_voltage)
                 self.warning = OVERLOAD_SECONDS
         else:
-            self.output_voltage, self.amps, self.mode = None, 0.0, ""
+            self.output_voltage, self.amps, self.mode, self.measured = None, 0.0, "", None
             self.on_clock_reset()
         if self.hub and name == "enabled":
             # What feeds the net now comes first, so a board with USB takes over before a display there sees a gap.
             self.hub.load_changed()
         if self.hub and self.output_voltage != previous:
-            self.hub.outputs_changed(self.id, ("V+",))
+            self.hub.stale = True
+            if not self.floats:
+                self.hub.outputs_changed(self.id, ("V+",))
+            elif (previous is None) != (self.output_voltage is None):
+                self.hub.conductors_changed()
+            else:
+                self.hub.resistance_changed(self.id)
+
+    @property
+    def gives(self) -> float:
+        """The amperes that leave it now."""
+        paths = self.hub.part_branches.get(self.id) if self.floats and self.live else None
+        # shortcut: its limit only sees what lies between its own two terminals, and not a load across two supplies.
+        return paths[0].means[1] if paths else self.amps
 
     def alert(self):
         """What the map says beside it while the circuit asks for more than it may give."""
@@ -107,7 +126,8 @@ class DCSupply(Part):
 
     def state(self):
         volts = self.output_voltage or 0.0
-        return {"volts": volts, "amps": self.amps, "watts": None if self.amps is None else volts * self.amps, "peak": self.peak,
+        amps = self.measured.amps if self.measured and self.mode == "CV" else self.gives  # also what a capacitor takes
+        return {"volts": volts, "amps": amps, "watts": None if amps is None else volts * amps, "peak": max(self.peak, amps or 0.0),
                 "mode": self.mode, "enabled": self.props["enabled"],
                 "settings": (self.props["voltage"], self.props["current_limit"], self.props["power_limit"])}
 
@@ -121,6 +141,8 @@ class ACSupply(Part):
     GIVES = True
     LABEL = "AC power supply"
     SIZE = DCSupply.SIZE
+    SOURCE = "V~"
+    wave = None  # a function generator's, once that is too fast to go through its steps
     voltage = PropDef("float", 12.0, "Voltage (V RMS)", minimum=0, maximum=250, step=.1)
     frequency = PropDef("float", 60.0, "Frequency (Hz)", minimum=1, maximum=400, step=1)
     current_limit = PropDef("float", 2.0, "Current limit (A RMS)", minimum=0, maximum=10, step=.01)
@@ -130,12 +152,12 @@ class ACSupply(Part):
 
     def __init__(self, pid, props=None):
         super().__init__(pid, props)
-        self._loads, self._known = (DCLoad(pid, (), {}), DCLoad(pid, (), {})), ({}, {})
+        self._loads, self._known, self._cores = (DCLoad(pid, (), {}), DCLoad(pid, (), {})), ({}, {}), {}
         self._angle = 0.0  # cycles since the output was switched on
         self._swept = 0
         self.phase = 0
         self.ordered = True  # whether its steps come at their own time
-        self.levels = ()  # the volts in each step of a cycle
+        self.levels, self.measured = (), None  # the volts in each step of a cycle, and what the meters read there last
         self._amps = None  # the same for the amperes that the loads would take without their capacitors
         self.on_prop(None, None)
 
@@ -157,7 +179,7 @@ class ACSupply(Part):
     def refresh_load(self, parts):
         line, neutral = (self.hub.term_net.get((self.id, pin)) for pin in ("V~", "GND"))
         parts = tuple(parts)
-        self._loads = tuple(DCLoad(self.id, parts, self.hub.term_net, rail=rail, behind=self.hub.loads_behind()).among(known)
+        self._loads = tuple(DCLoad(self.id, parts, self.hub.term_net, rail=rail, behind=self.hub.loads_behind(), cores=self._cores).among(known)
                             for rail, known in zip(((line, neutral), (neutral, line)), self._known))
         self.on_prop(None, None)
 
@@ -172,10 +194,24 @@ class ACSupply(Part):
             self.levels = tuple(round(copysign(min(abs(target), most[target < 0]), target), 6) for target in targets)
             if min(most) < max(targets):
                 self.mode = "CC"
+        else:
+            self.measured = None
         if self.hub and name == "enabled":
             self.hub.load_changed()
         if self.hub and self.levels != previous:
-            self.hub.outputs_changed(self.id, ("V~",))
+            self.hub.stale = True
+            self.hub.outputs_changed(self.id, (self.SOURCE,))
+
+    @property
+    def lasts(self) -> float:
+        """How many cycles of the clock each of its steps takes."""
+        return CLOCK_HZ / (AC_PHASES * self.props["frequency"])
+
+    @property
+    def rise(self) -> float:
+        """How many volts it gains in a cycle of the clock on the way to its next step."""
+        levels = self.levels
+        return (levels[(self.phase + 1) % AC_PHASES] - levels[self.phase]) * AC_PHASES * self.props["frequency"] / CLOCK_HZ if levels else 0.0
 
     def _step(self, target) -> tuple:
         return self._loads[target < 0].limit(abs(target), self._peak_amps, inf)
@@ -226,8 +262,12 @@ class ACSupply(Part):
         self._angle = angle % 1.0
 
     def state(self):
-        volts, amps = (sqrt(sum(wave[index] ** 2 for wave in self.waves) / AC_PHASES) for index in (0, 1))
-        return {"volts": round(volts, 4), "amps": round(amps, 6), "watts": sum(abs(v) * a for v, a in self.waves) / AC_PHASES,
+        volts = sqrt(sum(volts ** 2 for volts in self.levels) / AC_PHASES)
+        if self.measured and self.mode == "AC":
+            amps, watts = self.measured.amps, self.measured.watts  # with what a capacitor takes in short pulses
+        else:
+            amps, watts = sqrt(sum(amps ** 2 for _, amps in self.waves) / AC_PHASES), sum(abs(v) * a for v, a in self.waves) / AC_PHASES
+        return {"volts": round(volts, 4), "amps": round(amps, 6), "watts": watts,
                 "hertz": self.props["frequency"], "mode": self.mode, "enabled": self.props["enabled"],
                 "settings": self._settings}
 
@@ -250,6 +290,7 @@ class ICModel:
     supply_range: tuple[float, float] = (2.0, 6.0)
     ground: str = "GND"
     most_amps: float | None = None  # what one output stands, where the chip drives more than a signal
+    own: tuple[float, float] = (0.0, 0.0)  # amperes that it takes for itself, and how much more for each volt. CMOS takes none
 
     @property
     def kind(self):
@@ -329,6 +370,14 @@ class LogicIC(Part):
         self._values, self._vcc = {}, 0.0  # what the gates gave last, and their supply then
         self._forget()
 
+    @property
+    def supply_volts(self) -> float:
+        return self.hub.supply_voltage(self.id, implicit=False)
+
+    def load_amps(self, volts):
+        fixed, more = self.MODEL.own
+        return max(0.0, fixed + more * volts) if volts >= self.MODEL.supply_range[0] else 0.0
+
     def _forget(self):
         """What a chip knows is gone without its supply."""
         self._shift = self._latch = self._count = 0
@@ -353,7 +402,7 @@ class LogicIC(Part):
 
     def feeds(self, pin) -> str:
         """The supply pin that an output gets its current from."""
-        return "VCC2" if self.MODEL.operation == "bridge" else "VCC"
+        return "VCC2" if pin in self.INNER else "VCC"
 
     def pin_drive(self, pin):
         return self._outputs.get(pin, (None, None))
@@ -471,13 +520,6 @@ class LogicIC(Part):
             return {out: (self._gate(any, (pin,)), vcc) for pin, out in zip(inputs, outputs) if read(19) == 0}
         if operation == "translator":
             return self._translate(vcc)
-        if operation == "bridge":
-            # shortcut: LOW is 0 V. A real one stays 1.2 V above ground, which matters for a motor on a low voltage.
-            volts, found = max(0.0, self.hub.supply_voltage(self.id, "VCC2", implicit=False) - 1.4), {}
-            for enable, pin, out in ((1, 2, 3), (1, 7, 6), (9, 10, 11), (9, 15, 14)) if volts else ():
-                if self._net(enable).pwm or read(enable):
-                    found[out] = self._gate(all, (enable, pin)), volts
-            return found
         if operation == "shift-in":
             clocked = self._rose(2, read(2) or read(15))
             if read(1) == 0:
@@ -562,13 +604,68 @@ class LogicIC(Part):
         return outputs
 
 
+class BridgeIC(LogicIC):
+    """The L293D. Its transistors keep about a volt each to themselves, on the way in and on the way out, and more with more
+    current. Without its enable pin they let go, and only its four pairs of diodes hold what a motor gives back."""
+    CHANNELS = (1, 2, 3), (1, 7, 6), (9, 10, 11), (9, 15, 14)  # enable, input, output
+    INNER = {f"drive{out}": {} for _, _, out in CHANNELS}
+    HIGH_LOSS, LOW_LOSS, DIODE = laws.simple_diode(.775, .6), laws.simple_diode(.515, .7), laws.simple_diode(.8, .8)
+
+    def __init__(self, pid, props=None):
+        super().__init__(pid, props)
+        self.switches = dict.fromkeys(range(2 * len(self.CHANNELS)), 0)
+
+    def conductors(self):
+        return (*(path for _, _, out in self.CHANNELS for path in (
+                    (f"drive{out}", str(out), 1.0, self.HIGH_LOSS), (str(out), f"drive{out}", 1.0, self.LOW_LOSS))),
+                *(path for _, _, out in self.CHANNELS for path in (
+                    (str(out), "VCC2", 1.0, self.DIODE), ("GND", str(out), 1.0, self.DIODE))))
+
+    def lets_through(self, name) -> bool:
+        return f"drive{name}" in self._outputs
+
+    def load_amps(self, volts):
+        """The datasheet's typical supply current of its logic side: 8 mA while it lets go, 13 mA with all HIGH, 35 with all LOW."""
+        if volts < self.MODEL.supply_range[0]:
+            return 0.0
+        return .008 + sum(.00125 if level else .00675 for level, _ in self._outputs.values())
+
+    def shows(self, pin):
+        return super().shows(f"drive{pin}")
+
+    def tied(self, inner):
+        level, _ = self.pin_drive(inner)
+        return None if level is None else "VCC2" if level else "GND"
+
+    def on_net(self, name, net, cycles):
+        if name not in ("3", "6", "11", "14"):
+            self._evaluate()
+
+    def on_rewire(self):
+        self._evaluate()
+
+    def _evaluate(self, changed=None):
+        low, _ = self.MODEL.supply_range
+        works = not self.broken and self.hub.supply_voltage(self.id, implicit=False) >= low
+        volts, outputs, pulses, switches = self.hub.supply_voltage(self.id, "VCC2", implicit=False) if works else 0.0, {}, {}, {}
+        for number, (enable, pin, out) in enumerate(self.CHANNELS):
+            on = (self._net(enable).pwm or int(bool(self._level(enable)))) if volts else 0
+            switches[2 * number] = switches[2 * number + 1] = on
+            if on:
+                level = self._gate(all, (pin,))
+                if isinstance(level, tuple):
+                    level, pulses[f"drive{out}"] = 1, level
+                outputs[f"drive{out}"] = level, volts
+        self._give(outputs, pulses, switches)
+
+
 CATALOG[DCSupply.KIND] = DCSupply
 CATALOG[ACSupply.KIND] = ACSupply
 for model in MODELS:
     count = len(model.pins)
     # The legs of a DIP package stand 2.54 mm apart and its two rows 7.62 mm, which is 15 and 45 px here.
     size = (168, 162) if model.operation == "translator" else (count // 2 * 15 + 12, 55)
-    CATALOG[model.kind] = type(model.asset, (LogicIC,), {
+    CATALOG[model.kind] = type(model.asset, (BridgeIC if model.operation == "bridge" else LogicIC,), {
         "KIND": model.kind, "LABEL": model.label, "SIZE": size, "MODEL": model,
         "FAST_SIGNALS": model.operation in ("shift-in", "shift-out"),
         # The HC4050's inputs accept signals above its own supply.

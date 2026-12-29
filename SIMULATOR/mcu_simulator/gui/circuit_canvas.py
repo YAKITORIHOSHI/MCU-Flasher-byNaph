@@ -781,7 +781,7 @@ class CircuitScene(QGraphicsScene):
                           for pin, sign in zip(store.terminals(), signs)]
         for part, pin in self._flow_outputs if hub is not None else ():
             net = hub.term_net.get((part.id, pin))
-            level = part.pin_drive(pin)[0]
+            level, pulse = part.shows(pin)
             if pin == "ECHO":  # its pulses are over in milliseconds, so a measurement shows for a moment
                 pings, since = self._pings.get(part.id, (0, -1.0))
                 if part.pings != pings:
@@ -795,9 +795,14 @@ class CircuitScene(QGraphicsScene):
             if train is not None and part.lets_through(pin):
                 drives.append(((part.id, pin), net, train))
             elif level is not None:
-                pulse = part.pulses.get(pin)
                 label = None if not level or net is None or hub.nets[net].shorted else pwm_label(pulse[0]) if pulse else "+"
                 drives.append(((part.id, pin), net, label))
+
+        def below(uid) -> bool:
+            """Whether this supply gives a voltage below the ground."""
+            plus = hub.nets.get(hub.term_net.get((uid, "V+"))) if hub is not None else None
+            return plus is not None and plus.grounded and not plus.shorted and self.part_items[uid].part.STACKS
+
         for button in self._flow_buttons:
             if button.is_down and button.grounded:
                 drives.append(((button.id, "P"), hub and hub.term_net.get((button.id, "P")), "−"))
@@ -809,6 +814,8 @@ class CircuitScene(QGraphicsScene):
                 label = self._trains[point]
             elif terminal == "V+":
                 supply = self.part_items[point[0]].part
+                if below(point[0]):
+                    continue  # its plus is on the ground of others
                 label = "+" if supply.pin_drive(terminal)[0] or supply.STACKS and hub is not None and not supply.broken else None
             elif point in alternating:
                 if (label := alternating[point]) is None:
@@ -820,7 +827,7 @@ class CircuitScene(QGraphicsScene):
                     continue  # nothing comes out of it, so it shows what other parts bring here
                 label = "+"
             elif terminal == UNO_GROUND:
-                if point[0] in self.part_items and not getattr(self.part_items[point[0]].part, "grounded", True):
+                if point[0] in self.part_items and not getattr(self.part_items[point[0]].part, "grounded", True) and not below(point[0]):
                     continue  # a battery that stands on another one
                 label = "−"
             elif hub is not None and hub.mcu[pin]["mode"] == "out":

@@ -25,7 +25,7 @@ from .metering import Currents
 from .parts import Part
 from .parts.analog import Regulator
 from .parts.basic import ButtonPart, ResistorPart, SlideSwitchPart
-from .parts.integrated import SUPPLIES, DCSupply, LogicIC
+from .parts.integrated import SUPPLIES, ACSupply, DCSupply, LogicIC
 from .parts.keypads import KeypadPart
 from .part_files import PartFiles
 from .parts.neopixels import NeoPixelPart
@@ -488,11 +488,13 @@ class SimulatorEngine:
 
     def measure(self) -> Currents:
         """The volts, amperes and watts of every part, worked out at most ten times in a second of the circuit."""
-        if self._measured is None or not 0 <= self.circuit_seconds - self._measured[1] < .1:
-            self._measured = Currents(self), self.circuit_seconds
-            for part in self.parts.values():
+        if self._measured is None or self.hub.stale or not 0 <= self.circuit_seconds - self._measured[1] < .1:
+            self._measured, self.hub.stale = (Currents(self), self.circuit_seconds), False
+            for uid, part in self.parts.items():
                 if part.KIND == "multimeter":
                     part.reading, part.over = self._measured[0].meter(part)
+                elif isinstance(part, SUPPLIES):
+                    part.measured = self._measured[0].part(uid)
         return self._measured[0]
 
     def advance_stress(self, seconds):
@@ -661,7 +663,10 @@ class SimulatorEngine:
         self.parts[part.id] = part
         self.part_order.append(part.id)
         if getattr(type(part), "tick", Part.tick) is not Part.tick:
-            (self._calm_ticks if part.CALM else self._part_ticks)[part.id] = part.tick
+            if isinstance(part, ACSupply):  # it brings the circuit to now step by step, so nothing else may do that at once
+                self._part_ticks = {part.id: part.tick, **self._part_ticks}
+            else:
+                (self._calm_ticks if part.CALM else self._part_ticks)[part.id] = part.tick
         self.hub.register_part(part)
         self._wiring_dirty = True
         if hasattr(part, "on_attached"):

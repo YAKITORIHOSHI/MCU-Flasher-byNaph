@@ -33,13 +33,14 @@ Some things are built by us and shipped in `prebuilt/`, because a person's compu
 | File | Made by | Make it again after a change to |
 | --- | --- | --- |
 | The fast Uno and micro:bit processors, for each Python version | `build_avr.py` | `sim/avr/core.py`, `sim/arm/core.py` or their .pxd files |
+| The fast circuit solver, for each Python version | `build_avr.py` | `sim/solver/core.py` or its .pxd file |
 | The ESP32 emulators for Windows and Linux | `build-qemu.sh` on Ubuntu 24.04 | `esp32-gpio.patch` or the QEMU release |
 | The micro:bit's own runtime and its MicroPython, `microbit.zip` | `build-microbit.sh` on Linux | `microbit_dal/` or a release of either |
 | MicroPython for the ESP32 chips, `micropython.zip` | `build-micropython.sh` on Linux | `esp32_link/`, `micropython/` or a release of MicroPython |
 
 The app reads the MicroPython firmware from these files as it needs it, so there is no setup step for them. Setup unpacks only the micro:bit's runtime, `bootstrap.py::prepare_microbit`, because its compiler has to see it.
 
-`selftest/test_bootstrap.py` fails when a fast processor does not match the source.
+`selftest/test_bootstrap.py` fails when a fast processor or solver does not match the source.
 
 ## Files for each system
 

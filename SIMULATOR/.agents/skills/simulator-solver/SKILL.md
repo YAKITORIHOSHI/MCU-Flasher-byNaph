@@ -1,0 +1,92 @@
+---
+name: simulator-solver
+description: How MCU Simulator calculates a circuit. Covers the curves of diodes, transistors, op-amps, coils and motors, the solver and its fast build, steps of time, PWM and AC, what meters and the oscilloscope read from it, how it is checked against SPICE, and what is still simplified. Read before touching sim/solver/, sim/circuit.py, sim/transient.py, sim/waves.py, sim/metering.py or the numbers of a part.
+---
+
+# How a circuit is calculated
+
+`simulator-electrical` says what the circuit model promises: nets, supplies, damage. This is about how the numbers come about.
+
+The owner wants people without a board to rely on it, see `simulator-circuit-rules`. So a part follows the curve of its datasheet, and nobody rounds a number because it "looks" right. `selftest/test_accuracy.py` compares 71 circuits with ngspice.
+
+## From a part to an equation
+
+1. A part lists its paths in `sim/parts/base.py::Part.conductors`: two pins, ohms, and the volts lost on the way. Where those two numbers don't say it, a law from `sim/solver/laws.py` takes the place of the volts.
+2. `sim/pinhub.py::PinHub` joins the paths into groups of nets. A net that a supply, a pin or a ground holds is known, all others are unknown.
+3. `sim/solver/core.py::Core` finds the voltages at which Kirchhoff's current law holds in every unknown net. It does so with Newton's method, as SPICE does. `sim/circuit.py::solve` calls it once for a circuit without a store.
+4. Each part hears its share in `sim/parts/base.py::Part.on_current`, and meters read the same flows.
+
+The laws:
+
+| Law | For | What it knows |
+| --- | --- | --- |
+| `sim/solver/laws.py::junction`, `sim/solver/laws.py::diode` | Diodes, LEDs, Zener and TVS | The exponential curve, series resistance, breakdown |
+| `sim/solver/laws.py::simple_diode` | A drop that a datasheet only gives in volts | The same curve through that point |
+| `sim/solver/laws.py::bipolar` | Transistors | Gain that falls at high current, saturation, Early voltage, breakdown of the base |
+| `sim/solver/laws.py::mosfet` | MOSFETs | Threshold, on resistance, conduction below the threshold |
+| `sim/solver/laws.py::regulator`, `sim/solver/laws.py::light` | LM317, currents that light or a chip's own need sets | Reference, dropout, limit |
+| `sim/solver/laws.py::amplifier` | Op-amps | Gain, bandwidth, slew rate, output resistance, 25 mA limit |
+| `sim/solver/laws.py::capacitor`, `sim/solver/laws.py::coil`, `sim/solver/laws.py::motor` | Stores | Charge, current, and for a motor also its speed as the voltage that it makes |
+
+A part with a store keeps its state between two groups: `sim/parts/base.py::Part.charge` gives it and `sim/parts/base.py::Part.keep` takes it. Nets inside a part, as between the resistance and the junction of a chip's output, are in `sim/parts/base.py::Part.INNER`.
+
+**Numbers come from the maker's SPICE model or the typical value of the datasheet**, with the part's name beside them. After a new part, add its circuit to `selftest/spice_circuits.py`.
+
+## Steps of time
+
+- A group without a store is solved once per change. One with a store is a `sim/transient.py::Charging` and runs on by itself.
+- Inside the core a step has two parts, and the difference between them says how long the next may be. So the steps are short after a switch and long when little happens. Never put a fixed step in there.
+- A pin on PWM, a generator and an AC supply are sources with a period inside the core. It steps exactly onto each edge.
+- A cycle that ends where it began repeats itself and is not solved again, `sim/transient.py::STILL_VOLTS`. While only a slow store still moves, the group works out one cycle and leaps over many, `sim/transient.py::Charging._jump`.
+- A group that nobody reads may lie behind for `sim/transient.py::MOST_DEFERRED`. A read brings it up to now, so call `sim/transient.py::Charging.look` before you use its voltages.
+- An AC supply gives its wave in steps of the hub. Each step tells the core its slope and how long that holds, or the source would run on in a straight line when the next step is late. That once put hundreds of volts on a capacitor behind a rectifier.
+- `sim/waves.py::Wave` keeps a whole AC cycle once four were alike, and puts it back. What works out the same paths in between calls `sim/waves.py::Wave.disturb`.
+- Switch every path that turns at the same moment in one go, `sim/pinhub.py::PinHub._answer`. One after the other, a bridge conducts in a state that it never has.
+
+## When it finds no answer
+
+- A step of Newton's method is limited at each junction, so a diode cannot leap to a million amperes.
+- `sim/solver/core.py::Core._agree` counts a result that is no number as a failure, and `sim/solver/core.py::Core._recover` starts again from a quiet circuit. Keep both: without them one wrong number spread through the whole group and ended the app.
+- `sim/engine.py::SimulatorEngine` swallows an error of a part's `tick`, so that one part cannot stop the rest. When a part does nothing, call its `tick` directly and read the error.
+
+## The fast build
+
+`sim/solver/core.py` runs as plain Python, and `build_avr.py` makes C of it with the types in `sim/solver/core.pxd`. It is some fifty times as fast, and setup copies it from `prebuilt/`. Everything in that file works on plain numbers in arrays for this reason.
+
+- After any edit to the two files run `build_avr.py`, or everybody gets the slow one. `selftest/test_bootstrap.py` fails when it was forgotten.
+- C has no bounds check. An index out of range ends the app without a message, so try a change with the plain core first.
+- `sim/` never imports Qt, and the core knows nothing of parts.
+
+## What meters and the oscilloscope read
+
+- `sim/metering.py::Currents` measures all parts at once from the pieces of time that each group keeps, weighed by their length. It reads whole periods, so a ripple does not make a number jump.
+- It is asked ten times in a second. A supply that was turned sets `sim/pinhub.py::PinHub.stale`, and the next look measures anew.
+- A meter shows a mean, or RMS as soon as the value goes above and below zero.
+- The oscilloscope gets the steps of the core themselves through `sim/pinhub.py::PinHub.traces`, so it shows a spike of a microsecond. It measures against its own GND clip.
+
+## Two supplies, and below ground
+
+Two supplies or batteries in series give plus and minus, as an op-amp needs. `sim/pinhub.py::PinHub._ground_stacks` finds which net is the ground: the one that a board or a generator holds, or else the minus of the lowest supply. Volts below ground are negative numbers everywhere, so compare with a minus and never with 0.
+
+## What is still simplified
+
+Say so when somebody asks how exact it is.
+
+- **Outputs of boards and logic ICs** are a voltage behind a fixed resistance.
+- **78xx regulators** lose a fixed voltage at least, and let no ripple through.
+- **Stepper coils** are resistances, and **MOSFETs** have no charge in their gate.
+- **A bench supply's current limit** does not see the charging of a capacitor, nor a load across two stacked supplies.
+- **Heat** changes the lamp's filament and the regulators' protection, and no other curve. All junctions are at 27 °C.
+- **Exactly equal parts:** two equal LEDs share a current evenly. Real ones never do.
+- An oscillator far above a few kilohertz falls behind real time. Nothing in the window says so yet.
+
+## Other engines
+
+`selftest/test_solver.py::check_reference` holds the answers of spice-lite, a SPICE in Python with an MIT licence that the owner pointed to. The owner also named InSpice, which drives ngspice under the GPL, and BetterSPICE, under the AGPL with a Commons Clause. Take ideas from those two and no code: this repository is public and under the MIT licence. ngspice itself only makes the answers of `selftest/spice_circuits.json`, on the computer of whoever changes them.
+
+## Checks
+
+- `selftest/test_accuracy.py` runs everywhere and needs no ngspice. Give it names, such as `steady` or `waves`, to run a part of it. `selftest/test_accuracy.py::test_nothing_runs_away` and `selftest/test_accuracy.py::test_ac_supply_that_is_interrupted` hold the errors above.
+- A new circuit goes into `selftest/spice_circuits.py`, once as parts and once as a netlist. Run that file where ngspice is installed, and it writes the answers.
+- When a number moves, find out whether ngspice moved too. Never change the tolerance to make a circuit pass.
+- `selftest/test_accuracy.py::test_speed` fails when a circuit with a rectifier and a motor on PWM needs more than the time it shows.

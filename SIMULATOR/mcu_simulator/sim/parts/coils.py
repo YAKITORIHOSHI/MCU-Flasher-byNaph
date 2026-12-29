@@ -5,8 +5,10 @@ from __future__ import annotations
 from math import atan2, cos, exp, pi, sin
 
 from ..pinhub import INPUT_HIGH_VOLTS
+from ..solver import laws
 from ..transient import CLOCK_HZ
 from .base import CATALOG, Part, PoweredPart, PropDef
+from .inductors import SPARK_OHMS, SPARK_VOLTS
 from .motors import MotorPart
 
 
@@ -18,7 +20,7 @@ class VibrationMotorPart(MotorPart):
     running_ma = PropDef("float", 45.0, MotorPart.running_ma.label, minimum=1.0, maximum=20_000.0, step=1.0)
     stall_ma = PropDef("float", 136.0, "Starting and stall current at 3 V (mA)", minimum=1.0, maximum=20_000.0, step=1.0)
     WARN_VOLTS, MOST_VOLTS = 3.8, 6.0
-    SPIN_UP, SPIN_DOWN = .06, .09
+    SPIN_UP = .06
     HALF_RPM = 4000.0
 
     def state(self):
@@ -32,7 +34,7 @@ class BareRelayPart(Part):
     KIND, LABEL = "relay-spdt", "Relay SPDT 5 V"
     SIZE = (165, 115)
     HUNGRY = CALM = True
-    COIL_OHMS, PULLS_AT, LETS_GO_AT = 69.0, 3.75, .5
+    COIL_OHMS, HENRIES, PULLS_AT, LETS_GO_AT = 69.0, .2, 3.75, .5
     WARN_VOLTS, MOST_VOLTS = 6.5, 9.0
     MOST_AMPS = 3.0  # through a contact
     SWITCH_SECONDS = .005
@@ -40,7 +42,7 @@ class BareRelayPart(Part):
 
     def __init__(self, pid, props=None):
         super().__init__(pid, props)
-        self._engine, self.on, self._waited = None, False, 0.0
+        self._engine, self.on, self._waited, self._amps = None, False, 0.0, 0.0
 
     def terminals(self):
         found = {"COIL1": {"kind": "digital", "label": "Coil"}, "COIL2": {"kind": "digital", "label": "Coil"}}
@@ -49,8 +51,14 @@ class BareRelayPart(Part):
         return found
 
     def conductors(self):
-        # shortcut: its coil gives nothing back as it is switched off. Put an inductor in its place to see that spark.
-        return (("COIL1", "COIL2", self.COIL_OHMS, 0.0),)
+        return (("COIL1", "COIL2", self.COIL_OHMS, laws.coil(self.HENRIES, self.COIL_OHMS)),
+                *((*pins, SPARK_OHMS, SPARK_VOLTS) for pins in (("COIL1", "COIL2"), ("COIL2", "COIL1"))))
+
+    def charge(self, index):
+        return self._amps, 0.0
+
+    def keep(self, index, one, two, volts, amps):
+        self._amps = one
 
     def internal_connections(self):
         return tuple((f"COM{pole}", f"{'NO' if self.on else 'NC'}{pole}") for pole in self.POLES)
@@ -60,7 +68,9 @@ class BareRelayPart(Part):
 
     @property
     def coil_volts(self) -> float:
-        return sum(branch.mean(lambda volts, amps: abs(volts)) for branch in self.hub.part_branches.get(self.id, ())) if self.live and not self.broken else 0.0
+        """What holds its contact: the volts that would drive its present current. That lasts a little longer than the supply."""
+        coil = next(iter(self.hub.part_branches.get(self.id, ())), None) if self.live and not self.broken else None
+        return coil.mean(lambda volts, amps: abs(amps)) * self.COIL_OHMS if coil else 0.0
 
     def tick(self, dt, cycles):
         wanted = self.coil_volts >= (self.LETS_GO_AT if self.on else self.PULLS_AT)
@@ -77,7 +87,9 @@ class BareRelayPart(Part):
         self._engine = engine
 
     def on_clock_reset(self):
-        self._waited = 0.0
+        self._waited = self._amps = 0.0
+        if self.hub is not None:
+            self.hub.charge_changed()
         if self.on:
             self._move(False)
 
@@ -94,7 +106,7 @@ class DoubleRelayPart(BareRelayPart):
     """The same with two contacts that move together."""
     KIND, LABEL = "relay-dpdt", "Relay DPDT 5 V"
     SIZE = (150, 85)
-    COIL_OHMS, MOST_AMPS = 125.0, 2.0
+    COIL_OHMS, HENRIES, MOST_AMPS = 125.0, .3, 2.0
     POLES = "1", "2"
 
 
@@ -218,7 +230,8 @@ class StepperDriverPart(PoweredPart):
         return (("COM", "VCC"),)
 
     def conductors(self):
-        return tuple((name, "GND", self.ON_OHMS, self.LOSS) for name in self.OUTPUTS)
+        # Each output also has a diode to COM, which takes what a coil gives back.
+        return (*((name, "GND", self.ON_OHMS, self.LOSS) for name in self.OUTPUTS), *((name, "COM", 1.0, .9) for name in self.OUTPUTS))
 
     def _wanted(self, name):
         net = self.hub.nets[self.hub.term_net[self.id, name]]

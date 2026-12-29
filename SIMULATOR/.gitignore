@@ -7,3 +7,4 @@ __pycache__/
 !/prebuilt/*.zip
 !/prebuilt/avr-native/**
 !/prebuilt/arm-native/**
+!/prebuilt/solver-native/**
