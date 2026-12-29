@@ -76,6 +76,7 @@ class Atlas:
     """The pictures that the card keeps, on a few large textures. The ones that nobody shows stay until their place is needed."""
     SIDE, LARGE = 2048, 4096
     MOST = 64 * 1024 * 1024  # pixels of all textures together, at four bytes each
+    ENOUGH = MOST // 4  # from here on, old pictures have to go before there is another texture
 
     def __init__(self):
         self.clear()
@@ -103,8 +104,9 @@ class Atlas:
             _, old = idle.popitem(last=False)
             del self._sprites[old.key]
             return old.page, old.x, old.y
-        side = self.SIDE if max(slot) <= self.SIDE // 2 else self.LARGE
-        if max(slot) > side or sum(page.side ** 2 for page in self.pages) + side ** 2 > self.MOST:
+        side, all_pages = self.SIDE if max(slot) <= self.SIDE // 2 else self.LARGE, sum(page.side ** 2 for page in self.pages)
+        unused = sum(wide * high * len(idle) for (wide, high), idle in self._idle.items())
+        if max(slot) > side or all_pages + side ** 2 > self.MOST or all_pages >= self.ENOUGH and unused > all_pages / 4:
             raise AtlasFull
         self.pages.append(Page(side))
         return len(self.pages) - 1, *self.pages[-1].room(*slot)

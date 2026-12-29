@@ -86,7 +86,7 @@ Parts, ESP32 boards, the ATtiny and the micro:bit's breakout also stand in a bre
 | Choose a wire's color | Right-click the wire. **Edit colors…** changes the list |
 | Hide the panel on the right | Click the slim handle beside it |
 | Switch between light and dark | Click the sun or the moon at the upper right |
-| Let the graphics card draw the map, or not | **GPU** in the bar at the top. It says No GPU where there is no real graphics card, and a click on it tells why |
+| See whether the graphics card draws the map | Click the icon at the upper left. It draws by itself wherever there is a real one, and the processor does where there is none |
 | Print | `Ctrl+P` |
 | Play or pause, reset, save, open | `F5`, `Ctrl+R`, `Ctrl+S`, `Ctrl+O` |
 
