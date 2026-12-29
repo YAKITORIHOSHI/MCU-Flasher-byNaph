@@ -802,7 +802,7 @@ class Commands:
             elif action == "new":
                 if name in window._folder.names():
                     raise Refused(f"The project has a sketch named {name} already.")
-                now = language_of(program.sketch.files.sketch(), program.key)
+                now = language_of(program.sketch.files.sketch(), program.key)  # Arduino C++ while nobody has chosen
                 window.set_board_sketch(uid, BoardSketch(new_sketch(by_word(program.key, language) if language else now, name)))
                 problem = ""
             else:

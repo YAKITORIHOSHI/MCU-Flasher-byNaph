@@ -5,6 +5,7 @@ current through everything that joins two nets without resistance, such as an am
 board's pin, follows from Kirchhoff's current law: what flows into a net also flows out of it.
 """
 
+from bisect import bisect_right
 from collections import defaultdict
 from dataclasses import dataclass
 from itertools import accumulate, chain
@@ -111,12 +112,15 @@ class Currents:
 
     def _wave(self, pieces) -> Wave:
         """Pieces of (share of the time, value), laid over the time that all branches agree on."""
-        values, pieces = [], iter(pieces)
-        end, value = next(pieces, (1.0, 0.0))
-        for cut in self._cuts:
-            while round(end, 9) < cut and (piece := next(pieces, None)) is not None:
-                end, value = end + piece[0], piece[1]
-            values.append(value)
+        values, cuts, end, value = [], self._cuts, None, 0.0
+        for share, following in pieces:
+            if end is None:
+                end = share
+            else:
+                values += [value] * (bisect_right(cuts, round(end, 9)) - len(values))
+                end += share
+            value = following
+        values += [value] * (len(cuts) - len(values))
         return Wave(self._shares, values)
 
     def _waves(self, branch) -> tuple[Wave, Wave]:

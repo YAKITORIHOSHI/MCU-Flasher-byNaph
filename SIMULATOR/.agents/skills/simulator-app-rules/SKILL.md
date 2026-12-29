@@ -22,10 +22,10 @@ This is a part of `simulator-user-rules`. The same goes here: only the owner can
 
 ### The graphics card draws, and the processor works out the circuit
 
-- **Asked:** 2026-12-29, "Remove the GPU checkbox on top, and just enable it by default because I want you to focus the iGPU/GPU on the visuals itself and let alone CPU process the flow simulation, as for GPU it can be used on the TFT or OLED display and even the charge flow animation, make it work or make a function where the whole simulation visuals runs on the iGPU/GPU."
-- **Where:** `gui/map_surface.py::MapSurface`, `gui/card_painter.py::CardPainter`, `gui/shaders/`, `gui/canvas_items.py::WireItem.flow_on_card` and `gui/main_window.py::MainWindow._use_graphics_card`.
+- **Asked:** 2026-12-29, "Remove the GPU checkbox on top, and just enable it by default because I want you to focus the iGPU/GPU on the visuals itself and let alone CPU process the flow simulation, as for GPU it can be used on the TFT or OLED display and even the charge flow animation, make it work or make a function where the whole simulation visuals runs on the iGPU/GPU." The same day: "make it hardware accelerated and even set the settings on max performance. The util of GPU when simulator was running were only at 9%, why?"
+- **Where:** `gui/map_surface.py::MapSurface`, `gui/card_painter.py::CardPainter`, `gui/windows_cards.py::strongest`, `gui/shaders/`, `gui/canvas_items.py::WireItem.flow_on_card` and `gui/main_window.py::MainWindow._use_graphics_card`.
 - **Guard:** `selftest/test_graphics_card.py`, which compares both ways for every kind of part, the displays, the charges, light and dark.
-- **Ours:** it looks the same as before on both ways. Without a real graphics card, or when it fails, the processor draws the map by itself, and About says why. The Schematic tab and Print stay on the processor, because nothing moves there.
+- **Ours:** it looks the same as before on both ways. Without a real graphics card, or when it fails, the processor draws the map by itself, and About says why. The Schematic tab and Print stay on the processor, because nothing moves there. A low load on the card is right: the map is little work for it, and what takes time is the circuit, which only the processor can work out. So the way to more pictures is that the circuit keeps the window waiting less, `sim/engine.py::EngineThread.TURN`. Of two cards the strongest draws. The app changes no settings of Windows or of the card's driver.
 
 ### The simulator works on Windows and Linux with AMD64, and refuses ARM
 

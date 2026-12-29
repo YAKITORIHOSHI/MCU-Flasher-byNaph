@@ -349,6 +349,7 @@ class BoardSketch:
     sketch: Sketch
     folder: SketchFolder | None = None  # its own folder in the project
     origin: SketchFolder | None = None  # the sketch it was copied from, which MCU Flasher may go on editing
+    unstarted: bool = False  # a new board's sketch, whose language nobody has chosen yet
 
 
 class ProjectFolder:

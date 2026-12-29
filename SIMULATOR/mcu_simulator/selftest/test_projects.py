@@ -289,8 +289,8 @@ def check_board_folders(app, root: Path) -> None:
         choices = menu(uno)
         assert choices["Arduino-UNO-R3"].isChecked() and not choices[next(t for t in choices if t.startswith("Receiver"))].isEnabled()
 
-        with patch.object(QInputDialog, "getText", return_value=("Sender", True)):
-            choices["New sketch…"].trigger()
+        with patch.object(board_sketches.NewSketch, "exec", lambda ask: ask.name.setText("Sender") or 1):
+            choices["New sketch…"].trigger()  # in the language of the sketch that the board has now
         assert program(uno).current_sketch().name == "Sender.ino" and window._unsaved()
         assert window._choose_save_project() and "Arduino-UNO-R3" in menu(uno), "The sketch it ran before stays in the project"
         window.sketch_panel.editor.sync()

@@ -32,7 +32,7 @@ from main.core.credential_store import (
     CredentialStore, SecureStorageError, user_cloud_directory,
 )
 from src.modules.offline_runtime import OfflineDependencyError, firebase_network_access
-from main.core.cloud_folders import SIMULATOR, SKETCH, cloud_places, kind_folder
+from main.core.cloud_folders import MCU, SIMULATOR, cloud_places, kind_folder
 from main.core.file_utils import ORGANIZED_FOLDERS
 from main.core.firebase_provider import firebase_configuration, validate_firebase_destination
 
@@ -1370,7 +1370,7 @@ class CloudSketchService:
 
     def working_directory(self, sketch_id: str, sketch_name: str | None = None, *, is_project_open=None,
                           simulator: bool | None = None) -> Path:
-        """Resolve an account-owned, readable Cloud folder without pulling edits. A new one goes to Cloud/SKETCH, or
+        """Resolve an account-owned, readable Cloud folder without pulling edits. A new one goes to Cloud/MCU, or
         with ``simulator`` to Cloud/SIMULATOR; one from before those folders is used where it lies."""
         with self._lock:
             if not self._uid:
@@ -1427,7 +1427,7 @@ class CloudSketchService:
                 old = read_project_link(previous) if previous is not None else None
                 simulator = (_is_simulator_project(old["files"]) if old else
                              self._list_row(sketch_id).get("language") == SIMULATOR_PROJECT)
-            before, root = root, kind_folder(root, SIMULATOR if simulator else SKETCH)
+            before, root = root, kind_folder(root, SIMULATOR if simulator else MCU)
             # A project that still lies beside the two folders takes its name too: never a second one without asking.
             folders = {item.name.casefold(): place / item.name for place, item in self._cloud_entries((before, root))
                        if place == root or place / item.name not in places}

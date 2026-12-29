@@ -25,6 +25,7 @@ from PySide6.QtWidgets import QRhiWidget, QStyleOptionGraphicsItem
 
 from gui import look, theme
 from gui.card_painter import BYTES, GRID, ON_SCREEN, Atlas, AtlasFull, CardPainter, Drawn, fineness
+from gui.windows_cards import strongest
 
 SHADERS = Path(__file__).resolve().parent / "shaders"
 # Programs that do a graphics card's work on the processor, which is slower than drawing the map there directly.
@@ -52,14 +53,19 @@ def _name_of(card) -> str:
 
 
 def _choose_card(cards) -> None:
-    """Let Windows use the best of several graphics cards. Its first one can be a virtual screen or remote access, which only
-    pretends, and then the real one behind it was never asked. Qt reads the choice wherever it opens a card."""
-    kinds = QRhiDriverInfo.DeviceType
-    better = {kinds.DiscreteDevice: 0, kinds.IntegratedDevice: 1, kinds.ExternalDevice: 1}
-    usable = [(better.get(card.info().deviceType, 2), number) for number, card in enumerate(cards) if not _described(card.info())[1]]
-    # Windows' own first choice stays when it is a real card: it is the one that the screen hangs on.
-    if usable and usable[0][1] and "QT_D3D_ADAPTER_INDEX" not in os.environ:
-        os.environ["QT_D3D_ADAPTER_INDEX"] = str(min(usable)[1])
+    """Use the strongest of several graphics cards. Windows' first one can be the slow one that a laptop's screen hangs on, or a
+    virtual screen or remote access, which only pretends. Qt reads the choice wherever it opens a card."""
+    usable = [number for number, card in enumerate(cards) if not _described(card.info())[1]]
+    if not usable or "QT_D3D_ADAPTER_INDEX" in os.environ:
+        return
+    best = usable[0]
+    if len(usable) > 1:
+        try:
+            best = strongest()
+        except (OSError, AttributeError, ValueError):
+            pass  # an older Windows does not rank them, so its first real one stays
+    if best and best in usable:
+        os.environ["QT_D3D_ADAPTER_INDEX"] = str(best)
 
 
 def find_card() -> str:
@@ -164,7 +170,7 @@ class MapSurface(QRhiWidget):
             item.forget_drawing()
         self._drawn, self._ends, self._flows = {}, {}, {}  # of each item, and of the ends and the charges of each wire
         self._begun = None  # where the charges were when their places were counted
-        self._marks = self._order = self._well = None
+        self._marks = self._order = self._well = self._grid = None
         for sheet in self._sheets.values():
             sheet.show([])
         for texture, _bindings in self._pages:
@@ -248,9 +254,9 @@ class MapSurface(QRhiWidget):
                 for kept in (self._ends, self._flows):
                     if gone in kept:
                         painter.atlas.let_go(kept.pop(gone).sprites)
-        fresh("grid", self._paint_grid, view, visible)
         items, ends = self._items(scene, visible)
         sheets["items"].show(items)
+        fresh("grid", self._paint_grid, view, visible)
         sheets["contacts"].show(ends)
         if (marks := (scene.marks(), painter.view)) != self._marks:
             self._marks = marks
@@ -264,7 +270,15 @@ class MapSurface(QRhiWidget):
         self._come = come - self._begun
 
     def _paint_grid(self, painter, view, visible) -> None:
-        tile, _size, length = view.grid_tile()
+        # Every zoom has a tile of its own. While somebody zooms, the card stretches the last one, as it does with the texts.
+        size, length = view.grid_size()
+        light = theme.glass_is_light()
+        stretched = self._grid is not None and self._grid[1:] == (length, light) and time.perf_counter() - self._looked < ZOOM_ENDS
+        if not stretched:
+            self._grid = view.grid_tile()[0], length, light
+        elif self._grid[0].width() != size:
+            self.settled = False
+        tile = self._grid[0]
         x, y, width, height = visible.getRect()
         sprite = painter.kept(tile)
         painter.shape(GRID, (1.0, 0.0, 0.0, 1.0), (x + width / 2, y + height / 2, width / 2 + 1, height / 2 + 1), piece=sprite.piece,

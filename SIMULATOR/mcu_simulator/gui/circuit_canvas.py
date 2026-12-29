@@ -2139,6 +2139,9 @@ def drawn_picture(area, paper, paint) -> QImage:
     return image
 
 
+GRID_LINES = 32  # of dots in one tile of the grid
+
+
 class CircuitView(QGraphicsView):
     """An open map of the circuit without an edge or scrollbar.
 
@@ -2562,15 +2565,18 @@ class CircuitView(QGraphicsView):
         self._pan_by(anchor - self.mapFromScene(spot))
         self.redraw()
 
-    def grid_tile(self) -> tuple[QPixmap, int, int]:
-        """A tile of grid dots for this zoom, its size in pixels and the length it covers on the map."""
-        scale, lines = self.transform().m11(), 32
-        spread = 1  # zoomed out, every second line of dots goes, again and again, or the grid would be a haze
+    def grid_size(self) -> tuple[int, int]:
+        """The size of a tile of grid dots in pixels for this zoom, and the length it covers on the map."""
+        scale, spread = self.transform().m11(), 1
         while CircuitScene.GRID * spread * scale < self.GRID_GAP:
-            spread *= 2
-        length = lines * CircuitScene.GRID * spread
-        size = ceil(length * scale - 1e-6)
-        key = theme.glass_is_light(), size, spread
+            spread *= 2  # zoomed out, every second line of dots goes, again and again, or the grid would be a haze
+        length = GRID_LINES * CircuitScene.GRID * spread
+        return ceil(length * scale - 1e-6), length
+
+    def grid_tile(self) -> tuple[QPixmap, int, int]:
+        """A tile of grid dots for this zoom, with its size and length."""
+        scale, lines, (size, length) = self.transform().m11(), GRID_LINES, self.grid_size()
+        key = theme.glass_is_light(), size, length
         if self._grid_tile is None or self._grid_tile[0] != key:
             tile = QPixmap(size, size)
             tile.fill(Qt.GlobalColor.transparent)

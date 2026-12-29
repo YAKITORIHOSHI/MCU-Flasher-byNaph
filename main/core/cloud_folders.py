@@ -1,4 +1,4 @@
-"""Where the Cloud folder keeps each kind of project: SKETCH for sketches, SIMULATOR for MCU Simulator's projects.
+"""Where the Cloud folder keeps each kind of project: MCU for the sketches of a board, SIMULATOR for MCU Simulator's projects.
 
 Until December 2026 everything lay side by side in Cloud. ``organize`` moves those folders once, each as a whole, and never
 one that a window has open or whose new place is taken. Those stay where they are, and keep working there."""
@@ -10,14 +10,14 @@ import tempfile
 import uuid
 from pathlib import Path
 
-SKETCH, SIMULATOR = KINDS = ("SKETCH", "SIMULATOR")
+MCU, SIMULATOR = KINDS = ("MCU", "SIMULATOR")
 _LINK = ".mcu_cloud_link.json"  # cloud_sketch_service.LINK_NAME
 _ENTRIES = {".ino", ".cpp", ".c", ".s"}
 _MOST = 1024
 
 
 def folder_kind(folder: Path) -> str | None:
-    """SKETCH, SIMULATOR, or None for a folder that is neither."""
+    """MCU, SIMULATOR, or None for a folder that is neither."""
     try:
         names = [item.name for _, item in zip(range(4096), os.scandir(folder))]
     except OSError:
@@ -25,7 +25,7 @@ def folder_kind(folder: Path) -> str | None:
     sketch = any(name == "main.py" or Path(name).suffix.lower() in _ENTRIES for name in names)
     if not sketch and any(name.lower().endswith(".mcusim") for name in names):
         return SIMULATOR
-    return SKETCH if sketch or _LINK in names else None
+    return MCU if sketch or _LINK in names else None
 
 
 def current(path: str) -> str:
@@ -46,7 +46,7 @@ def current(path: str) -> str:
 
 
 def before(path: str) -> str:
-    """The path that a project in Cloud/SKETCH or Cloud/SIMULATOR had before those folders."""
+    """The path that a project in Cloud/MCU or Cloud/SIMULATOR had before those folders."""
     parts = Path(path).parts
     at = next((index for index, part in enumerate(parts[:-1]) if part == "Cloud" and parts[index + 1] in KINDS), None)
     return path if at is None else str(Path(*parts[:at + 1], *parts[at + 2:]))
@@ -106,7 +106,7 @@ def organize(root: Path, *, opened=is_open) -> dict[str, str]:
         found = [] if root.is_symlink() else [root / item.name for _, item in zip(range(_MOST), os.scandir(root)) if item.is_dir(follow_symlinks=False)]
     except OSError:
         return moved
-    # On Windows a project named "Sketch" lies where the folder SKETCH belongs, so it goes first.
+    # On Windows a project named "Mcu" lies where the folder MCU belongs, so it goes first.
     for folder in sorted(found, key=lambda path: path.name.upper() not in KINDS):
         named = folder.name.upper() in KINDS
         if folder.name.startswith(".") or named and not _is_project(folder) or (kind := folder_kind(folder)) is None:

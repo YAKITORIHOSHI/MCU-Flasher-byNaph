@@ -35,7 +35,7 @@ def verify_cloud(check, worker, base):
     import cloud as lite_cloud
     from main.core.cloud_sketch_service import LINK_NAME, CloudLocalConflict, CloudNameConflict, _root_snapshot, _source_hashes
     downloads = base / "cloud-downloads"
-    working = downloads / "Cloud" / "SKETCH" / "Rover"
+    working = downloads / "Cloud" / "MCU" / "Rover"
     pulls, uploads = [], []
 
     class Account:

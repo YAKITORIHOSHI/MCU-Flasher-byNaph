@@ -19,11 +19,13 @@ from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QMessageBox
 
 from gui import theme
-from gui.board_sketches import change_language
+from gui.board_sketches import start_in
 from gui.code_editor import CodeEditor, monaco_available
-from gui.languages import MICROPYTHON
+from gui.languages import ARDUINO, MICROPYTHON
 from gui.main_window import MainWindow
 from gui.projects import SaveProject, new_project
+from gui.sketch_project import BoardSketch
+from gui.uno_sketch import new_sketch
 
 ENTER, BACK, CTRL = Qt.Key.Key_Return, Qt.Key.Key_Backspace, Qt.KeyboardModifier.ControlModifier
 
@@ -93,8 +95,10 @@ def check_monaco(app) -> None:
         return window.sketch_panel.editor.toPlainText()
 
     try:
-        editor = window.sketch_panel.editor
+        until(lambda: window.sketch_panel.unstarted and window.sketch_panel.start_page.isVisible(), what="the question for the language")
         started = time.monotonic()
+        window.sketch_panel.start_page.buttons[ARDUINO].click()
+        editor = window.sketch_panel.editor
         until(lambda: editor.in_monaco, 30, "Monaco")
         print(f"Monaco took over after {time.monotonic() - started:.1f} s")
         assert host().view.isVisible() and not editor.viewport().isVisible()
@@ -196,6 +200,7 @@ def check_monaco(app) -> None:
         # Each board keeps its own text, cursor and undo steps in the one shared page.
         first, first_text = window._active_board, text()
         second = window._add_part("board:esp32-devkit-v4", QPointF(700, 300))
+        start_in(window, second, ARDUINO)
         other = window.sketch_panel.editor
         until(lambda: other.in_monaco, what="the second board")
         assert not editor.in_monaco and host().view.parent() is other and other is not editor
@@ -213,7 +218,7 @@ def check_monaco(app) -> None:
         assert not text().startswith("//2"), "The undo steps stay with the board"
 
         # MicroPython has its own indents, colors and names.
-        change_language(window, second, MICROPYTHON)
+        window.set_board_sketch(second, BoardSketch(new_sketch(MICROPYTHON, "Python")))
         other = window.sketch_panel.editor
         until(lambda: other.in_monaco and script("editorInstance.getModel().getLanguageId()") == "python", what="the Python sketch")
         other.setPlainText("")

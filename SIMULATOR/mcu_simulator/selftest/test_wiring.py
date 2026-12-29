@@ -4080,6 +4080,7 @@ def check_drawing_and_engine_take_turns(app) -> None:
     try:
         view, scene, thread = window.view, window.scene, window.engine_thread
         assert view.engine_lock is thread.lock
+        assert sys.getswitchinterval() < .001, "Python lets the window wait 5 ms for each turn of the engine"
         free = []
 
         def try_lock():

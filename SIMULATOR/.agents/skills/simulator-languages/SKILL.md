@@ -14,7 +14,9 @@ description: The languages of MCU Simulator's sketches. Arduino C++, plain C on 
 | micro:bit C++ | `NAME.ino` or `.cpp` that includes `MicroBit.h` | micro:bit | Arduino CLI with the platform in `microbit_dal/platform` |
 | MicroPython | `main.py` | ESP32 boards, micro:bit | nothing: firmware and files are put together |
 
-- `gui/languages.py::language_of` reads it, `gui/uno_sketch.py::new_sketch` starts a sketch in it, and `gui/board_sketches.py::change_language` is what the menu beside the sketch's name does. Code that somebody wrote stays in the project, and the board gets a new sketch in the other language.
+- `gui/languages.py::language_of` reads it, and the name of the language stands beside the sketch's name. There is no menu to change it.
+- **It is chosen once, at the start.** The Sketch page of a new board shows `gui/uno_sketch.py::StartPage`, and `gui/board_sketches.py::start_in` starts its empty sketch in what was pressed. `gui/sketch_project.py::BoardSketch` has `unstarted` for that, which no project file holds: what was saved is a sketch. `gui/uno_sketch.py::ArduinoSketchPanel.started` ends the question as soon as there is code, from the person, an assistant or MCU Flasher, or the board runs, and the sketch is then Arduino C++ as it stands. `gui/board_sketches.py::NewSketch` asks for a name and a language, and starts with the language that the board has now.
+- `gui/languages.py::languages` names Arduino C++ first, and both questions suggest the first.
 - **Plain C.** The core's `main` is in a library, so a sketch's own `main` takes its place and the timers stay as the reset left them. The build has the same options as Arduino's.
 - **micro:bit C++.** The runtime of version 1 of the board is Lancaster University's DAL on ARM's mbed. `build-microbit.sh` compiles it once, because its sources take minutes, and `microbit_dal/platform` tells Arduino CLI how to link a sketch with it. `bootstrap.py::prepare_microbit` unpacks both from `prebuilt/microbit.zip`. Nordic's Bluetooth stack may not be shared, so `microbit_dal/stand-ins` answers for it.
 - **MicroPython on the micro:bit** is the maker's own firmware, from the same file. `sim/arm/python_files.py` writes the sketch's files into its file system, as the Mu editor does.
@@ -23,5 +25,5 @@ description: The languages of MCU Simulator's sketches. Arduino C++, plain C on 
 
 ## Checks
 
-- `selftest/test_languages.py` for what a board takes and for changing it. With `--compile` it builds and runs every language of every board, from a new sketch to a blinking LED.
+- `selftest/test_languages.py` for what a board takes and for choosing it. With `--compile` it builds and runs every language of every board, from a new sketch to a blinking LED.
 - `selftest/test_microbit.py` for the micro:bit's own runtime and its MicroPython, and `selftest/test_radio.py` for the numbers that the ESP32's MicroPython shares with the app.

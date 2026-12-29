@@ -28,7 +28,7 @@ Paths are written from `mcu_simulator`.
 | Radio | `esp32_link/link.c`, `esp32_link/micropython.c`, `sim/esp_link.py`, `sim/network.py`, `sim/lan.py`, `sim/lan_helper.py`, `sim/bluetooth.py` | WiFi, Bluetooth, I2C and SPI of the ESP32 boards, and their place in the network of this computer |
 | Window | `gui/main_window.py`, `gui/web_page.py`, `gui/about.py` | Joins the engine, canvas, panels, builds and projects. The Web page of a board, and the About window |
 | Canvas | `gui/circuit_canvas.py`, `gui/canvas_items.py`, `gui/part_items.py`, `gui/coil_items.py`, `gui/keypad_items.py`, `gui/light_items.py`, `gui/probe_items.py`, `gui/storage_items.py`, `gui/component_art.py`, `gui/wire_routes.py` | The drawn circuit |
-| Graphics card | `gui/map_surface.py`, `gui/card_painter.py`, `gui/shaders/` | Draws the canvas with the graphics card. See `simulator-interface` |
+| Graphics card | `gui/map_surface.py`, `gui/windows_cards.py`, `gui/card_painter.py`, `gui/shaders/` | Draws the canvas with the graphics card. See `simulator-interface` |
 | Schematic | `gui/schematic_view.py`, `gui/schematic_layout.py`, `gui/schematic_editor.py`, `gui/schematic_routes.py` | The Schematic tab |
 | AI | `gui/assistant.py`, `gui/assistant_commands.py`, `assistant/` | The AI tab, and what an assistant can do in the window |
 | Files and builds | `gui/schematic.py`, `gui/languages.py`, `gui/sketch_project.py`, `gui/board_sketches.py`, `gui/build_cache.py`, `gui/uno_sketch.py`, `gui/web_bundle.py` | Projects, sketches, compiling |

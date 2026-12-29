@@ -53,7 +53,7 @@ Two Boards/
 
 - **New** creates a project with an empty circuit. **Ghost Sketch** is a temporary one, and saving it asks for a folder.
 - **Existing** opens a project, or a sketch in any of the languages below, which is copied into a new project. **Recent** and **Open windows** go back to a project. **Cloud** has two sections: your simulator projects, with every board's sketch, and the sketches of your MCU Flasher account.
-- **Cloud** in the top bar is about the open project: upload it once, then push your changes, pull newer ones or go back to an older version. Downloaded projects are in `Cloud/SIMULATOR`, and MCU Flasher's sketches in `Cloud/SKETCH`.
+- **Cloud** in the top bar is about the open project: upload it once, then push your changes, pull newer ones or go back to an older version. Downloaded projects are in `Cloud/SIMULATOR`, and MCU Flasher's sketches in `Cloud/MCU`.
 - Saving a new project starts in your Documents folder.
 - When you delete a board, the Simulator asks whether to keep its sketch. A kept one stays in the menu above the code, for another board.
 - The menu above the code chooses the sketch of the board: one from this project, a new one, or **Add a sketch project…** for a copy of any other sketch. The original stays as it is.
@@ -63,7 +63,7 @@ A sketch of MCU Flasher opens here as a copy, and the copy follows when you save
 
 ## Languages
 
-The second menu above the code chooses the language of a board's sketch. If the sketch already has code of yours, it stays in the project, and the board gets a new sketch in the other language.
+The **Sketch** page of a new board first asks for the language, and starts an empty sketch in it. If you press Play or start an assistant without choosing, it is Arduino C++. After that the sketch's files say what it is written in, and its name stands beside the sketch's. For another language, open the list above the code and choose **New sketch…**. The sketch before it stays in the project.
 
 | Language | Boards | Main file |
 | --- | --- | --- |

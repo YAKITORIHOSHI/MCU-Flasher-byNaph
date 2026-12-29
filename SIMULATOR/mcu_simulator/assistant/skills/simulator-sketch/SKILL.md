@@ -19,11 +19,16 @@ The main file says which language a sketch is written in:
 | MicroPython | `main.py` | ESP32 boards, micro:bit | `micropython` |
 | micro:bit C++, with `MicroBit.h` and Lancaster's DAL | `NAME.ino` that includes `MicroBit.h` | micro:bit | `microbit` |
 
-- `{sim} sketch BOARD new NAME [WORD]` gives a board a new sketch with a small start in that language. Without the word it stays with the board's language.
+- `{sim} sketch BOARD new NAME [WORD]` gives a board a new sketch with a small start in that language. Without the word it stays with the language of the board's sketch.
 - `{sim} sketch BOARD use NAME` gives it another sketch of the project.
 - `{sim} sketch BOARD copy PATH` copies a sketch from outside into the project. The original stays as it is.
 
-A new board gets a folder when you add it, for Arduino C++. Keep the language that the person's sketch has, unless they ask for another.
+Which language to write in:
+
+- The board's sketch has code already: its own language. Do not rewrite it in another one unless the person asks for that.
+- The person names a language: that one, if the table has it for the board.
+- Otherwise: Arduino C++. A new board has a folder with an empty Arduino C++ sketch, which you can fill at once. The person sees a choice of
+  languages on the board's Sketch page until there is code, so nothing needs to be asked first.
 
 ## Build and run
 

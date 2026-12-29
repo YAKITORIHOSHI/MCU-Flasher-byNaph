@@ -230,6 +230,7 @@ class SketchFiles(QWidget):
                     editor.setPlainText(text)
                     self._editors[name] = editor, editor.toPlainText()
         self._list_files()
+        self.edited.emit()
 
     def move_to(self, folder) -> None:
         """The sketch now has its own folder, which names its main file."""
@@ -472,11 +473,49 @@ class SketchChoice(QComboBox):
         self._menu.popup(self.mapToGlobal(QPoint(0, self.height())))
 
 
+class StartPage(QWidget):
+    """What a new board's Sketch page asks first: the language of its sketch."""
+
+    chosen = Signal(object)
+
+    def __init__(self, board_name, choices, parent=None):
+        super().__init__(parent)
+        theme.no_background(self)
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(12, 12, 12, 12)
+        layout.setSpacing(6)
+        layout.addStretch(1)
+        title = QLabel(f"Choose a language for the {board_name}")
+        title.setProperty("role", "title")
+        title.setWordWrap(True)
+        layout.addWidget(title)
+        self.buttons = {}
+        for language in choices:
+            layout.addSpacing(8)
+            self.buttons[language] = button = QPushButton(language.label)
+            if language is choices[0]:
+                button.setProperty("look", "key")
+            button.setMinimumHeight(34)
+            button.clicked.connect(lambda _on=False, language=language: self.chosen.emit(language))
+            layout.addWidget(button)
+            about = QLabel(language.about + ".")
+            about.setProperty("simRole", "muted")
+            about.setWordWrap(True)
+            layout.addWidget(about)
+        layout.addSpacing(10)
+        hint = QLabel("For a sketch that you have already, open the list above.")
+        hint.setProperty("simRole", "muted")
+        hint.setWordWrap(True)
+        layout.addWidget(hint)
+        layout.addStretch(2)
+
+
 class ArduinoSketchPanel(QWidget):
     firmware_ready = Signal(str)
     compiling = Signal(bool)
     upload_requested = Signal()
     named = Signal()  # the board has another sketch, or its sketch another name
+    language_chosen = Signal(object)
 
     def __init__(self, parent=None, *, board_key="uno"):
         super().__init__(parent)
@@ -491,19 +530,22 @@ class ArduinoSketchPanel(QWidget):
         layout.setSpacing(8)
         self.sketch_button = SketchChoice()
         self.sketch_button.setToolTip("The sketch this board runs. Choose another, start a new one, or add a sketch project.")
-        self.language_button = SketchChoice()
-        self.language_button.setToolTip("The language of this sketch. Another one starts a new sketch, and this one stays in "
-                                        "the project. An empty sketch simply changes to it.")
+        self.language_label = QLabel()
+        self.language_label.setProperty("simRole", "muted")
         choices = QHBoxLayout()
-        choices.setSpacing(6)
-        choices.addWidget(self.sketch_button, 3)
-        choices.addWidget(self.language_button, 2)
+        choices.setSpacing(8)
+        choices.addWidget(self.sketch_button, 1)
+        choices.addWidget(self.language_label)
         layout.addLayout(choices)
         self.files = SketchFiles(self.board_name, self)
         self.files.refresh_theme()
-        if self.microbit:
-            self.files.edited.connect(self.show_language)
-        layout.addWidget(self.files, 1)
+        self.files.edited.connect(self._edited)
+        self.start_page = StartPage(self.board_name, languages(board_key))
+        self.start_page.chosen.connect(self.language_chosen)
+        self._pages = QStackedWidget()
+        self._pages.addWidget(self.files)
+        self._pages.addWidget(self.start_page)
+        layout.addWidget(self._pages, 1)
 
         self.compile_button = QPushButton("Compile && Upload")
         self.compile_button.setProperty("look", "key")
@@ -602,10 +644,30 @@ class ArduinoSketchPanel(QWidget):
         except ValueError:
             self._key_digest = None  # An unreadable store must not make an old build look current.
 
-    def set_sketch(self, sketch: Sketch, folder=None, origin=None) -> None:
+    @property
+    def unstarted(self) -> bool:
+        """The board is new, and its page still asks for the language of its sketch."""
+        return self._pages.currentWidget() is self.start_page
+
+    def started(self) -> None:
+        """Show the sketch: its language is chosen, or somebody wrote in it or ran it, and then it is what it holds."""
+        self._pages.setCurrentWidget(self.files)
+        self.show_language()
+
+    def board_sketch(self) -> BoardSketch:
+        return replace(self.files.board_sketch(), unstarted=self.unstarted)
+
+    def _edited(self) -> None:
+        if self.unstarted:
+            self.started()
+        elif self.microbit:
+            self.show_language()
+
+    def set_sketch(self, sketch: Sketch, folder=None, origin=None, unstarted=False) -> None:
         self.cancel()
         self._key_digest = ""
         self.files.open(sketch, folder, origin)
+        self._pages.setCurrentWidget(self.start_page if unstarted else self.files)
         self.console.clear()
         self.show_name()
 
@@ -619,9 +681,9 @@ class ArduinoSketchPanel(QWidget):
     def show_language(self) -> None:
         """A sketch for the micro:bit is in its own C++ as soon as it includes MicroBit.h."""
         label = language_of(self.files.sketch(), self.board_key).label
-        if self.language_button.text() != label:
-            self.language_button.setText(label)
-            self.language_button.setAccessibleName(f"Language of the sketch on the {self.board_name}: {label}")
+        self.language_label.setText("" if self.unstarted else label)
+        self.language_label.setHidden(self.unstarted)
+        self.language_label.setAccessibleName(f"Language of the sketch on the {self.board_name}: {label}")
 
     def keep_build(self, path: str) -> BuiltSketch:
         storage, self._scratch = self._scratch, None
@@ -630,6 +692,7 @@ class ArduinoSketchPanel(QWidget):
     def compile_sketch(self, jobs: int = 2) -> None:
         if self._scratch is not None or self._process.state() != QProcess.ProcessState.NotRunning:
             return
+        self.started()
         self.compile_button.setEnabled(False)
         self.compiling.emit(True)
         self.console.clear()

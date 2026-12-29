@@ -22,7 +22,7 @@ class Language:
 
 ARDUINO = Language("Arduino C++", ".ino", "void setup() {\n}\n\nvoid loop() {\n}\n",
                    "A .ino with setup() and loop(), and the Arduino libraries")
-C = Language("Arduino C", ".c", C_MAIN_TEMPLATE, "A .c with main(), which works with the chip's registers through avr-libc")
+C = Language("Arduino C", ".c", C_MAIN_TEMPLATE, "A .c with main() that works with the chip's registers, through avr-libc")
 MICROPYTHON = Language("MicroPython", PYTHON_MAIN, MICROPYTHON_STARTER,
                        "A main.py. The board runs it at every start, and the Serial tab has its >>> prompt")
 MICROBIT_PYTHON = Language("MicroPython", PYTHON_MAIN, 'from microbit import *\n\nprint("Hello from MicroPython!")\n',
@@ -57,6 +57,7 @@ def by_word(board_key: str, word: str) -> Language:
 
 
 def languages(board_key: str) -> tuple[Language, ...]:
+    """What a board takes. Arduino C++ is the one to suggest."""
     if board_key in ESP_BOARDS:
         return ARDUINO, MICROPYTHON
     if board_key in MICROBITS:

@@ -1,4 +1,4 @@
-"""Every language of every board: how a sketch tells its own, how it changes on the Sketch page, and with --compile BOARD...
+"""Every language of every board: how a sketch tells its own, how a new board asks for it, and with --compile BOARD...
 (or all of them) that a sketch in each one is written, built and run in the window, with its serial port and its pins."""
 
 import os
@@ -14,7 +14,7 @@ os.environ.setdefault("MCU_SIM_EDITOR", "plain")
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from PySide6.QtCore import QPointF
-from PySide6.QtWidgets import QApplication, QInputDialog
+from PySide6.QtWidgets import QApplication
 
 from gui import board_sketches, theme
 from gui.chip_programming import put_isp_sketch, steps
@@ -134,33 +134,66 @@ def close(window) -> None:
         window.close()
 
 
-def check_switch(app, root) -> None:
-    """An empty sketch changes to another language in its place. One with code stays in the project beside a new one."""
+def pick(name, language):
+    """Answers the New sketch window with a name and a language."""
+    def answer(ask) -> int:
+        ask.name.setText(name)
+        ask.choices[language].click()
+        assert ask.language() is language
+        return 1
+    return patch.object(board_sketches.NewSketch, "exec", answer)
+
+
+def check_start(app, root) -> None:
+    """A new board asks for the language of its sketch once. After that the sketch's files tell it, and a new sketch asks again."""
     window = start(app, "microbit")
     panel, files = window.sketch_panel, window.sketch_panel.files
+    shows = lambda: (panel.unstarted, panel.language_label.text())
     try:
+        assert shows() == (True, "") and list(panel.start_page.buttons) == [ARDUINO, MICROBIT_CPP, MICROBIT_PYTHON]
         with patch.object(SaveProject, "ask", return_value=(str(root), "Both")):
             assert window._choose_save_project()
         name = files.folder.root.name
-        assert panel.language_button.text() == "Arduino C++"
-        panel.language_button.menu().aboutToShow.emit()
-        rows = panel.language_button.menu().actions()
-        assert [row.text() for row in rows] == ["Arduino C++", "micro:bit C++", "MicroPython"] and rows[0].isChecked()
-        rows[2].trigger()
-        assert (files.folder.root.name, files.folder.entry) == (name, "main.py") and files.is_micropython
+        assert shows() == (True, "")
+        panel.start_page.buttons[MICROBIT_PYTHON].click()
+        assert shows() == (False, "MicroPython") and (files.folder.root.name, files.folder.entry) == (name, "main.py")
         assert sorted(path.name for path in files.folder.root.iterdir()) == ["main.py"] and panel.sketch_button.text() == name
         assert files.add_project_file("helper.py") == {"success": True, "path": "helper.py"}
         assert not files.add_project_file("helper.cpp")["success"]
         files.show_file("main.py")
         files.editor.setPlainText("import helper\n")
-        with patch.object(QInputDialog, "getText", return_value=("Own", True)):
-            board_sketches.change_language(window, MCU, MICROBIT_CPP)
-        assert files.sketch().name == "Own.ino" and panel.language_button.text() == "micro:bit C++"
+        panel.sketch_button.menu().aboutToShow.emit()
+        with pick("Own", MICROBIT_CPP):
+            next(row for row in panel.sketch_button.menu().actions() if row.text() == "New sketch…").trigger()
+        assert files.sketch().name == "Own.ino" and shows() == (False, "micro:bit C++")
         files.editor.setPlainText("void setup() {}\nvoid loop() {}\n")
-        assert panel.language_button.text() == "Arduino C++"
+        assert shows() == (False, "Arduino C++")
         files.editor.setPlainText(NATIVE)
-        assert panel.language_button.text() == "micro:bit C++" and window._save_project()
+        assert shows() == (False, "micro:bit C++") and window._save_project()
         assert window._folder.names() == sorted((name, "Own"), key=str.casefold)
+
+        # What is written, taken from outside or run is a sketch, and nobody is asked any more.
+        for board, does in (("uno", lambda page: page.files.editor.setPlainText("void setup() {}\nvoid loop() {}\n")),
+                            ("esp32", lambda page: page.files.update_files(Sketch("print(1)\n", page.files.sketch().name))),
+                            ("uno", lambda page: page.compile_sketch())):
+            page = window._programs[window._add_part("board:" + board, QPointF(900, 300))].sketch
+            assert page.unstarted and list(page.start_page.buttons) == list(languages(board))
+            does(page)
+            assert not page.unstarted and page.language_label.text() == "Arduino C++", board
+            page.cancel()
+        # Undo brings a board back with its question.
+        uno = window._add_part("board:uno", QPointF(900, 700))
+        window._history_timer.stop()
+        window._record_edit()
+        window._delete_part(uno)
+        window._record_edit()
+        assert uno not in window._programs
+        window._undo_edit()
+        page = window._programs[uno].sketch
+        assert page.unstarted
+        page.start_page.buttons[C].click()
+        assert not page.unstarted and page.files.sketch().name.endswith(".c") and page.language_label.text() == "Arduino C"
+        assert window._save_project()
         window._folder.add(Sketch(TINY_C, "Chip.c"))
         panel.sketch_button.menu().aboutToShow.emit()
         rows = {row.text(): row.isEnabled() for row in panel.sketch_button.menu().actions()}
@@ -314,7 +347,7 @@ if __name__ == "__main__":
         for board in sys.argv[sys.argv.index("--compile") + 1:] or ("uno", "attiny85", "microbit", "radio", *ESP_BOARDS):
             {"attiny85": check_chip, "radio": check_radio}.get(board, partial(check_builds, key=board))(application)
     else:
-        for check in (check_rules, check_switch):
+        for check in (check_rules, check_start):
             with TemporaryDirectory() as place:
                 check(application, Path(place))
             print(f"{check.__name__.removeprefix('check_')} passed")

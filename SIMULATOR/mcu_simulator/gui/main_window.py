@@ -597,7 +597,7 @@ class MainWindow(FramedWindow, QMainWindow):
     def _close_program(self, uid, *, keep_source=False):
         program = self._programs.pop(uid)
         if keep_source:  # undo brings the board back with its code, which is still built
-            self._retired_sketches[uid] = (program.key, program.sketch.files.board_sketch(), program.build,
+            self._retired_sketches[uid] = (program.key, program.sketch.board_sketch(), program.build,
                                            program.image if program.sketch.attiny else None)
         program.sketch.cancel()
         if program.esp is not None:
@@ -630,10 +630,10 @@ class MainWindow(FramedWindow, QMainWindow):
                 source = replace(source, folder=None)  # another board took it meanwhile, and each edits its own
             source = sources.get(uid) or source or BoardSketch(empty_sketch(board.board_key, {
                 *(files.sketch().label for files in self._sketch_files()),
-                *(self._folder.names() if self._folder is not None else ())}))
-            sketch.set_sketch(source.sketch, source.folder, source.origin)
+                *(self._folder.names() if self._folder is not None else ())}), unstarted=True)
+            sketch.set_sketch(source.sketch, source.folder, source.origin, source.unstarted)
             sketch.sketch_button.menu().aboutToShow.connect(lambda uid=uid: board_sketches.fill_menu(self, uid))
-            sketch.language_button.menu().aboutToShow.connect(lambda uid=uid: board_sketches.fill_languages(self, uid))
+            sketch.language_chosen.connect(lambda language, uid=uid: board_sketches.start_in(self, uid, language))
             sketch.files.secret_keys_requested.connect(self._open_secret_keys)
             if board.esp:
                 sketch.files.edited.connect(self._web_timer.start)
@@ -1142,7 +1142,7 @@ class MainWindow(FramedWindow, QMainWindow):
         program = self._programs[uid]
         program.build = None
         program.compiled = ""
-        program.sketch.set_sketch(source.sketch, source.folder, source.origin)
+        program.sketch.set_sketch(source.sketch, source.folder, source.origin, source.unstarted)
         self._show_builds()
         if uid == self._sketch_board:
             self._select_board(self._active_board)

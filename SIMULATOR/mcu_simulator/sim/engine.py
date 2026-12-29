@@ -8,6 +8,7 @@ via `post()`, which are drained between execution chunks).
 from __future__ import annotations
 
 import os
+import sys
 from collections import defaultdict, deque
 from dataclasses import replace
 from heapq import heappop
@@ -1563,6 +1564,7 @@ class EngineThread:
 
     WORK = 0.01  # seconds of simulating between two pauses while the engine is behind
     REST = 0.001
+    TURN = 0.0003  # seconds after which Python passes its lock to a waiting thread; its own 5 ms cost the window most of its pictures
     CATCH_UP = 0.1  # seconds that it makes up for after it waited for the window; it drops the rest
 
     def __init__(self, engine: SimulatorEngine, speed: float = 1.0):
@@ -1593,6 +1595,7 @@ class EngineThread:
 
     def _run(self) -> None:
         import time
+        sys.setswitchinterval(self.TURN)
         if hasattr(os, "sched_setaffinity"):
             try:
                 os.sched_setaffinity(0, {max(os.sched_getaffinity(0))})

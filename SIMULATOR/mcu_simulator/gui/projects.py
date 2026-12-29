@@ -50,7 +50,7 @@ class Project:
 def new_project(*, board_key=None):
     """An empty map, or one board with an empty sketch."""
     scene = CircuitScene(board_key=board_key)
-    return Project(scene, {uid: BoardSketch(empty_sketch(board_key)) for uid in scene.boards}, GHOST)
+    return Project(scene, {uid: BoardSketch(empty_sketch(board_key), unstarted=True) for uid in scene.boards}, GHOST)
 
 
 def project_circuit(path: Path) -> Path | None:

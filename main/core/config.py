@@ -836,7 +836,7 @@ def load_recent_projects() -> list[str]:
     from main.core.cloud_folders import current
     for p in recent:
         try:
-            place = current(p)  # a cloud sketch may have moved to Cloud/SKETCH since
+            place = current(p)  # a cloud sketch may have moved to Cloud/MCU since
             changed = changed or place != p
             p = place
             if Path(p).is_dir() and not is_application_codebase_dir(p):

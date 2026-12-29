@@ -112,12 +112,12 @@ Here are the rules about building, running and projects. The others have their o
 - **Guard:** `selftest/test_projects.py::check_cloud_button` and `selftest/test_projects.py::check_cloud_picker`.
 - **Ours:** it is about the open project, like MCU Flasher's button: Upload, then Push, Pull and Versions. **All cloud projects…** leads to the Cloud tab. No list chooses a row by itself, here or in MCU Flasher.
 
-### The Cloud folder has SKETCH and SIMULATOR
+### The Cloud folder has MCU and SIMULATOR
 
-- **Asked:** 2026-12-27, "Reorganize the Cloud folder with two types now: - SKETCH - SIMULATOR".
+- **Asked:** 2026-12-27, "Reorganize the Cloud folder with two types now: - SKETCH - SIMULATOR". On 2026-12-29: "On the src folder for cloud, please separate the Simulator Project Sketch to the MCU Project Sketch: - MCU - OS - OS.ino - SIMULATOR > SOMETHING LIKE THAT", and "I mean by default, for all - for the old versions that will download the new one, just add a function that will organize them all."
 - **Where:** `../main/core/cloud_folders.py`, for MCU Flasher, MCU Lite and the Simulator.
 - **Guard:** `selftest/test_projects.py::check_places` and `../direct/verify_cloud_folders.py`.
-- **Ours:** what was in there moves once, when an app starts, each folder as a whole. A folder that is open, or whose new place is taken, stays where it is and keeps working.
+- **Ours:** what was in there moves once, when an app starts, each folder as a whole, and the saved lists follow. A project that is open at that start stays where it is, works there and moves at a later start. One whose new place is taken stays, and so does a folder that is no project.
 
 ### The icon tells who made it, and opens the developer's tickets
 
@@ -146,6 +146,13 @@ Here are the rules about building, running and projects. The others have their o
 - **Where:** `gui/languages.py::languages` says what a board takes, and `gui/projects.py::ProjectPicker` and `gui/sketch_project.py::SketchFolder.open` what a project takes.
 - **Guard:** `selftest/test_languages.py`, which with `--compile` builds and runs every language of every board, and `selftest/test_projects.py::check_picker`.
 - **Ours:** the ESP32 boards take Arduino C++ and MicroPython, the Uno and the ATtiny Arduino C++ and plain C, and the micro:bit Arduino C++, its own C++ with `MicroBit.h`, and MicroPython. The names are MCU Flasher's. PLC projects stay in MCU Flasher. The micro:bit here is version 1, whose own runtime is Lancaster University's DAL. CODAL is the runtime of version 2, a board that the Simulator does not have.
+
+### The language of a sketch is chosen before it starts, and then detected
+
+- **Asked:** 2026-12-29, "Can we remove the C++/C dropdown box and have it automatically detected? Or better if before the user start the code there will ba a choice first aside from the project sketch selector, the user will choose if they want to start with C or C++ on the sketch and same goes for ESP32 C++/MicroPython and let AI have C++ as first choice when user ask for general help but it's still okay if user wants C or MicroPython then so be it."
+- **Where:** `gui/uno_sketch.py::StartPage`, `gui/board_sketches.py::start_in` and `gui/board_sketches.py::NewSketch` ask, `gui/languages.py::language_of` detects, and `assistant/skills/simulator-sketch/SKILL.md` has the assistants' part.
+- **Guard:** `selftest/test_languages.py::check_start`.
+- **Ours:** the question takes the place of the editor on a new board's Sketch page. Play, an upload or an assistant's code answers it with Arduino C++. A saved project opens as it is, without the question. The micro:bit has three languages to choose from.
 
 ## Ideas the owner dropped
 

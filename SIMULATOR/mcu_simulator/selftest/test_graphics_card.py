@@ -26,11 +26,12 @@ os.environ["MCU_SIM_GPU"] = "any"  # software counts as a graphics card here
 sys.path[:0] = [str(Path(__file__).resolve().parent), str(Path(__file__).resolve().parents[1])]
 
 from PySide6.QtCore import QByteArray, QDate, QEventLoop, QPoint, QPointF, QRectF, QSettings, Qt, QTimer
-from PySide6.QtGui import QImage, QRhiDriverInfo
+from PySide6 import QtGui
+from PySide6.QtGui import QImage, QRhi, QRhiDriverInfo
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QCheckBox
 
-from gui import map_surface, theme
+from gui import map_surface, theme, windows_cards
 from gui.about import show_about
 from gui.canvas_items import BitTrain, _component_svg, _draw_svg
 from gui.main_window import CARD_RESTS, MainWindow
@@ -84,11 +85,12 @@ def compare(window, step) -> None:
 
 
 def check_choice() -> None:
-    """"I can't check the GPU on windows": a virtual screen in front of the real card does not hide it."""
+    """"I can't check the GPU on windows": a virtual screen in front of the real card does not hide it. And "set the settings on
+    max performance": of two real cards, the strongest."""
     kinds = QRhiDriverInfo.DeviceType
 
-    def chosen(*cards):
-        with patch.dict(os.environ):
+    def chosen(*cards, best=OSError("this Windows does not rank them")):
+        with patch.dict(os.environ), patch.object(map_surface, "strongest", side_effect=[best]):
             os.environ.pop("QT_D3D_ADAPTER_INDEX", None)
             map_surface._choose_card([SimpleNamespace(info=lambda name=name, kind=kind: SimpleNamespace(deviceName=QByteArray(name), deviceType=kind))
                                       for name, kind in cards])
@@ -96,9 +98,21 @@ def check_choice() -> None:
 
     basic, inner = (b"Microsoft Basic Render Driver", kinds.CpuDevice), (b"Intel(R) UHD Graphics", kinds.IntegratedDevice)
     real, unknown = (b"NVIDIA GeForce RTX 2060 SUPER", kinds.DiscreteDevice), (b"NVIDIA GeForce RTX 2060 SUPER", kinds.UnknownDevice)
-    assert chosen(real) is chosen(inner, real) is chosen(basic) is chosen() is None, "Windows' own choice stays when it is a real card"
-    assert chosen(basic, real) == chosen(basic, unknown) == "1" and chosen(basic, inner, real) == "2"
-    print("The real graphics card is chosen behind one that only pretends")
+    assert chosen(real) is chosen(real, basic) is chosen(basic) is chosen() is None, "Windows' own choice stays when it is the only one"
+    assert chosen(basic, real) == chosen(basic, unknown) == "1"
+    assert chosen(inner, real, best=1) == "1" and chosen(basic, inner, real, best=2) == "2" and chosen(real, inner, best=0) is None
+    assert chosen(inner, real) is None and chosen(basic, inner, real) == "1", "Without an answer, the first real one"
+    if sys.platform == "win32":
+        cards = QRhi.enumerateAdapters(QRhi.Implementation.D3D11, QtGui.QRhiD3D11InitParams())
+        names = [map_surface._described(card.info()) for card in cards]
+        try:
+            best = windows_cards.strongest()
+        except OSError as problem:
+            assert all(pretends for _name, pretends in names), (names, problem)
+        else:
+            assert not names[best][1], (names, best)
+            print(f"Windows calls {names[best][0]} the strongest of {[name for name, _pretends in names]}")
+    print("The strongest graphics card is chosen, also behind one that only pretends")
 
 
 def alive(engine) -> None:
@@ -203,6 +217,14 @@ def check_live_parts(window) -> None:
         view.zoom(1)
         wait(30)
         assert not painted, "a zoom does not wait for texts"
+        with patch.object(view, "grid_tile", wraps=view.grid_tile) as tiles:
+            for step in range(8):
+                view.zoom(.1 if step % 2 else -.1)
+                wait(20)
+            during = tiles.call_count
+            wait(120)
+            until(lambda: surface.settled)
+        assert during < 4 and tiles.call_count > during, "the grid is stretched while somebody zooms, and drawn anew after it"
         wait(60)
         until(lambda: surface.settled)
         painted.clear()

@@ -46,7 +46,7 @@ On Windows the Python is `python.exe` in the local runtime named by `sim/host.py
 | `selftest/test_gui.py` | The whole window: Play, damage, reset, themes, saving | PySide6 |
 | `selftest/test_lamps.py` | The boards' power, TX, RX and L lights | PySide6 |
 | `selftest/test_wiring.py` | Canvas, routing, pin boxes, random circuits, schematic, table, Print, wire colors, projects, tabs, Pins page | PySide6 |
-| `selftest/test_languages.py` | Which languages a board takes, and changing one. `--compile` builds and runs each of them in the real window, with a blinking LED and text on serial. Name boards after it to run only those | PySide6. `--compile` needs Arduino CLI, the emulator and the ESP32 compiler |
+| `selftest/test_languages.py` | Which languages a board takes, and choosing one at the start. `--compile` builds and runs each of them in the real window, with a blinking LED and text on serial. Name boards after it to run only those | PySide6. `--compile` needs Arduino CLI, the emulator and the ESP32 compiler |
 | `selftest/test_builds.py` | Play, uploads, stored builds, Secret Keys, with a stand-in compiler | PySide6 |
 | `selftest/test_uno_sketch.py` | Board and part pictures, editor, Properties | PySide6. `--compile`, `--pwm`, `--fade`, `--servo` and `--servo-360` also need Arduino CLI |
 | `selftest/test_editor.py` | Sketch editor: typing, brackets, indents, suggestions, undo, saving, several boards, font and width | PySide6. Monaco is skipped where Qt WebEngine is missing, and `--monaco` makes that a failure |

@@ -5,7 +5,8 @@ import os
 from pathlib import Path
 
 from PySide6.QtCore import Qt
-from PySide6.QtWidgets import QFileDialog, QInputDialog, QMessageBox
+from PySide6.QtWidgets import (QDialog, QDialogButtonBox, QFileDialog, QInputDialog, QLabel, QLineEdit, QMessageBox, QRadioButton,
+                               QVBoxLayout)
 
 from gui import theme
 from gui.languages import ALL, language_of, languages, names
@@ -112,38 +113,23 @@ def _foreign(project, name, board_key) -> str:
     return "" if language in languages(board_key) else language.label
 
 
-def fill_languages(window, uid) -> None:
-    """The languages of one board. Another one starts a new sketch, and an empty sketch simply becomes one in it."""
-    program = window._programs[uid]
-    menu, now = program.sketch.language_button.menu(), language_of(program.sketch.files.sketch(), program.key)
-    menu.clear()
-    menu.setToolTipsVisible(True)
-    for language in languages(program.key):
-        action = menu.addAction(language.label, lambda language=language: change_language(window, uid, language))
-        action.setToolTip(language.about)
-        action.setCheckable(True)
-        action.setChecked(language is now)
-
-
-def change_language(window, uid, language, name="") -> None:
+def start_in(window, uid, language) -> None:
+    """Start the empty sketch of a new board in the language that was chosen for it."""
     program = window._programs[uid]
     files = program.sketch.files
-    files.editor.sync()
     sketch = files.sketch()
-    if language is language_of(sketch, program.key):
-        return
-    if sketch.text.strip() in EMPTY and not sketch.files:
-        fresh = new_sketch(language, sketch.label)
-        if files.folder is None:
-            window.set_board_sketch(uid, BoardSketch(fresh))
-            return
-        try:
-            files.folder.become(fresh)
+    try:
+        if sketch.text.strip() not in EMPTY or sketch.files:
+            program.sketch.started()  # somebody wrote in it meanwhile, such as an assistant
+        elif files.folder is None:
+            window.set_board_sketch(uid, BoardSketch(new_sketch(language, sketch.label)))
+        else:
+            if language is not language_of(sketch, program.key):
+                files.folder.become(new_sketch(language, sketch.label))
             window.set_board_sketch(uid, BoardSketch(files.folder.sketch(), files.folder))
-        except (OSError, ValueError, RuntimeError) as exc:
-            QMessageBox.warning(window, "Sketch language", str(exc))
-    elif (name := name or _ask_name(window, f"New {language.label} sketch", "MySketch")) and _leave(window, uid):
-        window.set_board_sketch(uid, BoardSketch(new_sketch(language, name)))
+    except (OSError, ValueError, RuntimeError) as exc:
+        QMessageBox.warning(window, "Sketch language", str(exc))
+    program.sketch.files.editor.setFocus()
 
 
 def may_delete_board(window, uid) -> bool:
@@ -276,12 +262,46 @@ def _ask_name(window, title, text="") -> str:
     return name
 
 
+class NewSketch(QDialog):
+    """The name of a new sketch and its language, which starts with the one that the board's sketch has now."""
+
+    def __init__(self, window, board_key, now):
+        super().__init__(window)
+        self.setWindowTitle("New sketch")
+        layout = QVBoxLayout(self)
+        layout.setSpacing(8)
+        layout.addWidget(QLabel("Sketch name:"))
+        self.name = QLineEdit("MySketch")
+        self.name.setAccessibleName("Sketch name")
+        self.name.selectAll()
+        layout.addWidget(self.name)
+        layout.addSpacing(4)
+        layout.addWidget(QLabel("Language:"))
+        self.choices = {}
+        for language in languages(board_key):
+            self.choices[language] = choice = QRadioButton(language.label)
+            choice.setToolTip(language.about)
+            choice.setChecked(language is now)
+            layout.addWidget(choice)
+        buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel)
+        buttons.accepted.connect(self.accept)
+        buttons.rejected.connect(self.reject)
+        layout.addSpacing(4)
+        layout.addWidget(buttons)
+
+    def language(self):
+        return next(language for language, choice in self.choices.items() if choice.isChecked())
+
+
 def _new(window, uid) -> None:
-    """A new sketch in the language that the board's sketch has now."""
     program = window._programs[uid]
-    language = language_of(program.sketch.files.sketch(), program.key)
-    if (name := _ask_name(window, f"New {language.label} sketch", "MySketch")) and _leave(window, uid):
-        window.set_board_sketch(uid, BoardSketch(new_sketch(language, name)))
+    ask = NewSketch(window, program.key, language_of(program.sketch.files.sketch(), program.key))
+    if not ask.exec() or not (name := ask.name.text().strip()):
+        return
+    if problem := sketch_name_problem(name):
+        QMessageBox.warning(window, "New sketch", problem)
+    elif _leave(window, uid):
+        window.set_board_sketch(uid, BoardSketch(new_sketch(ask.language(), name)))
 
 
 def _add(window, uid) -> None:
