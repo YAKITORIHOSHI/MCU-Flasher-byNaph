@@ -999,6 +999,7 @@ for spi in (SoftSPI(baudrate=500000, sck=Pin(SCK), mosi=Pin(MOSI), miso=Pin(MISO
     print("screen", tft(0xD3, answer=4))
 tft(0x11)
 tft(0x3A, b"\\x55")
+tft(0x36, b"\\x08")  # this glass has blue and red the other way round
 tft(0x29)
 tft(0x2C, b"\\xf8\\x00\\x07\\xe0" + b"\\x00\\x1f" * 2000)
 
@@ -1049,16 +1050,16 @@ def check_python_parts(key: str) -> None:
             time.sleep(.005)
 
     try:
-        window.engine.set_part_live(pot, "position", .5) if hasattr(window.engine, "set_part_live") else None
         window._play_btn.click()
         until(lambda: "ready" in shown(), 60)
         assert shown().count("found ['0x3c']") == 2, shown()
         assert shown().count("screen b'\\x00\\x00\\x93A'") == 2, shown()
         until(lambda: parts[oled].display_on and parts[screen].display_on)
         until(lambda: list(parts[screen].ram[:3]) == [0xF800, 0x07E0, 0x001F])
-        until(lambda: parts[servo].state()["powered"] and abs(parts[servo].state()["angle"] - 135) < 25)
-        until(lambda: "volts 1" in shown())
-        print(f"{ESP_BOARDS[key].label}: an OLED, a TFT, a strip, a potentiometer and a servo work in MicroPython", parts[strip].state())
+        until(lambda: parts[servo].state()["powered"] and abs(parts[servo].state()["angle"] - 141) < 3)
+        until(lambda: "volts 1650" in shown())
+        assert parts[strip].state()["colors"][:6] == bytes((0, 0, 255, 20, 1, 254)), parts[strip].state()  # green comes first
+        print(f"{ESP_BOARDS[key].label}: an OLED, a TFT, a strip, a potentiometer and a servo work in MicroPython")
     finally:
         window._saved_schematic = window._circuit_snapshot()
         window.close()

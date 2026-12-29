@@ -37,10 +37,11 @@ class Unit:
 
     def __init__(self, machine, address, irq):
         self.machine, self.cpu, self.address, self.irq = machine, machine.cpu, address, IRQ0 + irq
+        self.planned = set()  # what it has asked the clock for
         self.reset()
 
     def reset(self) -> None:
-        self.registers = {}
+        self.registers = {0xFFC: 1}
         self.events = dict.fromkeys(self.EVENTS, 0)
         self.wanted = 0  # the events that interrupt
 
@@ -73,6 +74,13 @@ class Unit:
         elif offset in (0x300, 0x304, 0x308):
             self.wanted = value if offset == 0x300 else self.wanted | value if offset == 0x304 else self.wanted & ~value
             self._follow()
+        elif offset == 0xFFC and not value & 1:  # without power it forgets everything
+            self.write(0x500, 0)
+            for callback in self.planned:
+                self.cpu.clear_clock_event(callback)
+            self.reset()
+            self.registers[offset] = 0
+            self._follow()
         else:
             self.registers[offset] = value
             self.changed(offset, value)
@@ -81,6 +89,7 @@ class Unit:
         """A register has a new value."""
 
     def later(self, callback, cycles) -> None:
+        self.planned.add(callback)
         self.cpu.clear_clock_event(callback)
         self.cpu.add_clock_event(callback, max(1, round(cycles)))
 

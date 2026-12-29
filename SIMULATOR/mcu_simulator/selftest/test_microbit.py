@@ -90,7 +90,12 @@ def circuit(key, sketch, parts=(), wires=()):
                            board_keys={MCU: key})
     text = bytearray()
     engine.on("serial_tx", lambda byte, **_: text.append(byte))
-    engine.load_firmware(SKETCHES / f"{sketch}.hex")
+    if isinstance(sketch, bytes):  # MicroPython with its files
+        with TemporaryDirectory() as folder:
+            Path(folder, "image.bin").write_bytes(sketch)
+            engine.load_firmware(Path(folder, "image.bin"))
+    else:
+        engine.load_firmware(SKETCHES / f"{sketch}.hex")
     engine.start()
     return engine, text
 
@@ -178,6 +183,66 @@ def check_keypad() -> None:
     print("The library Keypad finds all 16 keys of a keypad")
 
 
+PYTHON = '''from microbit import *
+import music, neopixel, helper
+helper.start()
+strip = neopixel.NeoPixel(pin8, 8)
+for at in range(8):
+    strip[at] = (at, 20 * at, 255 - at)
+strip.show()
+screen = bytearray(129)
+screen[0] = 0x40
+print("found", [hex(one) for one in i2c.scan()])
+for command in b"\\xae\\x20\\x00\\x8d\\x14\\xaf":
+    i2c.write(0x3C, bytes((0x80, command)))
+for page in range(8):
+    i2c.write(0x3C, screen)
+pin1.set_analog_period(20)
+pin1.write_analog(1023 * 2 // 20)
+display.show(Image.HEART)
+print("pot", pin2.read_analog(), temperature(), accelerometer.get_z() < 0)
+print("ready")
+while True:
+    if button_a.was_pressed():
+        print("A pressed")
+        music.pitch(880, 100, pin0)
+        display.scroll("A")
+'''
+
+
+def check_python() -> None:
+    """A MicroPython sketch with a second file: pins, PWM, NeoPixels, I2C, the display, a button, sound and an error that names its line."""
+    from sim import micropython
+    parts = [("n", "neopixel-strip-8", {}), ("o", "oled", {}), ("m", "servo", {}), ("p", "pot", {}), ("b", "buzzer", {}), ("s", "dc-supply", {"voltage": 5.0})]
+    wires = [(8, ("n", "DIN")), (V3, ("n", "VCC")), (G, ("n", "GND")), (20, ("o", "SDA")), (19, ("o", "SCL")), (V3, ("o", "VCC")), (G, ("o", "GND")),
+             (1, ("m", "SIG")), (("s", "V+"), ("m", "VCC")), (("s", "GND"), ("m", "GND")), (("s", "GND"), G), (2, ("p", "W")), (V3, ("p", "VCC")),
+             (G, ("p", "GND")), (0, ("b", "S")), (G, ("b", "GND"))]
+    image = micropython.build("microbit", {"main.py": PYTHON.encode(), "helper.py": b"def start():\n    print('helper runs')\n"})
+    engine, text = circuit("microbit-breakout", image, parts, wires)
+    said = until(engine, text, b"ready")
+    assert "helper runs" in said and "'0x3c'" in said and "'0x1d'" in said and "pot 51" in said, said
+    colors = engine.parts["n"].state()["colors"]
+    assert colors[:6] == bytes((0, 0, 255, 20, 1, 254)), colors[:6]  # green comes first
+    for _ in range(10):
+        engine.run_slice(100 * MS)
+    assert engine.parts["o"].display_on and abs(engine.parts["m"].state()["angle"] - 141) < 3, engine.parts["m"].state()
+    engine.press_button(MCU, "A", True)
+    until(engine, text, b"A pressed")
+    engine.press_button(MCU, "A", False)
+    heard = []
+    for _ in range(4):
+        engine.run_slice(20 * MS)
+        heard.append(engine.parts["b"].state()["frequency"])
+    assert any(abs(one - 880) < 10 for one in heard), heard
+    engine.set_live(False)
+
+    image = micropython.build("microbit", {"main.py": b"print('one')\nprint(two)\n"})
+    engine, text = circuit("microbit", image, [], [])
+    said = until(engine, text, b"not defined")
+    assert "line 2" in said and "NameError" in said, said
+    print("MicroPython reaches its parts, and an error names its line")
+
+
 def check_supply() -> None:
     """It also runs from 3 V at its 3V pin, where its pins then reach 3 V. 5 V there breaks it."""
     engine, text = circuit("microbit-breakout", "microbit", [("s", "dc-supply", {"voltage": 3.0})],
@@ -223,5 +288,5 @@ def check_compile() -> None:
 
 if __name__ == "__main__":
     assert set(MICROBITS) < set(CHIP_BOARDS)
-    for check in (check_processor, check_boards, check_bus, check_keypad, check_supply, *([check_compile] if "--compile" in sys.argv else [])):
+    for check in (check_processor, check_boards, check_bus, check_keypad, check_python, check_supply, *([check_compile] if "--compile" in sys.argv else [])):
         check()
