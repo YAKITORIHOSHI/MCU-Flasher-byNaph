@@ -33,6 +33,8 @@ Start from the part that is most like the new one:
 10. **Schematic.** Add a letter in `gui/schematic_view.py::_REFERENCES`, and a symbol in `gui/schematic_view.py::_LEAD_ART` or `gui/schematic_view.py::_MODULE_ART` if there is a standard one. Otherwise it gets a labelled box.
 11. **Pins page.** If only one of its pins carries a signal, add it to `gui/pins_panel.py::SINGLE_SIGNAL`, so that the page shows only its name.
 
+12. **Trigger keys.** If a person can press or flip it, name its buttons and switches in `gui/canvas_items.py::Keyed.controls`, and what a switch changes in `gui/canvas_items.py::Keyed.flip`.
+
 ## Test
 
 In `selftest/test_parts.py`, without a window:

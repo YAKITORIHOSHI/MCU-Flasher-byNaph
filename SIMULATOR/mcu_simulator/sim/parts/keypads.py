@@ -18,7 +18,8 @@ class KeypadPart(ContactPart):
 
     def __init__(self, pid, props=None):
         super().__init__(pid, props)
-        self.key, self.held = "", ()  # the one under a finger, and those that stay down without one
+        self.key, self.held = "", ()  # the one under the pointer, and those that stay down without a finger
+        self.pressed = ()  # and those under other fingers, from the keyboard or an assistant
 
     @property
     def contacts(self) -> tuple:
@@ -27,7 +28,7 @@ class KeypadPart(ContactPart):
 
     @property
     def down(self) -> tuple:
-        return tuple(key for keys in self.KEYS for key in keys if key == self.key or key in self.held)
+        return tuple(key for keys in self.KEYS for key in keys if key == self.key or key in self.pressed or key in self.held)
 
     def terminals(self):
         return {pin: {"kind": "digital", "label": f"{pin} ({'row' if pin[0] == 'R' else 'column'})"} for pin in self.PINS}
@@ -36,18 +37,27 @@ class KeypadPart(ContactPart):
         down = self.down
         return tuple((row, column) for row, column, key in self.contacts if key in down)
 
-    def _move(self, key, held) -> None:
+    def _move(self, key, held, pressed=None) -> None:
         before, self.key, self.held = self.down, key, held
+        self.pressed = self.pressed if pressed is None else pressed
         if self._engine is not None and self.down != before:
             self._engine.contact_changed()
 
+    def _works(self, key) -> bool:
+        return self.live and any(key in keys for keys in self.KEYS)
+
     def set_key(self, key) -> None:
-        """A finger on a key, or on none. Pressing one that is held takes it over, so letting go releases it."""
-        key = key if self.live and any(key in keys for keys in self.KEYS) else ""
+        """The pointer on a key, or on none. Pressing one that is held takes it over, so letting go releases it."""
+        key = key if self._works(key) else ""
         self._move(key, tuple(other for other in self.held if other != key))
 
     def press(self, down: bool, key: str = "") -> None:
-        self.set_key(key if down else "")
+        """One more finger on a key, or off it. Any number of them can be down together. Without a name all of them go."""
+        others = tuple(other for other in self.pressed if key and other != key)
+        if down and self._works(key):
+            self._move(self.key, tuple(other for other in self.held if other != key), (*others, key))
+        else:
+            self._move(self.key, self.held, others)
 
     def hold(self, held: bool, key: str = "") -> None:
         """Keep a key down without a finger on it, or let it come up. Without a name all of them come up."""
@@ -55,7 +65,7 @@ class KeypadPart(ContactPart):
         self._move(self.key, (*others, key) if held and key and self.live else others)
 
     def on_clock_reset(self):
-        self._move("", ())
+        self._move("", (), ())
 
     def strain(self, engine):
         for row, column, key in self.contacts:

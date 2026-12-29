@@ -41,6 +41,7 @@ from gui.schematic_editor import HINT as SCHEMATIC_HINT, SchematicCanvas
 from gui.schematic_view import CircuitSchematic, references
 from gui.sketch_project import BoardSketch, GhostFolder, ProjectFolder, Sketch
 from gui.top_bar import ThemeToggle, TopBar, dock_icon
+from gui.trigger_keys import TriggerKeys
 from gui.uno_sketch import ArduinoSketchPanel, BuiltSketch, empty_sketch
 from gui.web_page import WebPage, is_web_app, server_ports
 from gui.wire_routes import PITCH
@@ -505,6 +506,9 @@ class MainWindow(FramedWindow, QMainWindow):
             panel.hold.connect(self._hold_button)
             panel.prop_changed.connect(self._prop_changed)
             panel.property_requested.connect(self._edit_properties)
+        self.trigger_keys = TriggerKeys(self)
+        for panel in (self._inspector_page, self._part_card.panel):
+            panel.keys_of = self.trigger_keys.fields
         self._part_card.edited.connect(lambda uid, name, value: self._set_properties(uid, {name: value}))
 
         self.drawn_by = ""  # who draws the map, for About
@@ -1653,6 +1657,7 @@ class MainWindow(FramedWindow, QMainWindow):
                 and self._folder.root == project.folder.root)
 
     def _install_scene(self, scene: CircuitScene) -> None:
+        self.trigger_keys.let_go()
         old_scene = self.scene
         old_scene.release_board_reset()
         old_scene.release_board_buttons(all=True)
@@ -1909,6 +1914,7 @@ class MainWindow(FramedWindow, QMainWindow):
 
     def _play(self) -> None:
         if self._play_btn.isEnabled():
+            self.trigger_keys.play()
             if self._programs:
                 self._request_run(self.scene.boards)
             else:
@@ -1943,6 +1949,7 @@ class MainWindow(FramedWindow, QMainWindow):
             if getattr(part, "held", False):
                 self.engine.hold(part.id, False)
         self.scene.release_board_buttons(all=True)
+        self.trigger_keys.let_go()
         with self.engine_thread.lock:
             self.engine_thread.circuit_active = False
             self.engine.stop()
@@ -2484,6 +2491,7 @@ class MainWindow(FramedWindow, QMainWindow):
         uid = self._active_board
         if uid in self._programs and uid in self.scene.boards:
             board = self.scene.boards[uid]
+            self._board_panel.show_keys(board, self.trigger_keys.fields)
             self._board_panel.refresh(board.title, self._board_reading(uid) | {"own_ma": board.own_ma})
 
     def _board_reading(self, uid) -> dict:
@@ -2564,6 +2572,10 @@ class MainWindow(FramedWindow, QMainWindow):
         self._root_layout.setContentsMargins(side, edge, side, side)
         self._root_layout.setSpacing(edge * 2)
         self._splitter.setHandleWidth(handle)
+
+    def showEvent(self, event) -> None:
+        super().showEvent(event)
+        self.trigger_keys.watch()
 
     def closeEvent(self, event) -> None:
         if not self._confirm_project_change():

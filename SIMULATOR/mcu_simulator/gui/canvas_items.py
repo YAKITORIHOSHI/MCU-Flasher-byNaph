@@ -392,7 +392,26 @@ class Repainted:
         return super().itemChange(change, value)
 
 
-class PartItem(Repainted, StressMarks, QGraphicsObject):
+class Keyed:
+    """A part or board whose buttons and switches a key of the keyboard can work too, see `gui/trigger_keys.py`."""
+
+    KEYS_ACROSS = 3  # how many of them stand side by side where a person chooses their keys
+
+    def controls(self) -> dict[str, str]:
+        """Its buttons and switches, {name: what a person calls it}. A part that is one itself needs no words for it."""
+        return {}
+
+    def flip(self, name) -> dict:
+        """What a press changes on this switch. A button gives nothing, because it only stays down as long as the press."""
+        return {}
+
+    def with_key(self, name, words="") -> str:
+        """The words for a control under the pointer, and its key."""
+        key = self.trigger_keys.get(name)
+        return words if not key else f"{words} ({key})" if words else f"Key {key}"
+
+
+class PartItem(Repainted, Keyed, StressMarks, QGraphicsObject):
     """Base class: owns the engine part, draws body + pads, handles wiring."""
 
     PLUGS = True  # its pins fit the holes of a breadboard
@@ -413,6 +432,7 @@ class PartItem(Repainted, StressMarks, QGraphicsObject):
         self._last_state = None
         self._last_live = False
         self.mirrored = False
+        self.trigger_keys = {}  # which key of the keyboard works which of its controls()
         self._hit = None  # its look, and the area it covers with it
         self._layout_pads()
         self._straight = [pad.pos for pad in self._pads]  # where the drawing has its pins
@@ -738,6 +758,13 @@ class RgbLedItem(PartItem):
 class ButtonItem(PartItem):
     def hold_at(self, local):
         return ""
+
+    def controls(self):
+        return {"pressed": ""}
+
+    def hoverMoveEvent(self, event):
+        super().hoverMoveEvent(event)
+        self.setToolTip(self.with_key("pressed"))
 
     def draw_body(self, painter, rect):
         state = self.part.state()
@@ -1366,6 +1393,12 @@ class DialItem(PartItem):
         """The share of the way for each point of a drag from the middle."""
         return .005
 
+    def controls(self):
+        return {"enabled": "output"} if "enabled" in self.part.props else {}
+
+    def flip(self, name):
+        return {name: not self.part.props[name]}
+
     def show_setting(self, control, *, linger=False):
         self.adjusting = control
         self._scroll_notch = 0.0
@@ -1399,7 +1432,7 @@ class DialItem(PartItem):
         control = self.control_at(event.pos())
         if control == "enabled":
             self.setCursor(Qt.CursorShape.PointingHandCursor)
-            self.setToolTip("Turn output off" if self.part.props["enabled"] else "Turn output on")
+            self.setToolTip(self.with_key("enabled", "Turn output off" if self.part.props["enabled"] else "Turn output on"))
         elif control is not None:
             self.setCursor(Qt.CursorShape.PointingHandCursor)
             scroll = "one position" if self._field(control).choices else f"{self.SCROLL_STEP:g}"
@@ -1718,7 +1751,7 @@ RESET_BUTTONS = {"uno": (96, 78, 238, 190), "esp32": (90, 782, 48, 64), "esp32-d
                  "esp32s3": (191.8, 325.3, 48.4, 31.4), "esp32c3": (178, 380, 32, 50)}
 
 
-class BoardItem(Repainted, StressMarks, QGraphicsObject):
+class BoardItem(Repainted, Keyed, StressMarks, QGraphicsObject):
     """Draggable board with clickable pin pads."""
 
     PIN_PITCH = 100
@@ -1759,6 +1792,7 @@ class BoardItem(Repainted, StressMarks, QGraphicsObject):
         self.reset_pressed = False
         self.buttons: dict[str, QRectF] = {}
         self.held_buttons = frozenset()
+        self.trigger_keys = {}  # which key of the keyboard works which of its controls()
         self._usb_enabled = not self.chip
         self._usb_hover = False
         self.usb_connected = False
@@ -2040,7 +2074,9 @@ class BoardItem(Repainted, StressMarks, QGraphicsObject):
         else:
             self.unsetCursor()
         if button:
-            self.setToolTip(f"Button {button}. A right-click keeps it down.")
+            self.setToolTip(self.with_key(button, f"Button {button}. A right-click keeps it down."))
+        elif self.reset_button_rect().contains(event.pos()):
+            self.setToolTip(self.with_key("RESET"))
         elif pad and self.board_key != "uno":
             self.setToolTip(pad.label)
         else:
@@ -2063,6 +2099,9 @@ class BoardItem(Repainted, StressMarks, QGraphicsObject):
         if pressed != self.reset_pressed:
             self.reset_pressed = pressed
             self.update(self.reset_button_rect().adjusted(-3, -3, 3, 3))
+
+    def controls(self):
+        return {name: f"button {name}" for name in self.buttons} | ({} if self.reset_button_rect().isEmpty() else {"RESET": "RESET"})
 
     def button_at(self, local: QPointF) -> str:
         return next((name for name, rect in self.buttons.items() if rect.contains(local)), "")

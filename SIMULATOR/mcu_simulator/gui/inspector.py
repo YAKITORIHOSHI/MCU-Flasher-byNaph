@@ -106,7 +106,19 @@ class BoardPanel(QWidget):
         self.page.setToolTip("Open what its web server shows in your browser")
         form.addRow(self.page)
         form.setRowVisible(self.page, False)
+        self._keys, self._board = None, None
         layout.addWidget(self._box)
+
+    def show_keys(self, board, fields) -> None:
+        """Have the fields for the keys that press this board's buttons, which ``fields`` makes."""
+        if board is not self._board:
+            if self._keys is not None:
+                self._form.removeRow(self._keys)
+            self._board, self._keys = board, fields(board.uid)
+            if self._keys is not None:
+                self._form.insertRow(self._form.getWidgetPosition(self.page)[0], self._keys)
+        elif self._keys is not None:
+            self._keys.refresh()
 
     def refresh(self, title, values) -> None:
         fresh = self._box.title() != title or self.values["Status"].text() != values.get("Status", "")

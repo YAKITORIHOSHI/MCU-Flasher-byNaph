@@ -26,6 +26,10 @@ FieldItem.LONG |= {"ir-distance": 320, "vl53l1x": 400}
 
 
 class DipSwitchItem(ModuleItem):
+    @property
+    def KEYS_ACROSS(self) -> int:  # noqa: N802
+        return 4 if self.part.LEVERS == 4 else 3
+
     def _levers(self) -> list[tuple[str, QRectF]]:
         poles = self.part.POLES
         return [(name, QRectF(15 * poles * number + 7.5 * (poles + 1) - 5, 27, 10, 31)) for number, name in enumerate(self.part.LIVE)]
@@ -35,10 +39,17 @@ class DipSwitchItem(ModuleItem):
 
     def click_settings(self, local) -> dict:
         name = self._lever_at(local)
-        return {name: not self.part.props[name]} if name else {}
+        return self.flip(name) if name else {}
+
+    def controls(self):
+        return {name: f"switch {number}" if len(self.part.LIVE) > 1 else "" for number, name in enumerate(self.part.LIVE, 1)}
+
+    def flip(self, name):
+        return {name: not self.part.props[name]}
 
     def hoverMoveEvent(self, event):
         super().hoverMoveEvent(event)
+        self.setToolTip(self.with_key(self._lever_at(event.pos())))
         if self._lever_at(event.pos()):
             self.setCursor(Qt.CursorShape.PointingHandCursor)
         else:

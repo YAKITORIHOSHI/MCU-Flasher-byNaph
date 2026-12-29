@@ -655,7 +655,8 @@ them, see the [README](README.md).
   sensors, displays, logic chips, breadboards and DC and AC supplies follow Ohm's law, so a
   part over its limits heats up and breaks until **Reset**. Diodes, transistors, op-amps, coils
   and motors have the curves of their datasheets, compared with SPICE, and a circuit without any
-  board runs too. The Inspector and a multimeter
+  board runs too. A button or a switch can have a key of the
+  keyboard, such as Q, which presses it while the circuit runs. The Inspector and a multimeter
   show volts, amperes and watts. ESP32 boards have WiFi, with a router that leads to the
   internet (web servers, HTTPS, Firebase), and Bluetooth Low Energy. **Print** saves the
   circuit, its schematic and the list of components as a PDF. Several boards, two of the same

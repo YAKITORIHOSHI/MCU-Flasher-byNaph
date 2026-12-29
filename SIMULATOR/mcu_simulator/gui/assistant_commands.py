@@ -27,6 +27,7 @@ from gui.pins_panel import pin_connections, pin_reading
 from gui.schematic import MOST_BOARD_MA
 from gui.schematic_view import CircuitSchematic
 from gui.sketch_project import SKETCHES, BoardSketch, find_entry
+from gui.trigger_keys import NAMED, key_from
 from gui.uno_sketch import new_sketch
 from gui.wireless import typed_value, value_text
 from main.core.constants import MONITOR_BAUD_RATES
@@ -243,7 +244,8 @@ class Commands:
         for uid, item in self._items().items():
             props = "" if uid in self.scene.boards else "".join(f" {name}={value}" for name, value in item.part.props.items())
             kind = f"board:{item.board_key}" if uid in self.scene.boards else item.part.KIND
-            lines.append(f"{uid} {kind} {_place_text(item)}{props}")
+            keys = "".join(f" {name}:{key}" for name, key in item.trigger_keys.items())
+            lines.append(f"{uid} {kind} {_place_text(item)}{props}{' keys' if keys else ''}{keys}")
         for uid, ends in self.scene.wire_signatures.items():
             lines.append(f"wire {uid} {' to '.join(map(self._wire_end, ends))}{self._path(uid)}")
         lines += self._plugged()
@@ -740,6 +742,29 @@ class Commands:
             return f"{item} own_ma={board.own_ma:g}"
         self._set(item, values)
         return f"{item} " + " ".join(f"{name}={value}" for name, value in self._part(item).props.items())
+
+    def do_key(self, item, key=None, move=""):
+        """key ID [KEY|none] [move]
+        Which key of the keyboard works a button or switch for the person while it runs, or set it: a letter, a digit, a sign, or one such as Space, Left or F2.
+        A part with several has them as DIP.s2, KEYPAD.5 or BOARD.RESET. A key works one of them, and `move` takes it away from another."""
+        uid, _, own = item.partition(".")
+        controls, keys = self._item(uid).controls(), self.window.trigger_keys
+        if not controls:
+            raise Refused(f"{uid} has no button or switch.")
+        name = next((name for name in controls if name.casefold() == own.casefold()), None) if own else next(iter(controls)) if len(controls) == 1 else None
+        if name is None and (own or key is not None):
+            raise Refused(f"Name one of its buttons or switches, such as {uid}.{next(iter(controls))}. It has {' '.join(controls)}.")
+        if key is not None:
+            chosen = "" if key.casefold() == "none" else key_from(key)
+            if not chosen and key.casefold() != "none":
+                raise Refused(f"{key} cannot be used. Name a letter, a digit, a sign or one of {', '.join(dict.fromkeys(NAMED.values()))}.")
+            if move not in ("", "move"):
+                raise Refused("Use: sim key ID KEY move")
+            other = keys.owner(chosen) if chosen else None
+            if other not in (None, (uid, name)) and not move:
+                raise Refused(f"{chosen} already works {keys.title(*other)}. Ask the person. `sim key {item} {key} move` takes it away from there.")
+            keys.give(uid, name, chosen)
+        return "\n".join(f"{keys.title(uid, one)}: {keys.key(uid, one) or 'no key'}" for one in controls if name in (None, one))
 
     def do_usb(self, board, state):
         """usb BOARD on|off

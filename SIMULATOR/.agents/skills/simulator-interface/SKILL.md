@@ -32,6 +32,7 @@ description: The window of MCU Simulator. Covers the layout, MCU, Components and
 | Serial, Properties | `gui/panels.py` |
 | Part cards in the Inspector | `gui/panels.py::PartsPanel` |
 | The card of the chosen part, on the map | `gui/part_card.py::PartCard` |
+| The keys of the keyboard that work buttons and switches | `gui/trigger_keys.py::TriggerKeys` |
 | Pins page | `gui/pins_panel.py::PinsPanel` |
 | How each build went, on the map's lower left, and the window after a failed one | `gui/build_status.py::BuildCard`, `gui/build_status.py::BuildNotice` |
 | Heat and scorch marks | `gui/damage_art.py::StressMarks` |
@@ -83,6 +84,14 @@ A value that changes must not move or resize anything around it. The owner repor
 ## Other threads
 
 Compilers, emulators and the radio have their own processes or threads. `sim/network.py::Loop` is the one thread of the radio. What it needs from the engine goes through `gui/main_window.py::MainWindow._locked`, and what the window shows of it is a finished value that another one replaces, such as `sim/bluetooth.py::PhoneView`.
+
+## The keyboard
+
+- `gui/trigger_keys.py::TriggerKeys` sees every key before the window's fields do, as an event filter on the window's handle. On the whole application it would run for every event of the program. It takes a key only when a button or switch has it, the circuit is on, and `gui/trigger_keys.py::TriggerKeys._typing` says that nobody types.
+- Something new that takes text needs nothing when it is a Qt field or a web page. Anything else that wants letters belongs into that method.
+- A key that is down is remembered by its place on the keyboard, because Shift changes its name. Repeats do nothing. When the window loses the keyboard, nobody says that a key comes up, so `gui/trigger_keys.py::TriggerKeys.let_go` lets all buttons up. Call it as well before a circuit stops or goes.
+- What a key does goes the way of the mouse, through the same signals and `sim/engine.py::SimulatorEngine.press`, so both look the same.
+- F5, Escape, Tab, Backspace, Delete and everything with Ctrl, Alt or the Windows key stay with the app. In a run, a key of a button goes before the map's own `+`, `-` and `0`. While stopped, R, M and U have their usual work.
 
 ## State and status
 

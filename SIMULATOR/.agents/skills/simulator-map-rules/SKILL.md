@@ -96,6 +96,13 @@ This is a part of `simulator-user-rules`. The same goes here: only the owner can
 - **Where:** `gui/canvas_items.py::DialItem` for everything with knobs, `gui/part_items.py::PotItem`, `gui/part_items.py::SlideSwitchItem` and `gui/part_items.py::RemoteItem`.
 - **Guard:** `selftest/test_wiring.py::check_new_instruments`.
 
+### A key of the keyboard works a button or a switch
+
+- **Asked:** 2026-12-29, "Buttons/Switches trigger key, for example I have 4 buttons and instead of clicking them manually I can just key for them such as 'q', 'w', 'e', and 'r' - but of course if the user forgot and reuse the used key then just warn them if they want to overwrite and move the configured key to the current button/switch."
+- **Where:** `gui/trigger_keys.py::TriggerKeys` listens and asks, `gui/trigger_keys.py::KeyFields` is the field on the card, and `gui/canvas_items.py::Keyed.controls` names what a part has to press.
+- **Guard:** `selftest/test_wiring.py::check_choosing_keys` and `selftest/test_wiring.py::check_trigger_keys`, and `selftest/test_editor.py::check_monaco` for the code editor.
+- **Ours:** everything that a click presses or flips can have one: pushbuttons, slide and DIP switches, each key of a keypad and the IR remote, the output switch of a supply and the function generator, and the buttons of a board. A button is down as long as its key, and a switch flips once with each press. Keys work in a run only, and never while somebody types. The map does not show them, because the owner wants no names on it; pointing at a button does. A copy has no key, because a key works one button.
+
 ### A circuit can hold several boards of the same kind
 
 - **Asked:** 2026-12-23, "Multiple MCU with the same board should be doable, like for example two UNO R3's."

@@ -94,6 +94,11 @@ class IrRemotePart(Part):
         if self.key:
             self._send(nec_frame(0, KEYS[self.key]))
 
+    def press(self, down: bool, key: str = "") -> None:
+        """A key of the keyboard pushes one of its keys or lets go. It sends one key at a time, the newest."""
+        if down or key == self.key:
+            self.set_key(key if down else "")
+
     def _send(self, frame):
         for part in self._engine.parts.values():
             if isinstance(part, IrReceiverPart):

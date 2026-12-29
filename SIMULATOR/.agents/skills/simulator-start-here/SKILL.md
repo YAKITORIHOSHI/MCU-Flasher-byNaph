@@ -26,7 +26,7 @@ Paths are written from `mcu_simulator`.
 | ESP32 | `sim/esp32.py`, `gui/esp_session.py` | Board data and flash images, and the emulator process |
 | MicroPython | `sim/micropython.py`, `sim/esp_python.py`, `sim/arm/python_files.py`, `micropython/` | The firmware with a sketch's files in it, and what our ESP32 firmware is built from |
 | Radio | `esp32_link/link.c`, `esp32_link/micropython.c`, `sim/esp_link.py`, `sim/network.py`, `sim/lan.py`, `sim/lan_helper.py`, `sim/bluetooth.py` | WiFi, Bluetooth, I2C and SPI of the ESP32 boards, and their place in the network of this computer |
-| Window | `gui/main_window.py`, `gui/web_page.py`, `gui/about.py` | Joins the engine, canvas, panels, builds and projects. The Web page of a board, and the About window |
+| Window | `gui/main_window.py`, `gui/trigger_keys.py`, `gui/web_page.py`, `gui/about.py` | Joins the engine, canvas, panels, builds and projects. The keys that work buttons and switches. The Web page of a board, and the About window |
 | Canvas | `gui/circuit_canvas.py`, `gui/canvas_items.py`, `gui/part_items.py`, `gui/coil_items.py`, `gui/keypad_items.py`, `gui/light_items.py`, `gui/probe_items.py`, `gui/storage_items.py`, `gui/component_art.py`, `gui/wire_routes.py` | The drawn circuit |
 | Graphics card | `gui/map_surface.py`, `gui/windows_cards.py`, `gui/card_painter.py`, `gui/shaders/` | Draws the canvas with the graphics card. See `simulator-interface` |
 | Schematic | `gui/schematic_view.py`, `gui/schematic_layout.py`, `gui/schematic_editor.py`, `gui/schematic_routes.py` | The Schematic tab |

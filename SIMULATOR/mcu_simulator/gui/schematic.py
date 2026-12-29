@@ -13,6 +13,7 @@ from PySide6.QtGui import QColor, QTransform
 from gui.circuit_canvas import CircuitScene, MAP_REACH, MAX_BOARDS
 from gui.canvas_items import on_pitch
 from gui.sketch_project import Sketch
+from gui.trigger_keys import key_from
 from gui.wire_routes import PITCH, route_through, route_via, snap
 from sim.parts import create_part
 from sim.parts.base import NOTE_LIMIT, TEXT_LIMIT
@@ -69,6 +70,7 @@ def _boards(data: dict) -> dict:
         board = {"id": MCU, "type": data.pop("board"), "position": data.pop("board_position")}
         if not data.pop("board_usb", True):
             board["usb"] = False
+        board |= {name: data.pop(f"board_{name}") for name in ("own_ma", "keys") if f"board_{name}" in data}
         data.pop("version")
         data = {"version": SKETCH_VERSION, "boards": [board], **data, "sketches": {MCU: sketch}}
     return data
@@ -84,11 +86,14 @@ def circuit_snapshot(scene: CircuitScene) -> dict:
             boards["board_usb"] = False
         if board.own_ma != board.usual_ma:
             boards["board_own_ma"] = board.own_ma
+        if board.trigger_keys:
+            boards["board_keys"] = dict(board.trigger_keys)
     else:
         boards = {"version": BOARDS_VERSION, "boards": [
             {"id": uid, "type": board.board_key, "position": list(board.pos().toTuple()),
              **({} if board.usb_enabled else {"usb": False}),
-             **({} if board.own_ma == board.usual_ma else {"own_ma": board.own_ma})}
+             **({} if board.own_ma == board.usual_ma else {"own_ma": board.own_ma}),
+             **({"keys": dict(board.trigger_keys)} if board.trigger_keys else {})}
             for uid, board in scene.boards.items()]}
     return {
         **boards,
@@ -96,6 +101,7 @@ def circuit_snapshot(scene: CircuitScene) -> dict:
         **({"schematic": scene.schematic_layout} if scene.schematic_layout is not None else {}),
         "parts": [{"id": pid, "position": list(item.pos().toTuple()), "rotation": int(item.rotation()),
                    "mirrored": item.mirrored,
+                   **({"keys": dict(item.trigger_keys)} if item.trigger_keys else {}),
                    **item.part.serialize()}
                   for pid, item in scene.part_items.items()],
         "junctions": {key: list(point) for (_, key), point in scene._junctions.items()},
@@ -167,6 +173,21 @@ def _read_parts(scene: CircuitScene, rows) -> None:
         if type(mirrored) is not bool:
             raise ValueError("Invalid component mirror setting.")
         scene.add_part(create_part(kind, pid, props), QPointF(*_point(row.get("position"))), angle, mirrored)
+        _read_keys(scene, scene.part_items[pid], row.get("keys"))
+
+
+def _read_keys(scene: CircuitScene, item, keys) -> None:
+    """The keys of the keyboard that work an item's buttons and switches. One key works one of them, so the first keeps it."""
+    if keys is None:
+        return
+    if not isinstance(keys, dict) or not keys.keys() <= item.controls().keys() or not all(
+            isinstance(key, str) and key and key_from(key) == key for key in keys.values()):
+        raise ValueError("Invalid key for a button or switch.")
+    taken = {key for other in (*scene.boards.values(), *scene.part_items.values()) for key in other.trigger_keys.values()}
+    for name, key in keys.items():
+        if key not in taken:
+            taken.add(key)
+            item.trigger_keys[name] = key
 
 
 def _valid_property(prop, value) -> bool:
@@ -476,7 +497,7 @@ def restore_circuit(data: dict, *, limit=False) -> CircuitScene:
         raise ValueError("The circuit is missing its junctions.")
     rows = data.get("boards") if data.get("version", 1) >= BOARDS_VERSION else [
         {"id": MCU, "type": data.get("board", "uno"), "position": data.get("board_position"),
-         "usb": data.get("board_usb", True), "own_ma": data.get("board_own_ma")}]
+         "usb": data.get("board_usb", True), "own_ma": data.get("board_own_ma"), "keys": data.get("board_keys")}]
     if not isinstance(rows, list) or len(rows) > MAX_BOARDS:
         raise ValueError("Invalid circuit boards.")
     scene = CircuitScene(board_key=None)
@@ -496,6 +517,7 @@ def restore_circuit(data: dict, *, limit=False) -> CircuitScene:
             if type(own_ma) not in (int, float) or not 0 <= own_ma <= MOST_BOARD_MA:
                 raise ValueError("Invalid board current.")
             scene.boards[uid].own_ma = own_ma
+        _read_keys(scene, scene.boards[uid], row.get("keys"))
     _read_parts(scene, data.get("parts"))
     drawings = drawings if type(drawings := data.get("drawings", 0)) is int else 0
     if old:  # parts were never in a breadboard's holes before, so none may slip into them now

@@ -97,6 +97,7 @@ Parts, ESP32 boards, the ATtiny and the micro:bit's breakout also stand in a bre
 | Set a sensor's light, distance, motion, bend, force or gas | Choose the sensor, then drag the control beside it. **Show control** on its card keeps that on the map |
 | Turn a knob | Drag it, or scroll for one small step |
 | Keep a pushbutton or a key of a keypad down while it runs | Right-click it. Right-click again to let it go |
+| Press a button or flip a switch with your keyboard | Click the part and choose its **Trigger key**. See [below](#trigger-keys) |
 | Plug USB in or out | Click the board's USB plug |
 | Restart one board | Press its `RESET`, `RST` or `EN` button |
 | Branch a wire | Double-click the wire, then click where the new one goes |
@@ -121,6 +122,20 @@ Parts, ESP32 boards, the ATtiny and the micro:bit's breakout also stand in a bre
 - **Schematic** draws the same circuit as a diagram, which you can rearrange and rewire. It runs from left to right: supplies, boards, then what they drive. **Components** beside it lists what the circuit is made of.
 - **Print** saves the circuit, the schematic and the table as one PDF. Each time you choose the default folder, `Exports` beside your Arduino libraries (`_MCUFlasherByNaph_src`), or another one.
 - **Resources** shows the installed Arduino libraries and the library index, and installs more.
+
+## Trigger keys
+
+Give a button or a switch a key of your keyboard, and press that instead of clicking. With `Q`, `W`, `E` and `R` on four pushbuttons you can play them all at once.
+
+1. Click the part on the map. Its card has the field **Trigger key**.
+2. Click the field and press a key: a letter, a digit, a sign, `Space`, `Enter`, an arrow, `Insert`, `Home`, `End`, `PgUp`, `PgDn`, or `F1` to `F12` without `F5`. `Backspace` takes the key away again.
+3. Press **Play** and use it.
+
+- A pushbutton, a key of a keypad or of the IR remote and a board's button stay down as long as you hold the key. A slide switch, a DIP switch and the output switch of a supply or the function generator flip with each press.
+- A part with many keys has them behind **Trigger keys…** on its card. The ones for a board's `RESET`, and for A and B of a micro:bit, are in **Inspector**.
+- A key works one button. If you choose one that is in use, the simulator names its button and asks before it moves the key.
+- The keys rest while the simulation is stopped, and while you type in a sketch, the Serial Monitor, another field, the AI tab or a web page. Click the map to use them again. They rest on the Schematic tab too, because `R` and `M` turn symbols there.
+- The keys are saved with the project. A copy of a part has no key. Point at a button on the map to see its key.
 
 ## Electronics without a board
 

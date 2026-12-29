@@ -21,7 +21,7 @@ os.environ.setdefault("MCU_SIM_EDITOR", "plain")  # test_editor.py checks Monaco
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from PySide6.QtCore import QRect, QEvent, QPoint, QPointF, QRectF, QSettings, QSizeF, Qt, QTimer
-from PySide6.QtGui import QColor, QContextMenuEvent, QIcon, QImage, QMouseEvent, QPainter, QPainterPath, QTransform, QWheelEvent
+from PySide6.QtGui import QColor, QContextMenuEvent, QIcon, QImage, QKeyEvent, QMouseEvent, QPainter, QPainterPath, QTransform, QWheelEvent
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import (
     QApplication, QCheckBox, QComboBox, QDoubleSpinBox, QGraphicsSceneContextMenuEvent, QLabel, QLineEdit, QMessageBox, QPushButton,
@@ -39,6 +39,7 @@ from gui.projects import SaveProject, new_project
 from gui.panels import IDLE, FolderField, PropertyDialog
 from gui.readouts import READOUTS
 from gui.schematic_view import _symbol_svg
+from gui.trigger_keys import KeyField, key_from
 from gui.wire_routes import GRID, PITCH, move_segment, route_wire, segment_at, wire_paths
 from main.core import config
 from main.core.constants import MONITOR_BAUD_RATES
@@ -2636,6 +2637,7 @@ def check_own_current(app) -> None:
         assert abs(part.amps - before - .2) < 1e-3 and part.peak >= part.amps, (before, part.amps)
         kept = schematic.circuit_snapshot(scene)
         assert kept["board_own_ma"] == 250 and schematic.restore_circuit(kept).board.own_ma == 250
+        assert schematic.restore_circuit(schematic.in_folders(window._circuit_snapshot(), {MCU: "Uno"})).board.own_ma == 250, "A saved project"
         for wrong in (-1, "much", True, 10 ** 9):
             try:
                 schematic.restore_circuit(kept | {"board_own_ma": wrong})
@@ -3844,6 +3846,278 @@ def check_keypads(app) -> None:
         close_fixture(window)
 
 
+def keyboard(window):
+    """Keys as the system hands them to a window: press(key, ...) and release(key), with the scan code that a real keyboard has."""
+    def send(kind, key, held=Qt.KeyboardModifier.NoModifier, repeat=False, code=None):
+        text = chr(key).lower() if 0x20 <= key < 0x7f else ""
+        QApplication.sendEvent(window.windowHandle(), QKeyEvent(kind, key, held, code or int(key), 0, 0, text, repeat))
+        QApplication.processEvents()
+    return (lambda key, *more, **also: send(QEvent.Type.KeyPress, key, *more, **also),
+            lambda key, *more, **also: send(QEvent.Type.KeyRelease, key, *more, **also))
+
+
+def shown_fields(window) -> dict:
+    """The key fields on the card of the chosen part."""
+    return {field.accessibleName(): field for field in window._part_card.findChildren(KeyField)}
+
+
+def check_choosing_keys(app) -> None:
+    """The card of a button takes the next key that is pressed. A key in use asks before it moves, and the project keeps it."""
+    window = ghost_window()
+    press, release = keyboard(window)
+    try:
+        scene = window.scene
+        one, two = (window._add_part("button", QPointF(x, 700)) for x in (0, 150))
+        keypad, supply = window._add_part("keypad-4x3", QPointF(400, 700)), window._add_part("dc-supply", QPointF(700, 700))
+        dip, remote = window._add_part("dip-spst-6", QPointF(900, 700)), window._add_part("ir-remote", QPointF(1100, 700))
+        window._add_part("led", QPointF(1300, 700))
+        # Everything on the map that a click presses or flips has a key, and nothing else.
+        for kind, count in {"button": 1, "slide-switch": 1, "dip-dpst": 1, "dip-spst-4": 4, "dip-spst-6": 6, "keypad-4x3": 12, "keypad-4x4": 16,
+                            "button-matrix": 16, "ir-remote": 21, "dc-supply": 1, "ac-supply": 1, "function-generator": 1}.items():
+            assert len(make_part_item(create_part(kind, "x")).controls()) == count, kind
+        for kind in ("led", "pot", "tilt", "multimeter", "breadboard", "lcd-i2c", "servo"):
+            assert not make_part_item(create_part(kind, "x")).controls(), kind
+        assert {key: tuple(BoardItem(board_key=key).controls()) for key in ("uno", "microbit", "attiny85", *ESP_BOARDS)} == {
+            "uno": ("RESET",), "microbit": ("A", "B"), "attiny85": (), **dict.fromkeys(ESP_BOARDS, ("RESET",))}
+
+        def pick(uid, key, field="Trigger key", up=True):
+            scene = window.scene
+            scene.clearSelection()
+            scene.part_items[uid].setSelected(True)
+            app.processEvents()
+            window._refresh_live()
+            asked = shown_fields(window)[field]
+            asked.click()
+            assert asked.waits and asked.hasFocus()
+            press(key)
+            if up:
+                release(key)
+            settle(window, .1)
+            return asked
+
+        assert pick(one, Qt.Key.Key_Q).text() == "Q" and scene.part_items[one].trigger_keys == {"pressed": "Q"}
+        assert window.view.hasFocus(), "The map takes the keys at once"
+        assert "Q" in scene.part_items[one].with_key("pressed") and not scene.part_items[two].with_key("pressed")
+        turned = scene.part_items[two].rotation()
+        pick(two, Qt.Key.Key_R, up=False)
+        press(Qt.Key.Key_R, repeat=True)
+        release(Qt.Key.Key_R)
+        assert scene.part_items[two].rotation() == turned, "The key that somebody chooses also turned the part"
+        press(Qt.Key.Key_R)
+        release(Qt.Key.Key_R)
+        assert scene.part_items[two].rotation() == (turned + 45) % 360, "R no longer turns a part"
+
+        questions = []
+
+        def answer(name):
+            def answered(box):
+                questions.append((box.text(), box.informativeText()))
+                next(button for button in box.buttons() if button.text() == name).click()
+            return patch.object(QMessageBox, "exec", answered)
+
+        with answer("Cancel"):
+            assert pick(two, Qt.Key.Key_Q).text() == "R"
+        assert len(questions) == 1 and one in questions[0][0] and two in questions[0][1], questions
+        assert scene.part_items[one].trigger_keys == {"pressed": "Q"} and scene.part_items[two].trigger_keys == {"pressed": "R"}
+        with answer("Move the key"):
+            assert pick(two, Qt.Key.Key_Q).text() == "Q"
+        assert not scene.part_items[one].trigger_keys and scene.part_items[two].trigger_keys == {"pressed": "Q"}
+        window._undo_edit()
+        scene = window.scene
+        assert scene.part_items[one].trigger_keys == {"pressed": "Q"} and scene.part_items[two].trigger_keys == {"pressed": "R"}, "Undo"
+        window._redo_edit()
+        scene = window.scene
+        assert not scene.part_items[one].trigger_keys and scene.part_items[two].trigger_keys == {"pressed": "Q"}, "Redo"
+        with answer(""):  # the same key again, and a free one, ask nothing
+            pick(two, Qt.Key.Key_Q)
+            pick(one, Qt.Key.Key_Space)
+        assert scene.part_items[one].trigger_keys == {"pressed": "Space"}
+        pick(one, Qt.Key.Key_Escape)
+        assert scene.part_items[one].trigger_keys == {"pressed": "Space"}, "Escape leaves the key"
+        with patch.object(window, "_toggle_run") as run:
+            asked = pick(one, Qt.Key.Key_F5)
+            assert asked.waits and not run.called and scene.part_items[one].trigger_keys == {"pressed": "Space"}, "F5 is the app's own"
+        pick(one, Qt.Key.Key_Backspace)
+        assert not scene.part_items[one].trigger_keys and one in scene.part_items, "Backspace takes the key, not the part"
+
+        pick(keypad, Qt.Key.Key_5, "Key for key 5")
+        pick(dip, Qt.Key.Key_Left, "Key for switch 6")
+        pick(remote, Qt.Key.Key_Plus, "Key for key VOL+")
+        pick(supply, Qt.Key.Key_F2, "Output key")
+        window._refresh_board_panel()
+        window._board_panel.findChild(KeyField).chosen.emit("0")
+        assert scene.board.trigger_keys == {"RESET": "0"}
+        window._copy_parts()
+        window._paste_parts()
+        assert sum(bool(item.trigger_keys) for item in scene.part_items.values()) == 5, "A copy has no key of its own"
+
+        settle(window, .1)
+        with TemporaryDirectory() as folder:
+            root = save_as(window, folder, "Keys")
+            assert not window._unsaved()
+            data = json.loads(next(root.glob("*.mcusim")).read_text(encoding="utf-8"))
+            rows = {row["id"]: row.get("keys") for row in (*data["parts"], *data["boards"])}
+            assert {uid: keys for uid, keys in rows.items() if keys} == {two: {"pressed": "Q"}, keypad: {"5": "5"}, dip: {"s6": "Left"},
+                                                                         remote: {"VOL+": "+"}, supply: {"enabled": "F2"}, MCU: {"RESET": "0"}}, rows
+            window.trigger_keys.give(two, "pressed", "")
+            assert window._unsaved()
+            opened = schematic.restore_circuit(data)
+            assert opened.part_items[dip].trigger_keys == {"s6": "Left"} and opened.board.trigger_keys == {"RESET": "0"}
+            part = next(row for row in data["parts"] if row["id"] == one)
+            part["keys"] = {"pressed": "5"}
+            assert "5" not in schematic.restore_circuit(data).part_items[keypad].trigger_keys.values(), "Two parts have one key"
+            for wrong in ({"pressed": "q"}, {"pressed": ""}, {"pressed": 5}, {"other": "Q"}, ["Q"], {"pressed": "F5"}, {"pressed": "Ctrl"}):
+                part["keys"] = wrong
+                try:
+                    schematic.restore_circuit(data)
+                except ValueError:
+                    continue
+                raise AssertionError(f"A project with the keys {wrong!r} opened")
+        assert [key_from(name) for name in ("q", "space", "Ä", "ß", " ", "\n", "F5", "f6", "#")] == ["Q", "Space", "Ä", "", "", "", "", "F6", "#"]
+    finally:
+        close_fixture(window)
+
+
+def check_trigger_keys(app) -> None:
+    """While the circuit runs, a key holds its button as long as it is down, flips its switch once, and leaves a person who types alone."""
+    window = ghost_window()
+    press, release = keyboard(window)
+    try:
+        scene, keys = window.scene, window.trigger_keys
+        window._set_usb_enabled(MCU, True)
+        button, other = window._add_part("button", QPointF(0, 700)), window._add_part("button", QPointF(100, 700))
+        slide, dip = window._add_part("slide-switch", QPointF(200, 700)), window._add_part("dip-spst-4", QPointF(320, 700))
+        keypad, remote = window._add_part("keypad-4x4", QPointF(450, 700)), window._add_part("ir-remote", QPointF(700, 700))
+        supply = window._add_part("dc-supply", QPointF(900, 700))
+        for uid, name, key in ((button, "pressed", "Q"), (other, "pressed", "!"), (slide, "position", "W"), (dip, "s2", "E"), (keypad, "5", "5"), (keypad, "D", "D"),
+                               (remote, "PLAY", "Space"), (remote, "0", "0"), (supply, "enabled", "F2"), (MCU, "RESET", "Up")):
+            keys.give(uid, name, key)
+        part = {uid: item.part for uid, item in scene.part_items.items()}
+        turned = scene.part_items[button].rotation()
+        window.view.setFocus()
+        for key in (Qt.Key.Key_Q, Qt.Key.Key_W):
+            press(key)
+            release(key)
+        settle(window, .1)
+        assert not part[button].is_down and part[slide].props["position"] == "left", "Keys work only in a run"
+        saved = window._circuit_snapshot()
+
+        window._play_btn.setFocus()
+        with patch.object(window, "_request_run"):
+            window._play_btn.click()
+        assert window.view.hasFocus(), "After Play the keys belong to the map"
+        assert window._load_firmware(str(Path(__file__).parent / "sketches" / "io.hex")) and window._circuit_on
+        scale = window.view.transform().m11()
+
+        def look():
+            settle(window, .1)
+            return part[button].is_down, part[other].is_down, part[keypad].down, part[remote].key
+
+        idle = False, False, (), ""
+        assert look() == idle
+        press(Qt.Key.Key_Q)
+        assert look() == (True, False, (), "") and scene.part_items[button]._last_state["pressed"], "It looks pressed, too"
+        for _ in range(3):
+            press(Qt.Key.Key_Q, repeat=True)
+            release(Qt.Key.Key_Q, repeat=True)
+        assert look()[0], "A key that repeats lets go"
+        press(Qt.Key.Key_5)
+        press(Qt.Key.Key_D)
+        assert look() == (True, False, ("5", "D"), ""), "Several keys at once"
+        release(Qt.Key.Key_5)
+        release(Qt.Key.Key_Q)
+        assert look() == (False, False, ("D",), "")
+        release(Qt.Key.Key_D)
+        press(Qt.Key.Key_Q, Qt.KeyboardModifier.ShiftModifier)
+        assert look()[0], "Q is Q with Shift"
+        release(Qt.Key.Key_Q)
+        press(Qt.Key.Key_Exclam, Qt.KeyboardModifier.ShiftModifier, code=10)
+        assert look() == (False, True, (), "")
+        release(Qt.Key.Key_1, code=10)  # Shift came up first, so the same key has another name now
+        assert look() == idle
+        press(Qt.Key.Key_Q, Qt.KeyboardModifier.ControlModifier)
+        release(Qt.Key.Key_Q)
+        assert look() == idle, "Ctrl+Q is no Q"
+
+        for expected in ("right", "left"):
+            press(Qt.Key.Key_W)
+            press(Qt.Key.Key_W, repeat=True)
+            release(Qt.Key.Key_W)
+            settle(window, .1)
+            assert part[slide].props["position"] == expected, "One press moves a switch once"
+        press(Qt.Key.Key_E)
+        release(Qt.Key.Key_E)
+        press(Qt.Key.Key_F2)
+        release(Qt.Key.Key_F2)
+        settle(window, .1)
+        assert part[dip].state()["on"] == (False, True, False, False) and not part[supply].props["enabled"]
+
+        press(Qt.Key.Key_Space)
+        assert look()[3] == "PLAY" and window._pause_btn.isEnabled()
+        press(Qt.Key.Key_0)
+        release(Qt.Key.Key_Space)
+        assert look()[3] == "0" and window.view.transform().m11() == scale, "A key of a button does not zoom the map as well"
+        release(Qt.Key.Key_0)
+        assert look() == idle
+        press(Qt.Key.Key_Up)
+        settle(window, .1)
+        assert scene.board.reset_pressed and window.engine.reset_held
+        release(Qt.Key.Key_Up)
+        settle(window, .1)
+        assert not scene.board.reset_pressed and not window.engine.reset_held
+
+        # A click on the map holds the button as well, and a right click keeps it down until the key takes it over.
+        window.engine.hold(button, True)
+        assert look()[0]
+        press(Qt.Key.Key_Q)
+        release(Qt.Key.Key_Q)
+        assert look() == idle
+
+        # Whoever types keeps the keys: the code, the line to the board, a number, the search in the library, the assistant, the schematic.
+        window._open_page(window._sketch_pages)
+        editor = window.sketch_panel.editor
+        fields = [window._serial_pages.currentWidget().findChild(QLineEdit), window._board_panel.own, window.palette.findChild(QLineEdit), editor]
+        for field in fields:
+            assert field is not None
+            with patch.object(QApplication, "focusWidget", return_value=field):
+                press(Qt.Key.Key_Q)
+                assert look() == idle, f"A key pressed a button while somebody typed in {type(field).__name__}"
+                release(Qt.Key.Key_Q)
+        for page in (window.assistant, window._schematic_tab):
+            inside = next(child for child in page.children() if child.isWidgetType())
+            with patch.object(QApplication, "focusWidget", return_value=inside):
+                press(Qt.Key.Key_Q)
+                assert look() == idle, page
+                release(Qt.Key.Key_Q)
+        output = window._serial_pages.currentWidget().view
+        with patch.object(QApplication, "focusWidget", return_value=output):  # nobody can type there
+            press(Qt.Key.Key_Q)
+            assert look()[0]
+            release(Qt.Key.Key_Q)
+
+        press(Qt.Key.Key_Q)
+        press(Qt.Key.Key_5)
+        assert look()[0]
+        app.sendEvent(window.windowHandle(), QEvent(QEvent.Type.FocusOut))  # another window comes to the front with the keys down
+        assert look() == idle, "A button stays down when its window loses the keyboard"
+        release(Qt.Key.Key_Q)
+
+        press(Qt.Key.Key_Q)
+        press(Qt.Key.Key_Up)
+        assert look()[0]
+        window._stop_simulation()
+        assert look() == idle and not scene.board.reset_pressed, "Stop leaves a button down"
+        scene.part_items[button].setSelected(True)
+        release(Qt.Key.Key_Q)
+        release(Qt.Key.Key_Up)
+        assert scene.part_items[button].rotation() == turned
+        window._set_supply_control(supply, "enabled", True)
+        window._set_supply_control(dip, "s2", False)
+        assert window._circuit_snapshot() == saved, "Only the switches that somebody flipped have changed"
+    finally:
+        close_fixture(window)
+
+
 def check_text(app) -> None:
     """Words on the map: typed right after they are placed, saved and undone like a part, and no part of the circuit."""
     window = ghost_window()
@@ -4376,7 +4650,7 @@ CHECKS = (
     check_supply_controls,
     check_sensor_controls,
     check_new_instruments,
-    check_added_parts, check_buzzers, check_keypads, check_text,
+    check_added_parts, check_buzzers, check_keypads, check_choosing_keys, check_trigger_keys, check_text,
     check_trimmers,
     check_map_layout,
     check_own_current,

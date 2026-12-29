@@ -31,16 +31,24 @@ def key_areas(part_class) -> dict:
 class KeypadItem(ModuleItem):
     LETS_GO = {"key": ""}
 
+    @property
+    def KEYS_ACROSS(self) -> int:  # noqa: N802
+        return len(self.part.KEYS[0])
+
     def handle_at(self, local):
         return next((key for key, area in key_areas(type(self.part)).items() if area.contains(local)), None) if self.part.live else None
 
     hold_at = handle_at
+
+    def controls(self):
+        return {key: f"key {key}" for key in key_areas(type(self.part))}
 
     def settings_at(self, handle, local):
         return {"key": handle}
 
     def hoverMoveEvent(self, event):
         super().hoverMoveEvent(event)
+        self.setToolTip(self.with_key(self.handle_at(event.pos())))
         if self.handle_at(event.pos()):
             self.setCursor(Qt.CursorShape.PointingHandCursor)
         else:

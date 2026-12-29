@@ -181,6 +181,19 @@ def check_session(app, folder) -> None:
         window.engine.set_live(False)
         window.engine.part(keys).hold(False)
         window.scene.set_editable(True)
+
+        # A key of the person's keyboard for a button or a switch. One in use only moves when that is said.
+        button = sim("add", "button", "900", "1300").split()[0]
+        assert "no key" in sim("key", button) and sim("key", button, "q").endswith(": Q") and sim("key", f"{micro}.a", "Space").endswith("button A: Space")
+        assert f"already works Pushbutton · {button}" in sim("key", f"{keys}.5", "Q", ok=False)
+        assert sim("key", f"{keys}.5", "Q", "move").endswith("key 5: Q") and "no key" in sim("key", button)
+        assert len(sim("key", keys).splitlines()) == 16 and "keys 5:Q" in sim("circuit")
+        assert "cannot be used" in sim("key", button, "F5", ok=False) and "such as" in sim("key", keys, "W", ok=False)
+        assert "no button" in sim("key", sim("add", "led", "1200", "1300").split()[0], "W", ok=False)
+        assert "no key" in sim("key", f"{keys}.5", "none") and "keys 5" not in sim("circuit")
+        sim("undo")
+        assert "keys 5:Q" in sim("circuit")
+        sim("delete", button, next(uid for uid, item in window.scene.part_items.items() if item.part.KIND == "led"))
         sim("delete", micro, keys)
         # A sketch in each language of the board, by one word.
         assert f"sketches/Plain/Plain.c runs on {board}" in sim("sketch", board, "new", "Plain", "c")

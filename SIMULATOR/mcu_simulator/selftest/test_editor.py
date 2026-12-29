@@ -163,6 +163,21 @@ def check_monaco(app) -> None:
                 break
         assert text() == "", "Every step can be undone"
 
+        # A key that works a button of the running circuit is only a letter for whoever writes code, until the map has the keyboard.
+        button = window.engine.part(window._add_part("button", QPointF(0, 900)))
+        window.trigger_keys.give(button.id, "pressed", "Q")
+        for page in (window.view, editor):
+            page.setFocus()
+            QTest.qWait(50)
+            with patch.object(MainWindow, "_circuit_on", True):
+                QTest.keyPress(window.windowHandle(), Qt.Key.Key_Q)
+                QTest.qWait(100)
+                assert button.is_down == (page is window.view), page
+                QTest.keyRelease(window.windowHandle(), Qt.Key.Key_Q)
+                QTest.qWait(100)
+                assert not button.is_down and text() == ("" if page is window.view else "q"), text()
+        window._delete_part(button.id)
+
         # Words are colored in the simulator's own groups, and the common ones are suggested.
         editor.setPlainText("Servo s; // hi\nvoid setup() { if (HIGH) delay(5); }\n")
         until(lambda: script("editorInstance.getValue()").startswith("Servo"), what="the new text")

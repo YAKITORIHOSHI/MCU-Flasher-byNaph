@@ -285,6 +285,7 @@ class PartsPanel(QWidget):
         self._marked: tuple = ()
         self._editable = True
         self.board_title = str  # the window's name for a board
+        self.keys_of = None  # makes the fields for the keys of a part's buttons and switches
         self.scroll.setWidget(self._holder)
         # QScrollArea::setWidget turns autoFillBackground on; keep the glass visible.
         theme.no_background(self._holder)
@@ -320,6 +321,9 @@ class PartsPanel(QWidget):
                 self._lay.addWidget(label)
             for part in parts:
                 self.cards[part.id] = card = self._make_card(part)
+                if self.keys_of is not None and (keys := self.keys_of(part.id)) is not None:
+                    card.layout().addWidget(keys)
+                    self._updaters.append(keys.refresh)
                 if "show_control" in part.props:
                     self._add_show_control(card, part)
                 if part.terminals() and not part.ONLY_JOINS and not isinstance(part, (MultimeterPart, OscilloscopePart, *WIRELESS)):

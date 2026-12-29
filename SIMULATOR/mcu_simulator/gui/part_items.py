@@ -450,12 +450,17 @@ class PirItem(Trimmed, FieldItem):
 
 class SlideSwitchItem(ModuleItem):
     def click_settings(self, local):
-        right = self.part.props["position"] == "right"
-        return {"position": "left" if right else "right"} if QRectF(14, 4, 52, 23).contains(local) else {}
+        return self.flip("position") if QRectF(14, 4, 52, 23).contains(local) else {}
+
+    def controls(self):
+        return {"position": ""}
+
+    def flip(self, name):
+        return {"position": "left" if self.part.props["position"] == "right" else "right"}
 
     def hoverMoveEvent(self, event):
         super().hoverMoveEvent(event)
-        self.setToolTip("Click to move the slider" if self.click_settings(event.pos()) else "")
+        self.setToolTip(self.with_key("position", "Click to move the slider") if self.click_settings(event.pos()) else "")
 
     def draw_body(self, painter, rect):
         super().draw_body(painter, rect)
@@ -481,6 +486,13 @@ class RemoteItem(LooseItem):
 
     def handle_at(self, local):
         return next((name for name, area in self.keys().items() if area.contains(local)), None) if self.part.live else None
+
+    def controls(self):
+        return {name: f"key {name}" for name in KEYS}
+
+    def hoverMoveEvent(self, event):
+        super().hoverMoveEvent(event)
+        self.setToolTip(self.with_key(self.handle_at(event.pos())))
 
     def settings_at(self, handle, local):
         return {"key": handle}
@@ -730,7 +742,7 @@ class GeneratorItem(DialItem, LooseItem):
 
     def click_settings(self, local):
         if self.SWITCH.contains(local):
-            return {"enabled": not self.part.props["enabled"]}
+            return self.flip("enabled")
         return next(({"waveform": name} for name, area in self.WAVES.items() if area.contains(local)), {})
 
     def hoverMoveEvent(self, event):
@@ -738,7 +750,8 @@ class GeneratorItem(DialItem, LooseItem):
         if settings := self.click_settings(event.pos()):
             self.setCursor(Qt.CursorShape.PointingHandCursor)
             name, value = next(iter(settings.items()))
-            self.setToolTip(f"{value.capitalize()} wave" if name == "waveform" else "Turn output on" if value else "Turn output off")
+            self.setToolTip(f"{value.capitalize()} wave" if name == "waveform" else
+                            self.with_key("enabled", "Turn output on" if value else "Turn output off"))
 
     def draw_body(self, painter, rect):
         super().draw_body(painter, rect)

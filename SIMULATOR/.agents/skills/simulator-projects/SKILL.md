@@ -67,6 +67,10 @@ MCU Flasher can have an original open, or a sketch inside the project. `../main/
 - **A new field:** make it optional when reading, and write it only when it differs from the default.
 - **A new layout that an older app would misread:** raise the version and keep reading the older ones.
 
+## Trigger keys
+
+A part or board with keys of the keyboard has a field `keys`, such as `{"pressed": "Q"}`: the names of its `gui/canvas_items.py::Keyed.controls`, each with a name from `gui/trigger_keys.py::key_from`. `gui/schematic.py::_read_keys` checks them, and the first of two controls with the same key keeps it. Without keys there is no field, and an app from before leaves it alone.
+
 ## A file is not trusted
 
 A project can come from anyone. Every value is checked for type, range and size before use, and a bad file gives a plain message and leaves the open project as it was. See `gui/schematic.py::_valid_property`, `gui/schematic.py::FILE_LIMIT` and `gui/schematic.py::TRACE_POINT_LIMIT`. Check new fields the same way. Never run or evaluate anything from a file.

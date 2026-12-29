@@ -24,6 +24,7 @@ Run `{sim} COMMAND` from the project folder. It prints the answer, and ends with
 | Give a board code | edit its file in `sketches/`, `sketch` |
 | Compile and run | `upload [BOARD]`, `play`, `pause`, `stop`, `reset`, `wait`, `log` |
 | Act as the person's hand | `press`, `hold`, `release`, `phone`, `set` on a sensor, knob or meter while it runs |
+| Let the person work buttons and switches with their keyboard while it runs | `key BUTTON Q`, `key DIP.s2 W`, `key KEYPAD.5 5` |
 | Read what happens | `inspect`, `serial`, `send`, `baud` |
 | Keep the work | `save` |
 
