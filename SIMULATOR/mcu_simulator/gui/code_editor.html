@@ -117,6 +117,30 @@
     return {suggestions};
   }
 
+  // MicroPython: the words of the language and its boards, and every name in the file. After a dot only members.
+  const PYTHON = ("and as assert break class continue def del elif else except finally for from global if import in is lambda not or "
+    + "pass raise return try while with yield True False None abs bytearray bytes dict enumerate float hex int len list map max min "
+    + "open ord print range round set sorted str sum tuple zip bluetooth machine math microbit neopixel network random socket time "
+    + "ADC I2C NeoPixel Pin PWM RTC SPI SoftI2C SoftSPI Timer UART WDT WLAN "
+    + "Image accelerometer button_a button_b compass display music pin0 pin1 pin2 radio sleep speech temperature uart").split(" ");
+  const MEMBERS = ("IN OUT PULL_UP PULL_DOWN IRQ_FALLING IRQ_RISING value on off toggle irq init deinit freq duty duty_u16 duty_ns "
+    + "read read_u16 read_uv atten width write any readline readinto scan readfrom readfrom_mem writeto writeto_mem fill "
+    + "sleep sleep_ms sleep_us ticks_ms ticks_us ticks_diff STA_IF AP_IF active connect isconnected ifconfig config "
+    + "append format join split strip encode decode bind listen accept send recv close settimeout "
+    + "show scroll clear set_pixel get_pixel is_pressed was_pressed get_presses read_digital write_digital read_analog "
+    + "write_analog set_analog_period get_x get_y get_z heading play pitch receive").split(" ");
+
+  function pythonNames(model, position) {
+    const before = model.getLineContent(position.lineNumber).slice(0, position.column - 1);
+    if (/#|"[^"]*$|'[^']*$/.test(before.replace(/"[^"]*"|'[^']*'/g, ""))) return {suggestions: []};
+    const typed = before.match(/\w*$/)[0], member = /\.\w*$/.test(before);
+    const range = new monaco.Range(position.lineNumber, position.column - typed.length, position.lineNumber, position.column);
+    const kinds = monaco.languages.CompletionItemKind, known = new Set(member ? MEMBERS : PYTHON);
+    const own = (model.getValue().match(member ? /\.[A-Za-z_]\w{2,}/g : /[A-Za-z_]\w{2,}/g) || []).map(name => name.replace(".", ""));
+    return {suggestions: [...new Set([...known, ...own])].filter(name => known.has(name) || name !== typed).map(name => (
+      {label: name, insertText: name, range, kind: !known.has(name) ? kinds.Text : member ? kinds.Method : kinds.Keyword}))};
+  }
+
   async function arduino(words) {
     // The bundled C++ grammar, with the simulator's own word groups so both of its editors color alike.
     const cpp = await monaco.languages.getLanguages().find(language => language.id === "cpp").loader();
@@ -137,6 +161,7 @@
       onEnterRules: [{beforeText: opens, afterText: /^\s*\}/, action: {indentAction: indent.IndentOutdent}},
                      {beforeText: opens, action: {indentAction: indent.Indent}}]});
     monaco.languages.registerCompletionItemProvider("arduino", {triggerCharacters: ["."], provideCompletionItems: completions});
+    monaco.languages.registerCompletionItemProvider("python", {triggerCharacters: ["."], provideCompletionItems: pythonNames});
   }
 
   const sim = window.sim = {

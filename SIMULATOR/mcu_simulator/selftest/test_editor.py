@@ -19,7 +19,9 @@ from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QMessageBox
 
 from gui import theme
+from gui.board_sketches import change_language
 from gui.code_editor import CodeEditor, monaco_available
+from gui.languages import MICROPYTHON
 from gui.main_window import MainWindow
 from gui.projects import SaveProject, new_project
 
@@ -209,6 +211,21 @@ def check_monaco(app) -> None:
         QTest.keyClick(keys(), Qt.Key.Key_Z, CTRL)
         QTest.keyClick(keys(), Qt.Key.Key_Z, CTRL)
         assert not text().startswith("//2"), "The undo steps stay with the board"
+
+        # MicroPython has its own indents, colors and names.
+        change_language(window, second, MICROPYTHON)
+        other = window.sketch_panel.editor
+        until(lambda: other.in_monaco and script("editorInstance.getModel().getLanguageId()") == "python", what="the Python sketch")
+        other.setPlainText("")
+        until(lambda: script("editorInstance.getValue()") == "", what="an empty Python sketch")
+        other.setFocus()
+        until(lambda: script("editorInstance.hasTextFocus()"), what="the focus on the Python sketch")
+        write("while Tr")
+        until(lambda: any("True" in (row or "") for row in script(suggested)), 5, "Python suggestions")
+        write(ENTER, ":", ENTER, "pin.val")
+        until(lambda: any("value" in (row or "") for row in script(suggested)), 5, "the members")
+        write(ENTER, "(1", ")")
+        assert text() == "while True:\n    pin.value(1)", text()
 
         for mode in ("light", "default"):
             window._theme_toggle.set_mode(mode)

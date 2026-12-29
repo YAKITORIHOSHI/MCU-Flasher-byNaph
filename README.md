@@ -309,7 +309,8 @@ tools the main app prepared. See [Lite's guide](LITE-MODE/README.md).
 
 ### MCU Simulator (beta)
 
-**MCU Simulator** runs Arduino sketches on a circuit you draw, without a board.
+**MCU Simulator** runs Arduino C++, plain C, MicroPython and micro:bit sketches on a
+circuit you draw, without a board.
 Open `SIMULATOR/WINDOWS.exe`, `SIMULATOR/UBUNTU`, `SIMULATOR/LINUX_MINT` or
 `SIMULATOR/FEDORA` (AMD64 only). Its own setup installs what it needs. A circuit is a
 project folder of its own, with a sketch for each board. Your sketches from the

@@ -1,6 +1,8 @@
 # MCU Simulator BETA
 
-Draw a circuit, write the Arduino sketch for each board in it, and press **Play**. The simulator runs the sketch on an emulated **Arduino Uno**, **ESP32 DevKit V1**, **ESP32 DevKitC V4**, **ESP32-S3**, **ESP32-C3** or **micro:bit**, or on a bare **ATtiny85**, **ATtiny45** or **ATtiny25**, and the parts behave as they would on a bench: they dim, stall or burn out when they are wired or powered wrongly.
+Draw a circuit, write the sketch for each board in it, and press **Play**. The simulator runs it on an emulated **Arduino Uno**, **ESP32 DevKit V1**, **ESP32 DevKitC V4**, **ESP32-S3**, **ESP32-C3** or **micro:bit**, or on a bare **ATtiny85**, **ATtiny45** or **ATtiny25**, and the parts behave as they would on a bench: they dim, stall or burn out when they are wired or powered wrongly.
+
+Each board takes the languages that it takes on a real bench: Arduino C++ everywhere, **MicroPython** on the ESP32 boards and the micro:bit, plain **C** on the Uno and the ATtiny, and the **micro:bit's own C++**.
 
 It comes with MCU Flasher and runs the same sketches.
 
@@ -39,18 +41,18 @@ SIMULATOR/run.sh --setup esp32                          # only set up, with the 
 
 ## Projects
 
-A project is a folder with the circuit and one **Standard Arduino C++** sketch project for each board:
+A project is a folder with the circuit and one sketch project for each board:
 
 ```text
 Two Boards/
   Two Boards.mcusim
   sketches/
     Sender/Sender.ino
-    Receiver/Receiver.ino
+    Receiver/main.py
 ```
 
 - **New** creates a project with an empty circuit. **Ghost Sketch** is a temporary one, and saving it asks for a folder.
-- **Existing** opens a project, or an Arduino sketch, which is copied into a new project. **Recent** and **Open windows** go back to a project. **Cloud** has two sections: your simulator projects, with every board's sketch, and the sketches of your MCU Flasher account.
+- **Existing** opens a project, or a sketch in any of the languages below, which is copied into a new project. **Recent** and **Open windows** go back to a project. **Cloud** has two sections: your simulator projects, with every board's sketch, and the sketches of your MCU Flasher account.
 - **Cloud** in the top bar is about the open project: upload it once, then push your changes, pull newer ones or go back to an older version. Downloaded projects are in `Cloud/SIMULATOR`, and MCU Flasher's sketches in `Cloud/SKETCH`.
 - Saving a new project starts in your Documents folder.
 - When you delete a board, the Simulator asks whether to keep its sketch. A kept one stays in the menu above the code, for another board.
@@ -58,6 +60,21 @@ Two Boards/
 - Projects from before still open. Saving one puts its sketches into folders.
 
 A sketch of MCU Flasher opens here as a copy, and the copy follows when you save newer code there. For a real board, open the board's folder under `sketches` in MCU Flasher.
+
+## Languages
+
+The second menu above the code chooses the language of a board's sketch. If the sketch already has code of yours, it stays in the project, and the board gets a new sketch in the other language.
+
+| Language | Boards | Main file |
+| --- | --- | --- |
+| **Arduino C++** | All | `Name.ino` with `setup()` and `loop()` |
+| **Arduino C**, which is plain C | Arduino Uno, ATtiny85, 45 and 25 | `Name.c` with `main()` and `avr/io.h`, as avr-gcc builds it |
+| **MicroPython** | ESP32 boards, micro:bit | `main.py` |
+| **micro:bit C++** | micro:bit | `Name.ino` that includes `MicroBit.h` and has a `main()` |
+
+**MicroPython** needs no compiler, so Play starts at once. The ESP32 boards run MicroPython 1.29 and the micro:bit the maker's own 1.1.1. Other `.py` files beside `main.py` can be imported, and an ESP32 also gets the files of the `data` folder, in `/data`. Errors show in **Serial**, with their line. There **Stop** interrupts the program and gives the `>>>` prompt, where you can type Python, and **Restart** starts `main.py` again. WiFi, web servers, Bluetooth Low Energy, I²C, SPI, PWM, NeoPixels and the ADC work as they do in Arduino C++.
+
+**micro:bit C++** uses the board's own runtime, Lancaster University's DAL: `MicroBit uBit;`, `uBit.init()`, then `uBit.display`, `uBit.io`, `uBit.radio` and the rest. CODAL is the runtime of version 2 of the board, which the simulator does not have.
 
 ## Build a circuit
 
@@ -92,7 +109,7 @@ Parts, ESP32 boards, the ATtiny and the micro:bit's breakout also stand in a bre
 
 - **Play** first compiles only the sketches that changed. **Compile & Upload** loads one board and leaves the others running.
 - **Stop** ends the simulation, so that you can change the circuit. **Reset** repairs broken parts and boards, restarts them with the code they have, and clears the Build Console and Serial Monitor of every board.
-- **Sketch** opens every file of the project: `.ino`, `.c`, `.cpp`, `.h`, `.hpp`, `.md` with a preview, `.txt`, `.html`, `.css` and `.js`. The web files come after a divider.
+- **Sketch** opens every file of the project: `.ino`, `.c`, `.cpp`, `.h`, `.hpp`, or `.py` for MicroPython, then `.md` with a preview, `.txt`, `.html`, `.css` and `.js`. The web files come after a divider.
 - The small red key beside those tabs opens MCU Flasher's Secret Keys. A sketch uses a key by its name, as it does there.
 - **Build** has the board's Build Console. The card at the lower left of the map lists how the build of every board went.
 - Click a part to see its card at the top right of the map: what it does now, its controls and its settings.
@@ -254,9 +271,9 @@ The ATtiny runs at 16 MHz from its internal PLL, as ATTinyCore sets it up. For a
 
 ## micro:bit
 
-Place it alone, with wires on its pads 0, 1, 2, 3V and GND, or with its breakout, which has every pin. It is version 1 of the board, and it runs Arduino sketches. Pins 0 to 4 and 10 also measure with `analogRead`. The gray ones on the breakout are used by the board itself: 3, 4, 6, 7, 9 and 10 by the display, 5 and 11 by the buttons, and 19 and 20 are the I²C lines, where its motion sensor and compass answer. `SPI` works on 13, 14 and 15, and `Serial` goes over USB.
+Place it alone, with wires on its pads 0, 1, 2, 3V and GND, or with its breakout, which has every pin. It is version 1 of the board, and it runs Arduino C++, its own C++ and MicroPython. Pins 0 to 4 and 10 also measure with `analogRead`. The gray ones on the breakout are used by the board itself: 3, 4, 6, 7, 9 and 10 by the display, 5 and 11 by the buttons, and 19 and 20 are the I²C lines, where its motion sensor and compass answer. `SPI` works on 13, 14 and 15, and `Serial` goes over USB.
 
-While the simulation runs, press **A** and **B** on the board, or right-click one to keep it down. A sketch lights the display with Adafruit's microbit library, or by itself: rows 26 to 28 HIGH, columns 3, 4, 10, 23, 24, 25, 9, 7 and 6 LOW. Libraries that only know AVR chips, such as Servo, do not compile for it. Its radio, Bluetooth and MakeCode are not there.
+While the simulation runs, press **A** and **B** on the board, or right-click one to keep it down. `display.show()` in MicroPython and `uBit.display` in its own C++ light the display. An Arduino sketch does it with Adafruit's microbit library, or by itself: rows 26 to 28 HIGH, columns 3, 4, 10, 23, 24, 25, 9, 7 and 6 LOW. Arduino libraries that only know AVR chips, such as Servo, do not compile for it. Two micro:bits on the map hear each other's radio, with `import radio` or `uBit.radio`. Its Bluetooth and MakeCode are not there.
 
 [examples](examples/) has sketches and ESP32 images to try.
 
@@ -270,4 +287,4 @@ While the simulation runs, press **A** and **B** on the board, or right-click on
 
 Start with [AGENTS.md](AGENTS.md). It leads to a map of the code, the rules the simulator follows and the tests.
 
-Some of the component drawings come from [Wokwi Elements](https://github.com/wokwi/wokwi-elements) under the [MIT license](../src/assets/simulator_models/COMPONENTS/WOKWI-LICENSE). The ESP32 emulators are [Espressif's QEMU](https://github.com/espressif/qemu) under the GPL, built by [build-qemu.sh](build-qemu.sh) with [this change](esp32-gpio.patch).
+Some of the component drawings come from [Wokwi Elements](https://github.com/wokwi/wokwi-elements) under the [MIT license](../src/assets/simulator_models/COMPONENTS/WOKWI-LICENSE). The ESP32 emulators are [Espressif's QEMU](https://github.com/espressif/qemu) under the GPL, built by [build-qemu.sh](build-qemu.sh) with [this change](esp32-gpio.patch). [MicroPython](https://github.com/micropython/micropython) for them is built by [build-micropython.sh](build-micropython.sh), and the micro:bit's [own runtime](https://github.com/lancaster-university/microbit-dal) by [build-microbit.sh](build-microbit.sh). Both are under the MIT license.

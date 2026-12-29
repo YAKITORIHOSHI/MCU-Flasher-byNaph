@@ -89,6 +89,20 @@ def test_shipped_files() -> None:
             patched = bundle.read("qemu/esp32-gpio.patch").replace(b"\r\n", b"\n")
         assert patched == (bootstrap.SIMULATOR / "esp32-gpio.patch").read_bytes().replace(b"\r\n", b"\n"), \
             f"Run build-qemu.sh {system}: the patch changed"
+    clean = lambda path: path.read_bytes().replace(b"\r\n", b"\n")
+    with zipfile.ZipFile(bootstrap.SIMULATOR / "prebuilt" / "micropython.zip") as bundle:
+        assert {"esp32.bin", "esp32s3.bin", "esp32c3.bin", "licenses/micropython.txt", "licenses/esp-idf.txt"} <= set(bundle.namelist())
+        board = sorted((bootstrap.SIMULATOR / "micropython").glob("*"), key=lambda path: path.name)
+        sources = b"".join(map(clean, (HERE / "esp32_link" / "link.c", HERE / "esp32_link" / "micropython.c", *board)))
+        assert bundle.read("sources.sha256").decode().strip() == hashlib.sha256(sources).hexdigest(), "Run build-micropython.sh"
+    with zipfile.ZipFile(bootstrap.MICROBIT_RUNTIME) as bundle:
+        names = set(bundle.namelist())
+        assert {"micropython/microbit.hex", "licenses/micropython.txt", "licenses/microbit-dal.txt"} <= names
+        dal, runtime = bootstrap.SIMULATOR / "microbit_dal", "dal/hardware/dal/1/"
+        shipped = {path: runtime + path.relative_to(dal / "platform").as_posix() for path in (dal / "platform").rglob("*.*") if path.is_file()}
+        shipped |= {path: f"{runtime}dal/include/{path.name}" for path in (dal / "stand-ins").glob("*.h")}
+        for path, name in shipped.items():
+            assert name in names and bundle.read(name).replace(b"\r\n", b"\n") == clean(path), f"Run build-microbit.sh: {path.name} changed"
     for name in ("WINDOWS.exe", "UBUNTU", "LINUX_MINT", "FEDORA", "run.sh"):
         path = bootstrap.SIMULATOR / name
         assert path.is_file() and (host.WINDOWS or os.access(path, os.X_OK)), name

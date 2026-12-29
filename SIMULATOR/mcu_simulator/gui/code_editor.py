@@ -353,7 +353,7 @@ class CodeEditor(QPlainTextEdit):
         if event.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter) and not event.modifiers():
             before = line[:column] if not chosen else line[:cursor.selectionStart() - cursor.block().position()]
             indent = before[:len(before) - len(before.lstrip())]
-            opened = before.rstrip().endswith("{")
+            opened = before.rstrip().endswith(":" if self.language == "python" else "{")
             cursor.beginEditBlock()
             cursor.insertText("\n" + indent + "    " * opened)
             if opened and after == "}" and not chosen:

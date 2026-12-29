@@ -4,6 +4,7 @@
 import os
 import sys
 import time
+from functools import partial
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
@@ -12,18 +13,22 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 os.environ.setdefault("MCU_SIM_EDITOR", "plain")
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
+from PySide6.QtCore import QPointF
 from PySide6.QtWidgets import QApplication, QInputDialog
 
 from gui import board_sketches, theme
+from gui.chip_programming import put_isp_sketch, steps
 from gui.languages import ARDUINO, C, MICROBIT_CPP, MICROBIT_PYTHON, MICROPYTHON, language_of, languages
 from gui.main_window import MainWindow
 from gui.projects import SaveProject, new_project, open_project
 from gui.sketch_project import Sketch, SketchFolder, belongs
 from gui.uno_sketch import new_sketch
 from sim import micropython
+from sim.avr.machine import UNO_RESET
 from sim.boards import CHIP_BOARDS
 from sim.esp32 import ESP_BOARDS
 from sim.firmware import FirmwareError
+from sim.isp import WIRES
 from sim.pinhub import MCU
 
 NATIVE = '''#include "MicroBit.h"
@@ -225,11 +230,89 @@ def check_builds(app, key) -> None:
         close(window)
 
 
+def check_chip(app) -> None:
+    """Plain C for an ATtiny, written over an Uno as on a bench."""
+    window = start(app, "uno")
+    chip = window._add_part("board:attiny85", QPointF(700, 0))
+    led, resistor = window._add_part("led"), window._add_part("resistor")
+    wires = [((MCU, str(pin)), (chip, UNO_RESET if leg is None else str(leg))) for _, pin, _, leg in WIRES]
+    wires += [((MCU, "5V"), (chip, "5V")), ((MCU, "GND"), (chip, "GND")), ((chip, "4"), (resistor, "1")), ((resistor, "2"), (led, "A")),
+              ((led, "K"), (chip, "GND"))]
+    for ends in wires:
+        assert window.scene.wire(*ends), ends
+    program, lit = window._programs[chip], lambda: window.engine.part(led).state()["brightness"] > 0
+    try:
+        put_isp_sketch(window, chip)
+        until(app, window._programs[MCU], lambda: all(done for done, _ in steps(window, chip)) and not window._compiling)
+        for language, text in ((C, TINY_C), (ARDUINO, "void setup() { pinMode(4, OUTPUT); }\nvoid loop() { digitalWrite(4, !digitalRead(4)); delay(150); }\n")):
+            began = time.monotonic()
+            program.sketch.set_sketch(Sketch(text, new_sketch(language, "Chip").name))
+            window._request_run([chip], upload=True)
+            until(app, program, lambda: program.compiled in ("programmed", "refused") and not window._compiling)
+            assert program.compiled == "programmed", program.sketch.console.toPlainText()
+            for state in (True, False, True):
+                until(app, program, lambda: lit() == state, 10)
+            print(f"attiny85: {language.label} runs, {time.monotonic() - began:.1f} s with its build and its upload over the Uno", flush=True)
+    finally:
+        close(window)
+
+
+def check_radio(app) -> None:
+    """Two micro:bits: one in MicroPython sends, the other in C++ answers with its own runtime. Then both in MicroPython."""
+    window = start(app, "microbit")
+    other = window._add_part("board:microbit", QPointF(700, 0))
+    first, second = window._programs[MCU], window._programs[other]
+    texts = lambda: (first.serial.view.toPlainText(), second.serial.view.toPlainText())
+    sender = """import radio
+from microbit import *
+radio.on()
+radio.config(group=7)
+while True:
+    radio.send("ping")
+    sleep(200)
+    got = radio.receive()
+    if got:
+        print("heard", got)
+"""
+    answers = """import radio
+radio.on()
+radio.config(group=7)
+while True:
+    if radio.receive() == "ping":
+        radio.send("pong")
+"""
+    native = """#include "MicroBit.h"
+MicroBit uBit;
+void on_data(MicroBitEvent) {
+    uBit.serial.printf("%d bytes\\r\\n", uBit.radio.datagram.recv().length());
+    uBit.radio.datagram.send("native pong");
+}
+int main() {
+    uBit.init();
+    uBit.messageBus.listen(MICROBIT_ID_RADIO, MICROBIT_RADIO_EVT_DATAGRAM, on_data);
+    uBit.radio.enable();
+    uBit.radio.setGroup(7);
+    release_fiber();
+}
+"""
+    try:
+        for name, code, heard in (("main.py", answers, lambda: "heard pong" in texts()[0]), ("Native.ino", native, lambda: " bytes" in texts()[1])):
+            first.sketch.set_sketch(Sketch(sender, "main.py", title="Sender"))
+            second.sketch.set_sketch(Sketch(code, name, title="Other"))
+            window._play_btn.click()
+            until(app, second, heard, 60)
+            window._stop_btn.click()
+            until(app, second, window._play_btn.isEnabled, 20)
+        print("microbit: two boards hear each other by radio, in MicroPython and in micro:bit C++")
+    finally:
+        close(window)
+
+
 if __name__ == "__main__":
     application = QApplication.instance() or QApplication([])
     if "--compile" in sys.argv:
-        for board in sys.argv[sys.argv.index("--compile") + 1:] or ("uno", "microbit", *ESP_BOARDS):
-            check_builds(application, board)
+        for board in sys.argv[sys.argv.index("--compile") + 1:] or ("uno", "attiny85", "microbit", "radio", *ESP_BOARDS):
+            {"attiny85": check_chip, "radio": check_radio}.get(board, partial(check_builds, key=board))(application)
     else:
         for check in (check_rules, check_switch):
             with TemporaryDirectory() as place:

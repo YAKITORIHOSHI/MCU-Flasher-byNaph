@@ -92,7 +92,10 @@ def test_numbers():
     for name in ("esp_wifi_init", "esp_wifi_set_ps", "esp_wifi_get_ps", "esp_wifi_set_storage", "esp_bt_controller_enable",
                  "esp_vhci_host_send_packet", "i2cWrite", "spiWriteByteNL", "spiTransferLong"):
         assert f"--wrap={name}" in wrapped, name
-    assert not any(name.endswith("_") for name in wrapped)
+    python = esp_link.linker_options(micropython=True).removeprefix("-Wl,").split(",")
+    for name in ("esp_wifi_init", "gpio_get_level", "i2c_master_transmit", "spi_device_polling_transmit", "mp_soft_spi_transfer"):
+        assert f"--wrap={name}" in python, name
+    assert not any(name.endswith("_") for name in (*wrapped, *python))
 
 
 def lease(board, name=b"Simulator", password=b"12345678"):

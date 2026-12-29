@@ -40,7 +40,7 @@ git -C "$work/protocols" checkout -q FETCH_HEAD
 export IDF_PATH="$work/esp-idf-v5.5.2" ESP_IDF_VERSION=5.5 ESP_ROM_ELF_DIR="$work/rom/" IDF_COMPONENT_MANAGER=0 IDF_PYTHON_ENV_PATH="$work/python"
 python3 -m venv "$work/python"
 grep -v component-manager "$IDF_PATH/tools/requirements/requirements.core.txt" > "$work/requirements.txt"
-"$work/python/bin/pip" -q install -r "$work/requirements.txt" 'idf-component-manager>=2.2' 'esptool<5'
+"$work/python/bin/pip" -q --disable-pip-version-check install -r "$work/requirements.txt" 'idf-component-manager>=2.2' 'esptool<5'
 export PATH="$work/python/bin:$work/xtensa-esp-elf/bin:$work/riscv32-esp-elf/bin:$work/esp32ulp-elf/bin:$IDF_PATH/tools:$PATH"
 
 source="$work/micropython-1.29.0"
@@ -64,7 +64,7 @@ for chip in esp32 esp32s3 esp32c3; do
     { cmake -G Ninja -S "$source/ports/esp32" -B "$work/$chip" -DPYTHON="$work/python/bin/python" -DPYTHON_DEPS_CHECKED=1 -DESP_PLATFORM=1 \
           -DMICROPY_BOARD=SIMULATOR -DMICROPY_BOARD_DIR="$simulator_dir/micropython" -DSIMULATOR_CHIP="$chip" \
           -DUSER_C_MODULES="$simulator_dir/micropython/micropython.cmake" -DSIMULATOR_WRAP="$wrap" \
-          -DEXTRA_COMPONENT_DIRS="$work/protocols/components" && cmake --build "$work/$chip" -j "$jobs"; } > "$work/log" 2>&1 ||
+          -DEXTRA_COMPONENT_DIRS="$work/protocols/components/mdns" && cmake --build "$work/$chip" -j "$jobs"; } > "$work/log" 2>&1 ||
         { grep -m 5 -E ' error|Error' "$work/log" || true; tail -n 20 "$work/log"; exit 1; }
     python3 - "$work/$chip" "$work/out/$chip.bin" <<'PYTHON'
 import json, pathlib, sys
@@ -78,6 +78,8 @@ done
 mkdir "$work/out/licenses"
 cp "$source/LICENSE" "$work/out/licenses/micropython.txt"
 cp "$IDF_PATH/LICENSE" "$work/out/licenses/esp-idf.txt"
+# What it was made of, so that a test can tell when it has to be made again.
+(cd "$simulator_dir" && cat mcu_simulator/esp32_link/{link,micropython}.c micropython/* | tr -d '\r' | sha256sum | cut -c 1-64) > "$work/out/sources.sha256"
 find "$work/out" -exec touch -h -d '2026-01-01 UTC' {} +
 target="$simulator_dir/prebuilt/micropython.zip"
 rm -f "$target"

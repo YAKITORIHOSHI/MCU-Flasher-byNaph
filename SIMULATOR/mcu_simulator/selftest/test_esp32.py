@@ -843,13 +843,15 @@ void loop() {
         window.close()
 
 
-def check_keypad(key: str, library: bool = False) -> None:
+def check_keypad(key: str, library: bool = False, python: bool = False) -> None:
     """A scan sets a column and reads the rows a microsecond later. It finds each key, two at once and no other, on every chip.
 
-    ``library`` takes the one named Keypad, if it is installed. Without it the sketch does the same steps by itself."""
+    ``library`` takes the one named Keypad, if it is installed. Without it the sketch does the same steps by itself, in
+    Arduino C++ or in MicroPython."""
     app, window = esp_window(key)
     from PySide6.QtCore import QPointF
 
+    from gui.sketch_project import Sketch
     from sim.pinhub import MCU
     rows, columns = ((0, 1, 3, 4), (5, 6, 7, 10)) if key == "esp32c3" else ((4, 5, 6, 7), (15, 16, 17, 18)) if key == "esp32s3" else ((13, 14, 27, 26), (25, 33, 32, 23))
     pad = window._add_part("keypad-4x4", QPointF(300, 0))
@@ -899,6 +901,28 @@ void loop() {
   delay(1);
 }
 '''))
+    if python:
+        program.sketch.set_sketch(Sketch(f"rows, columns = {rows}, {columns}\n" + '''
+from machine import Pin
+import time
+rows = [Pin(pin, Pin.IN, Pin.PULL_UP) for pin in rows]
+columns = [Pin(pin, Pin.IN) for pin in columns]
+before = None
+print("ready")
+while True:
+    down = ""
+    for row, keys in zip(rows, ("123A", "456B", "789C", "*0#D")):
+        for column, name in zip(columns, keys):
+            column.init(Pin.OUT, value=0)
+            if not row.value():
+                down += name
+            column.value(1)
+            column.init(Pin.IN)
+    if down != (before or ""):
+        print("down " + down + ".")
+        before = down
+    time.sleep_ms(1)
+''', "main.py", title="Keys"))
     shown = lambda: program.serial.view.toPlainText()
     part = window.engine.parts[pad]
 
@@ -937,7 +961,104 @@ void loop() {
         window._stop_btn.click()
         until(lambda: program.esp.state == "stopped")
         assert not part.down, "A stop lets every key up"
-        print(f"{ESP_BOARDS[key].label}: 16 keys of a keypad, two at once and a ghost" + ", with the library Keypad" * library)
+        print(f"{ESP_BOARDS[key].label}: 16 keys of a keypad, two at once and a ghost" + ", with the library Keypad" * library + ", in MicroPython" * python)
+    finally:
+        window._saved_schematic = window._circuit_snapshot()
+        window.close()
+
+
+PYTHON_PARTS = '''
+from machine import ADC, I2C, PWM, Pin, SDCard, SoftI2C, SoftSPI, SPI
+import framebuf, neopixel, os, sys, time
+
+for bus in (SoftI2C(sda=Pin(SDA), scl=Pin(SCL)), I2C(0, sda=Pin(SDA), scl=Pin(SCL), freq=400000)):
+    print("found", [hex(one) for one in bus.scan()])
+screen = bytearray(1025)
+picture = framebuf.FrameBuffer(memoryview(screen)[1:], 128, 64, framebuf.MONO_VLSB)
+screen[0] = 0x40
+for command in b"\\xae\\x20\\x00\\x8d\\x14\\xa1\\xc8\\xaf":
+    bus.writeto(0x3C, bytes((0x80, command)))
+picture.text("Hi", 0, 0)
+picture.fill_rect(100, 40, 20, 20, 1)
+bus.writeto(0x3C, screen)
+
+chosen, data, reset = Pin(CS, Pin.OUT, value=1), Pin(DC, Pin.OUT), Pin(RES, Pin.OUT, value=1)
+card_select = Pin(CARD, Pin.OUT, value=1)
+def tft(command, body=b"", answer=0):
+    chosen(0)
+    data(0)
+    spi.write(bytes((command,)))
+    data(1)
+    if body:
+        spi.write(body)
+    got = spi.read(answer) if answer else b""
+    chosen(1)
+    return got
+for spi in (SoftSPI(baudrate=500000, sck=Pin(SCK), mosi=Pin(MOSI), miso=Pin(MISO)),
+            SPI(1, baudrate=20000000, sck=Pin(SCK), mosi=Pin(MOSI), miso=Pin(MISO))):
+    print("screen", tft(0xD3, answer=4))
+tft(0x11)
+tft(0x3A, b"\\x55")
+tft(0x29)
+tft(0x2C, b"\\xf8\\x00\\x07\\xe0" + b"\\x00\\x1f" * 2000)
+
+strip = neopixel.NeoPixel(Pin(STRIP), 8)
+for at in range(8):
+    strip[at] = (at, 20 * at, 255 - at)
+strip.write()
+sensor = ADC(Pin(POT), atten=ADC.ATTN_11DB)
+servo = PWM(Pin(SERVO), freq=50, duty_ns=2000000)
+print("ready")
+while True:
+    print("volts", sensor.read_uv() // 1000)
+    time.sleep_ms(200)
+'''
+
+
+def check_python_parts(key: str) -> None:
+    """One MicroPython sketch with an OLED, a TFT, a NeoPixel strip, a potentiometer and a servo, on both kinds of bus."""
+    app, window = esp_window(key)
+    from PySide6.QtCore import QPointF
+
+    from gui.sketch_project import Sketch
+    from sim.pinhub import MCU
+    names = "SDA", "SCL", "SCK", "MOSI", "MISO", "CS", "DC", "RES", "CARD", "STRIP", "POT", "SERVO"
+    pins = dict(zip(names, (8, 9, 4, 6, 5, 7, 10, 3, 20, 1, 0, 21) if key == "esp32c3" else
+                    (8, 9, 12, 11, 13, 10, 14, 15, 16, 17, 4, 18) if key == "esp32s3" else (21, 22, 18, 23, 19, 5, 2, 4, 13, 25, 34, 26)))
+    if key == "esp32c3":  # 20 and 21 are the port that the test reads
+        pins |= {"CARD": 2, "SERVO": 2}
+    oled, screen, strip, pot, servo = (window._add_part(kind, QPointF(300 + 260 * (row % 2), 220 * row)) for row, kind in
+                                       enumerate(("oled", "tft-touch", "neopixel-strip-8", "pot", "servo")))
+    wires = [(pins["SDA"], oled, "SDA"), (pins["SCL"], oled, "SCL"), ("3V3", oled, "VCC"), ("GND", oled, "GND"),
+             (pins["SCK"], screen, "SCK"), (pins["MOSI"], screen, "MOSI"), (pins["MISO"], screen, "MISO"), (pins["CS"], screen, "CS"),
+             (pins["DC"], screen, "DC"), (pins["RES"], screen, "RESET"), ("3V3", screen, "VCC"), ("3V3", screen, "LED"), ("GND", screen, "GND"),
+             (pins["STRIP"], strip, "DIN"), ("GND", strip, "GND"), (pins["POT"], pot, "W"), ("3V3", pot, "VCC"), ("GND", pot, "GND"),
+             (pins["SERVO"], servo, "SIG"), ("GND", servo, "GND")]
+    volts = next(pad.name for pad in window.scene.board.pads() if pad.name in ("VIN", "5V"))
+    for pin, part, name in (*wires, (volts, strip, "VCC"), (volts, servo, "VCC")):
+        assert window.scene.wire((MCU, str(pin)), (part, name)), (pin, name)
+    program, parts = window._programs[MCU], window.engine.parts
+    program.sketch.set_sketch(Sketch("".join(f"{name} = {pin}\n" for name, pin in pins.items()) + PYTHON_PARTS, "main.py", title="Parts"))
+    shown = lambda: program.serial.view.toPlainText()
+
+    def until(condition, seconds=20):
+        deadline = time.monotonic() + seconds
+        while not condition():
+            assert time.monotonic() < deadline, (shown()[-1500:], program.sketch.console.toPlainText()[-1500:])
+            app.processEvents()
+            time.sleep(.005)
+
+    try:
+        window.engine.set_part_live(pot, "position", .5) if hasattr(window.engine, "set_part_live") else None
+        window._play_btn.click()
+        until(lambda: "ready" in shown(), 60)
+        assert shown().count("found ['0x3c']") == 2, shown()
+        assert shown().count("screen b'\\x00\\x00\\x93A'") == 2, shown()
+        until(lambda: parts[oled].display_on and parts[screen].display_on)
+        until(lambda: list(parts[screen].ram[:3]) == [0xF800, 0x07E0, 0x001F])
+        until(lambda: parts[servo].state()["powered"] and abs(parts[servo].state()["angle"] - 135) < 25)
+        until(lambda: "volts 1" in shown())
+        print(f"{ESP_BOARDS[key].label}: an OLED, a TFT, a strip, a potentiometer and a servo work in MicroPython", parts[strip].state())
     finally:
         window._saved_schematic = window._circuit_snapshot()
         window.close()
@@ -964,5 +1085,8 @@ if __name__ == "__main__":
         check_pixels(key)
     for key in (name for name in ESP_BOARDS if "--keypad" in sys.argv or f"--keypad={name}" in sys.argv):
         check_keypad(key, "--library" in sys.argv)
+    for key in (name for name in ESP_BOARDS if "--python" in sys.argv or f"--python={name}" in sys.argv):
+        check_keypad(key, python=True)
+        check_python_parts(key)
     for key in (name for name in ("esp32", "esp32s3") if "--web" in sys.argv or f"--web={name}" in sys.argv):
         check_web_page(key)

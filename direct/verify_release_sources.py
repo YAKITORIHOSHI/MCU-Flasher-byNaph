@@ -217,6 +217,7 @@ class ReleaseArchiveChecks(unittest.TestCase):
             'SIMULATOR/WINDOWS.exe': (ROOT / 'SIMULATOR/WINDOWS.exe').read_bytes(),
             **{f'SIMULATOR/{name}': lite_elf(62) for name in ('UBUNTU', 'LINUX_MINT', 'FEDORA')},
             **{f'SIMULATOR/prebuilt/qemu-{name}-amd64.zip': b'emulator fixture\n' for name in ('linux', 'windows')},
+            **{f'SIMULATOR/prebuilt/{name}.zip': b'firmware fixture\n' for name in ('microbit', 'micropython')},
             # Python's embeddable package as committed, sourceless .pyc and all; run.vbs copies it to src/_python.
             'src/python-runtime/Lib/os.pyc': b'committed runtime fixture\n',
         }

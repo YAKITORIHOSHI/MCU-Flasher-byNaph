@@ -182,7 +182,14 @@ def check_session(app, folder) -> None:
         window.engine.part(keys).hold(False)
         window.scene.set_editable(True)
         sim("delete", micro, keys)
-        assert f"sketches/Lamp runs on {board}" in sim("sketch", board, "new", "Lamp")
+        # A sketch in each language of the board, by one word.
+        assert f"sketches/Plain/Plain.c runs on {board}" in sim("sketch", board, "new", "Plain", "c")
+        assert "Name one of: arduino, c" in sim("sketch", board, "new", "Snake", "micropython", ok=False)
+        assert f"sketches/Lamp/Lamp.c runs on {board}" in sim("sketch", board, "new", "Lamp"), "The language stays"
+        assert f"sketches/Lamp/Lamp.ino runs on {board}" in (sim("sketch", board, "rename", "Old"), sim("sketch", board, "new", "Lamp", "arduino"))[1]
+        chip = sim("add", "board:esp32", "3500", "0").split()[0]
+        assert f"sketches/Snake/main.py runs on {chip}" in sim("sketch", chip, "new", "Snake", "micropython")
+        assert "Snake is written in MicroPython" in (sim("delete", chip), sim("sketch", board, "use", "Snake", ok=False))[1]
         source = root / "sketches/Lamp/Lamp.ino"
 
         bread = sim("add", "breadboard-small", "700", "60").split()[0]

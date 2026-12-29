@@ -67,7 +67,8 @@ REQUIRED_LITE_ENTRIES = ('LITE-MODE/UBUNTU', 'LITE-MODE/UBUNTU_ARM64', 'LITE-MOD
 # The Simulator's programs, and what its setup unpacks instead of downloading.
 SIMULATOR_LAUNCHERS = ('SIMULATOR/UBUNTU', 'SIMULATOR/LINUX_MINT', 'SIMULATOR/FEDORA', 'SIMULATOR/run.sh')
 REQUIRED_SIMULATOR_ENTRIES = (*SIMULATOR_LAUNCHERS, 'SIMULATOR/WINDOWS.exe', 'SIMULATOR/prebuilt/qemu-linux-amd64.zip',
-                              'SIMULATOR/prebuilt/qemu-windows-amd64.zip')
+                              'SIMULATOR/prebuilt/qemu-windows-amd64.zip', 'SIMULATOR/prebuilt/microbit.zip',
+                              'SIMULATOR/prebuilt/micropython.zip')
 
 
 def validate_launcher_entries(entries):
