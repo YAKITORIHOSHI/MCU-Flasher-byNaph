@@ -259,8 +259,8 @@ def check_starts(window) -> None:
             window._use_graphics_card()
         assert use.called == uses and settings.value("graphics_card") == (stays or left), (left, use.called, settings.value("graphics_card"))
         assert uses or "could not start" in window.drawn_by
-    with patch.dict(os.environ, MCU_SIM_GPU=""):  # this computer's card only pretends to be one
-        window._use_graphics_card()
+    with patch.dict(os.environ, MCU_SIM_GPU=""), patch.object(map_surface, "_described", return_value=("Basic Render Driver", True)):
+        window._use_graphics_card()  # a card that only pretends to be one
     assert window.view._surface is None and "no graphics card that helps" in window.drawn_by and settings.value("graphics_card") == "on"
     box = show_about(window, window.drawn_by)
     assert "no graphics card that helps" in box.informativeText()
@@ -321,11 +321,15 @@ def main() -> int:
 
     # A dragged selection shows over the map, and so does everything else that lies there.
     port, before = view.viewport(), window.grab().toImage()
-    QTest.mousePress(port, Qt.MouseButton.LeftButton, pos=QPoint(20, 20))
-    QTest.mouseMove(port, QPoint(120, 60))
-    QTest.mouseMove(port, QPoint(200, 90))
-    wait(60)
-    assert view._band.isVisible() and view._band.width() > 150
+    for _ in range(5):  # on a real screen the real mouse can lie over the window and end the drag
+        QTest.mousePress(port, Qt.MouseButton.LeftButton, pos=QPoint(20, 20))
+        QTest.mouseMove(port, QPoint(120, 60))
+        QTest.mouseMove(port, QPoint(200, 90))
+        wait(60)
+        if view._band.isVisible() and view._band.width() > 150:
+            break
+        QTest.mouseRelease(port, Qt.MouseButton.LeftButton, pos=QPoint(200, 90))
+    assert view._band.isVisible() and view._band.width() > 150, (view._band.isVisible(), view._band.geometry())
     spot = port.mapTo(window, QPoint(120, 50))
     assert window.grab().toImage().pixelColor(spot) != before.pixelColor(spot), "the selection is hidden under the map"
     QTest.mouseRelease(port, Qt.MouseButton.LeftButton, pos=QPoint(200, 90))
