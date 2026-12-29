@@ -227,11 +227,11 @@ class DedicatedAssistantChecks(unittest.TestCase):
         self.assertEqual(len(FakePty.instances), count)
         panel.show()
         panel.ensure_started()
-        self.assertEqual(panel._state, "choose", "A new project offers the list again")
-        self.assertIsNone(panel._session)
-        panel.start_agent("opencode")
+        self.assertEqual(panel._state, "loading", "The assistant that ran goes on in the new project once it is seen")
         self.wait_for(lambda: panel._session is not None)
         self.assertEqual(panel._session.cwd, str(destination))
+        self.assertTrue(panel._session.start())
+        self.assertEqual(len(FakePty.instances), count + 1)
 
     def test_other_assistants_use_their_own_program_and_restart_rules(self):
         panel = self.panel()
