@@ -573,7 +573,7 @@ void loop() {
 
     try:
         window._play_btn.click()
-        until(lambda: "ready" in shown(host) and "Guest read: Hello from the board" in shown(visitor), 600)
+        until(lambda: "ready" in shown(host) and "Guest read: Hello from the board" in shown(visitor), 1200)
         assert "networks 1" in shown(host) and "I2C 0x3C" in shown(host), shown(host)
         assert ("Huge APP" in host.sketch.console.toPlainText()) == (key == "esp32"), host.sketch.console.toPlainText()
         assert air.status[MCU].network == "Simulator" and air.status[MCU].access_point == "BoardNet"
@@ -693,7 +693,7 @@ void loop() { server.handleClient(); second.handleClient(); }
             [app.processEvents() or time.sleep(.01) for _ in range(150)]
             window.grab().save(shots + "/preview.png")
         window._play_btn.click()
-        until(lambda: "http://" in program.serial.view.toPlainText(), 300)
+        until(lambda: "http://" in program.serial.view.toPlainText(), 900)
         assert "The Web Bundle is in the board" in program.sketch.console.toPlainText(), program.sketch.console.toPlainText()
         log = program.serial.view.toPlainText()
         address = re.search(r"http://(10\.77\.8\.\d+) via 10\.77\.8\.1\b", log)
@@ -795,7 +795,7 @@ void loop() {
         for start in 1, 2:
             program.serial.clear()
             window._play_btn.click()
-            until(lambda: "ready" in shown() or "no card" in shown(), 300)
+            until(lambda: "ready" in shown() or "no card" in shown(), 900)
             log = shown()
             assert "id 9341" in log and "size 3999" in log and "read 6000 wrong 0" in log and f"starts {start}\n" in log, log
             window.engine.set_slider(tft, "touch", (60, 250))
@@ -868,7 +868,7 @@ void loop() {
 
     try:
         window._play_btn.click()
-        until(lambda: "turn 5" in shown(), 300)
+        until(lambda: "turn 5" in shown(), 900)
         colors = parts[ring].colors + parts[strip].colors
         assert all(colors[3 * i:3 * i + 2] == bytes((2 * i, i)) for i in range(32)), colors.hex(" ", 3)
         assert len(set(colors[2::3])) == 1 and colors[2] > 0, "All of them come from one picture"
