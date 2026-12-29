@@ -271,6 +271,7 @@ def test_microbit_compiler() -> None:
         real = bootstrap.unpack
         with patch.object(bootstrap, "need_space"), patch.object(host, "avr_data", return_value=data), \
                 patch.object(host, "microbit_core", lambda: core if (core / "platform.txt").is_file() else None), \
+                patch.object(host, "arm_gcc", lambda: next(runtime.glob("arm-gcc/bin/arm-none-eabi-g++"), None)), \
                 patch.object(bootstrap, "unpack", lambda archive, into, unused=None: (unpacked.append(into), real(archive, into, unused))):
             with patch.object(bootstrap, "download", side_effect=bootstrap.SetupError("No internet.")):
                 bootstrap.prepare_microbit(report)
