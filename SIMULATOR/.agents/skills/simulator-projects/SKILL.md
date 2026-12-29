@@ -12,7 +12,7 @@ Two Boards/
   Two Boards.mcusim           the circuit, both arrangements, and which board runs which sketch
   sketches/
     Sender/Sender.ino         an ordinary sketch project for one board, with all its files
-    Receiver/Receiver.ino
+    Receiver/main.py          another one, in MicroPython
   .components/sd_card/        the files of parts, only when one was used, see `sim/part_files.py`
   .mcu_simulator/             only when the AI tab was used, see `simulator-assistant`
 ```
@@ -21,7 +21,7 @@ A Ghost Sketch has no folder until the person saves it. When the AI tab opens, `
 
 Every board has its own sketch folder, and no two boards share one, so an edit never reaches two boards. A person includes a sketch by copying it in. The original stays as it is. MCU Flasher opens each folder under `sketches` like any other sketch, and a person can copy one back from there.
 
-A new board starts with an empty sketch that has the board's name, from `gui/uno_sketch.py::empty_sketch`, such as ESP32-S3.ino in the folder ESP32-S3. An included sketch keeps its own name. When it takes the place of an empty one, `gui/board_sketches.py::drop_replaced` removes that folder at the next save, and only if nobody wrote in it.
+A new board starts with an empty Arduino C++ sketch that has the board's name, from `gui/uno_sketch.py::empty_sketch`, such as ESP32-S3.ino in the folder ESP32-S3. The folder names a sketch, because the main file of a MicroPython sketch is always main.py: use `gui/sketch_project.py::Sketch.title`, never the stem of the main file. An included sketch keeps its own name. When it takes the place of an empty one, `gui/board_sketches.py::drop_replaced` removes that folder at the next save, and only if nobody wrote in it.
 
 **A project that opened yesterday must open tomorrow.** People keep these files.
 
@@ -29,11 +29,11 @@ A new board starts with an empty sketch that has the board's name, from `gui/uno
 
 - `gui/schematic.py::snapshot` writes and `gui/schematic.py::load` reads. `gui/schematic.py::circuit_snapshot` and `gui/schematic.py::restore_circuit` do the same for the circuit alone, and undo uses them too.
 - `gui/schematic.py::save` replaces the file only after everything was written, so a crash cannot leave half a project.
-- `gui/projects.py::ProjectPicker` opens at launch and from the Project button. It is MCU Flasher's own project window with all of its tabs, and takes only Standard Arduino C++. Recent and Cloud list simulator projects first and sketches after them; a sketch opens as a copy in a new project. When a project is open it asks for this window or a new one, which is another window of the same program.
+- `gui/projects.py::ProjectPicker` opens at launch and from the Project button. It is MCU Flasher's own project window with all of its tabs, and takes every sketch project but a PLC one. Recent and Cloud list simulator projects first and sketches after them; a sketch opens as a copy in a new project. When a project is open it asks for this window or a new one, which is another window of the same program.
 - `gui/projects.py::cloud_service` is the one Cloud sign-in of the program. The project window, `gui/projects.py::CloudDialog` and Secret Keys share it.
 - `gui/board_sketches.py::settle_left` runs with each save. It gives a folder to the sketches that were kept from deleted boards, and moves the unwanted ones to the project's bak folder. `gui/board_sketches.py::came_back` undoes both when undo brings the board back.
 - Projects downloaded from the Cloud are in Cloud/SIMULATOR. A path from before December 2026 may lack that folder, so saved paths go through `current` of `../main/core/cloud_folders.py`.
-- `gui/projects.py::open_project` opens a project folder, a .mcusim file, or an Arduino sketch. A sketch is copied into a new project, which is unsaved until the person saves it. When a saved project has a copy of that sketch already, that project opens instead.
+- `gui/projects.py::open_project` opens a project folder, a .mcusim file, or a sketch in any language of `gui/languages.py`. A sketch is copied into a new project with a board that takes it, from `gui/projects.py::ProjectPicker.board_for`, which is unsaved until the person saves it. When a saved project has a copy of that sketch already, that project opens instead.
 - `gui/projects.py::new_project` is an empty map. This is an owner's rule.
 - `gui/sketch_project.py::ProjectFolder` is the folder. `gui/sketch_project.py::ProjectFolder.add` copies a sketch in with its other files and its sealed Secret Keys.
 - `gui/board_sketches.py::fill_menu` is the menu above a board's code: choose a sketch of the project, start a new one, or include one from outside. `gui/board_sketches.py::copy_of` remembers which copy came from which original.

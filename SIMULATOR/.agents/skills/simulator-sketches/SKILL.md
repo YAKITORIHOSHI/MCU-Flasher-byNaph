@@ -1,6 +1,6 @@
 ---
 name: simulator-sketches
-description: How MCU Simulator builds and runs Arduino code. Covers Play, Pause, Stop, Reset, Compile and Upload, stored builds, Arduino CLI, the processors of the Uno and the micro:bit, the ESP32 emulator and its limits, and serial. Read before changing how code is compiled, loaded or run.
+description: How MCU Simulator builds and runs code. Covers Play, Pause, Stop, Reset, Compile and Upload, stored builds, Arduino CLI, the processors of the Uno and the micro:bit, the ESP32 emulator and its limits, and serial. Read before changing how code is compiled, loaded or run.
 ---
 
 # Sketches and running
@@ -20,6 +20,10 @@ description: How MCU Simulator builds and runs Arduino code. Covers Play, Pause,
 - An upload to a stopped simulation waits for Play.
 - A circuit with no board can also be played, for example a supply and an LED.
 - Each board has its own sketch, serial page and state, in `gui/main_window.py::_BoardProgram`.
+
+## Languages
+
+A sketch is Arduino C++, plain C, native micro:bit C++ or MicroPython. See `simulator-languages`.
 
 ## Building
 
@@ -66,9 +70,9 @@ description: How MCU Simulator builds and runs Arduino code. Covers Play, Pause,
 
 - `sim/arm/core.py::ARMCPU` is its Cortex-M0, with the cycles of ARM's manual, and `sim/arm/nrf51.py::MicroBit` the nRF51822 and the board around it: pins, interrupts, timers, RTCs, serial, I2C, SPI, ADC, PPI, GPIOTE, flash, watchdog, temperature and random numbers. It has the names of `sim/avr/machine.py::AVRMachine`, so the engine treats it as it does an Uno.
 - Like the Uno's, the processor has a plain and a fast build. `build_avr.py` makes both and `sim/native.py::prefer_fast` loads them. Run it after an edit to `sim/arm/core.py` or its .pxd file. In C a shift of a byte or a half word is only 32 bits wide, so put it into a local of the .pxd file first. `selftest/test_microbit.py::check_processor` finds such a slip.
-- Its Serial goes over USB, at any speed. The accelerometer (0x1D) and the compass (0x0E) on its I2C lines answer as if it lay flat.
+- Its Serial goes over USB, at any speed. Its radio reaches the other micro:bits on the map, `sim/arm/nrf51.py::Radio`. The accelerometer (0x1D) and the compass (0x0E) on its I2C lines answer as if it lay flat.
 - `analogWrite` of its core switches pins in an interrupt, so the nets see every edge and `sim/light.py::LightOutput` shows the average.
-- Not there: its radio and Bluetooth, sound, and version 2 of the board. Libraries for AVR chips only, such as Servo, EEPROM and SoftwareSerial, do not compile for it, as with a real one.
+- Not there: its Bluetooth, and version 2 of the board. In Arduino C++, libraries for AVR chips only, such as Servo, EEPROM and SoftwareSerial, do not compile for it, as with a real one.
 
 ## ESP32 boards
 
@@ -84,14 +88,14 @@ Not possible with this emulator today. Say so plainly instead of faking it:
 - GPIO interrupts from the circuit, continuous ADC, and fades driven by interrupts.
 - Classic Bluetooth, ESP-NOW, and pairing with a code.
 - Fast signals on single pins, such as a DHT11 or DHT22, an HC-SR04, a shift register or an LCD without I2C.
-- The radio, I2C and SPI in a finished image that this app did not compile.
+- The radio, I2C and SPI in a finished image that this app did not compile, such as MicroPython from its own website.
 - A library that writes the SPI registers itself, such as TFT_eSPI. The link sees the core's own SPI only, so Adafruit's libraries work.
 
 ## WiFi, Bluetooth, I2C and SPI of the ESP32 boards
 
 The emulator has no radio, and its I2C and SPI end inside. It does have a network device, so everything goes through that:
 
-1. `gui/uno_sketch.py::ArduinoSketchPanel.compile_sketch` adds `esp32_link/link.c` to each ESP32 sketch. `sim/esp_link.py::linker_options` reads the names in it and tells the linker to use its functions in place of the drivers, with `--wrap`. The Arduino core, the TCP/IP stack and the Bluetooth host stay the real ones. A new function in link.c needs nothing else.
+1. `gui/uno_sketch.py::ArduinoSketchPanel.compile_sketch` adds `esp32_link/link.c` to each ESP32 sketch. `sim/esp_link.py::linker_options` reads the names in it and tells the linker to use its functions in place of the drivers, with `--wrap`. The Arduino core, the TCP/IP stack and the Bluetooth host stay the real ones. A new function in link.c needs nothing else. MicroPython's firmware has `esp32_link/micropython.c` in it, which is link.c and the drivers that MicroPython calls. After a change to either, run `build-micropython.sh` again.
 2. `gui/esp_session.py::EspSession` gives QEMU a socket for the device. `sim/esp_link.py::Radio` is the other end, one for each board, and `sim/esp_link.py::Air` joins them with the routers and phones on the map. The messages have the same numbers in link.c and in `sim/esp_link.py`, and `selftest/test_radio.py::test_numbers` compares them.
 3. `sim/network.py::Host` is the network of a router. It answers ARP, DHCP and DNS and carries each connection over an ordinary socket of this computer, so it needs no rights on any system. `sim/network.py::Host._outside` decides what a board may reach. This computer itself and its link-local network stay closed. Keep that, because a sketch can come from anyone.
    With **Same network as this computer** the router has the address and the range of the real one, from `sim/lan.py::read`. `sim/network.py::Host.prepare` finds a free address for each board, and the host answers ARP for the real devices, which then get ordinary connections. Without a network the router has its own address.
@@ -122,5 +126,6 @@ A sketch with WiFi and Bluetooth is often larger than the usual partitions allow
 
 - `selftest/test_cpu.py` and `selftest/test_alu_flags.py` for the processor.
 - `selftest/test_builds.py` for Play, uploads and stored builds, with a stand-in compiler.
+- `selftest/test_languages.py --compile` for every language of every board, from an empty sketch to a blinking LED.
 - `selftest/test_uno_sketch.py --compile` for the real compiler, and `selftest/test_esp32.py --qemu` for the real emulator.
 - `selftest/test_radio.py` for the radio without an emulator, and `selftest/test_esp32.py --radio` for a compiled sketch that uses all of it.

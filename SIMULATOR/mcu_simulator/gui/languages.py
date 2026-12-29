@@ -44,6 +44,18 @@ _OWN_RUNTIME = re.compile(r'^[ \t]*#[ \t]*include[ \t]*[<"]MicroBit\.h[>"]', re.
 _COMMENTS = re.compile(r"//[^\n]*|/\*.*?(?:\*/|\Z)", re.S)
 
 
+BY_WORD = {"arduino": "Arduino C++", "c": "Arduino C", "microbit": "micro:bit C++", "micropython": "MicroPython"}  # for `sim sketch`
+
+
+def by_word(board_key: str, word: str) -> Language:
+    """The language that an assistant names, for a board."""
+    found = next((language for language in languages(board_key) if language.label == BY_WORD.get(word.lower())), None)
+    if found is None:
+        words = [name for name, label in BY_WORD.items() if any(language.label == label for language in languages(board_key))]
+        raise ValueError(f"This board takes {names(board_key)}. Name one of: {', '.join(words)}")
+    return found
+
+
 def languages(board_key: str) -> tuple[Language, ...]:
     if board_key in ESP_BOARDS:
         return ARDUINO, MICROPYTHON

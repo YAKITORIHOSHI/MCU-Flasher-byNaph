@@ -14,6 +14,8 @@ description: The Arduino Uno, the ESP32 boards, the micro:bit and the bare ATtin
 - `sim/boards.py::CHIP_BOARDS` holds every board whose processor runs inside the simulator, by its key: the AVR chips and the micro:bit.
 - Voltage limits and typical current are in `sim/power.py`, with one row for each board key.
 
+- `gui/languages.py::languages` says which languages a board takes. See `simulator-languages`.
+
 A board key such as `esp32` or `uno` is written into saved projects. Never rename one. Add an alias instead.
 
 ## Pins

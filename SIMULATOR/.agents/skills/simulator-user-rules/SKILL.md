@@ -140,11 +140,12 @@ Here are the rules about building, running and projects. The others have their o
 - **Guard:** `selftest/test_projects.py::check_flasher_link`, `selftest/test_projects.py::check_original_sketch`, and MCU Flasher's `../direct/verify_simulator_link.py`.
 - **Ours:** neither app has a button for the other. A sketch from the simulator's project window opens as a copy in a project, and the copy follows when MCU Flasher saves newer code. Play saves the code of every board, so MCU Flasher can open a board's folder and flash what was tested.
 
-### Only Standard Arduino C++, for now
+### Each board takes the languages that it takes on a bench
 
-- **Asked:** 2026-12-23, "For the meantime, this SIMULATOR project must only accepts Standard Arduino C++ as the project it can work on and not any other platforms."
-- **Where:** `gui/projects.py::ProjectPicker` and `gui/sketch_project.py::SketchFolder.open`.
-- **Guard:** `selftest/test_projects.py::check_picker`.
+- **Asked:** 2026-12-29, "I just realize that microbit should be able to work on micropython too. More on this topic were the ESP32 should be working on both MicroPython and Arduino C++ while AVR Boards should be able to compile and run under both C and Arduino C++, right?" With an error about the micro:bit: "your MCU Simulator is using the Arduino nRF5 framework, not the native micro:bit DAL or CODAL framework." This replaces the rule of 2026-12-23, "For the meantime, this SIMULATOR project must only accepts Standard Arduino C++".
+- **Where:** `gui/languages.py::languages` says what a board takes, and `gui/projects.py::ProjectPicker` and `gui/sketch_project.py::SketchFolder.open` what a project takes.
+- **Guard:** `selftest/test_languages.py`, which with `--compile` builds and runs every language of every board, and `selftest/test_projects.py::check_picker`.
+- **Ours:** the ESP32 boards take Arduino C++ and MicroPython, the Uno and the ATtiny Arduino C++ and plain C, and the micro:bit Arduino C++, its own C++ with `MicroBit.h`, and MicroPython. The names are MCU Flasher's. PLC projects stay in MCU Flasher. The micro:bit here is version 1, whose own runtime is Lancaster University's DAL. CODAL is the runtime of version 2, a board that the Simulator does not have.
 
 ## Ideas the owner dropped
 

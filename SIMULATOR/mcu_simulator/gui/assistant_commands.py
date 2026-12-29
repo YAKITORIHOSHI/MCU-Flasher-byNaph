@@ -17,16 +17,17 @@ from PySide6.QtWidgets import QLabel
 
 from gui import board_sketches, theme
 from gui.canvas_items import BoardItem, BreadboardItem, PartItem, make_part_item
+from gui.chip_programming import NO_UNO, programmer, put_isp_sketch, steps
 from gui.circuit_canvas import drawn_picture
 from gui.component_library import CATEGORIES
+from gui.languages import by_word, language_of, languages, names
 from gui.map_layout import Arranger, Tangle, advice
 from gui.panels import PartsPanel
-from gui.chip_programming import NO_UNO, programmer, put_isp_sketch, steps
 from gui.pins_panel import pin_connections, pin_reading
 from gui.schematic import MOST_BOARD_MA
 from gui.schematic_view import CircuitSchematic
-from gui.sketch_project import BoardSketch, Sketch
-from gui.uno_sketch import EMPTY_SKETCH
+from gui.sketch_project import SKETCHES, BoardSketch, find_entry
+from gui.uno_sketch import new_sketch
 from gui.wireless import typed_value, value_text
 from main.core.constants import MONITOR_BAUD_RATES
 from main.core.ghost_sketch import sketch_name_problem
@@ -774,18 +775,21 @@ class Commands:
         return f"Saved {self.window._folder.circuit}"
 
     # ── sketches ─────────────────────────────────────────────────────────────
-    def do_sketch(self, board=None, action=None, name=None):
-        """sketch [BOARD new|use|rename NAME] or [BOARD copy PATH]
+    def do_sketch(self, board=None, action=None, name=None, language=None):
+        """sketch [BOARD new NAME [arduino|c|microbit|micropython]] or [BOARD use|rename NAME] or [BOARD copy PATH]
         List the project's sketches, or give a board a new one, another one, or a copy of one from outside."""
         window = self.window
         if action is None:
             users = {program.sketch.files.folder.root.name: uid for uid, program in window._programs.items()
                      if program.sketch.files.folder is not None}
-            rows = [f"sketches/{sketch} runs on {users.get(sketch, 'no board')}" for sketch in window._folder.names()]
+            rows = [f"sketches/{sketch}/{find_entry(window._folder.root / SKETCHES / sketch)} runs on {users.get(sketch, 'no board')}"
+                    for sketch in window._folder.names()]
             return "\n".join(rows) or "The project has no sketches. Add a board first."
         uid, program = self._program(board)
         if action not in ("new", "use", "rename", "copy") or not name:
-            raise Refused("Use: sim sketch BOARD new|use|rename NAME, or sim sketch BOARD copy PATH")
+            raise Refused("Use: sim sketch BOARD new NAME [LANGUAGE], sim sketch BOARD use|rename NAME, or sim sketch BOARD copy PATH")
+        if language is not None and action != "new":
+            raise Refused("Only a new sketch takes a language.")
         folder = program.sketch.files.folder
         if action != "copy" and (problem := sketch_name_problem(name)):
             raise Refused(problem)
@@ -797,7 +801,8 @@ class Commands:
             elif action == "new":
                 if name in window._folder.names():
                     raise Refused(f"The project has a sketch named {name} already.")
-                window.set_board_sketch(uid, BoardSketch(Sketch(EMPTY_SKETCH, f"{name}.ino")))
+                now = language_of(program.sketch.files.sketch(), program.key)
+                window.set_board_sketch(uid, BoardSketch(new_sketch(by_word(program.key, language) if language else now, name)))
                 problem = ""
             else:
                 owner = next((other for other, row in window._programs.items() if other != uid
@@ -805,6 +810,8 @@ class Commands:
                 if owner is not None:
                     raise Refused(f"{name} runs on {owner}. Each board has a sketch of its own.")
                 own = window._folder.sketch_folder(name)
+                if (written := language_of(own.sketch(), program.key)) not in languages(program.key):
+                    raise Refused(f"{name} is written in {written.label}. {uid} takes {names(program.key)}.")
                 window.set_board_sketch(uid, BoardSketch(own.sketch(), own))
                 problem = ""
         except (OSError, ValueError) as exc:
@@ -995,12 +1002,12 @@ class Commands:
 
     def do_send(self, board, *text):
         r"""send BOARD TEXT
-        Send text to a board's Serial port. \n, \r and \t in it become those characters."""
+        Send text to a board's Serial port. \n, \r, \t and a byte such as \x03 (Ctrl+C) in it become those characters."""
         uid, program = self._serial(board)
         if not program.serial.send_button.isEnabled():
             raise Refused(f"{uid} is not running, so it cannot receive anything.")
         marks = {r"\n": "\n", r"\r": "\r", r"\t": "\t", r"\\": "\\"}
-        plain = re.sub(r"\\[nrt\\]", lambda mark: marks[mark[0]], " ".join(text))
+        plain = re.sub(r"\\(?:[nrt\\]|x[01][0-9a-fA-F])", lambda mark: marks.get(mark[0]) or chr(int(mark[0][2:], 16)), " ".join(text))
         program.serial.send_requested.emit(plain.encode("utf-8", "replace"))
         yield from self._until(lambda: True, .5)
         return self.do_serial(uid, "10")

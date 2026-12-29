@@ -133,7 +133,7 @@ This is a part of `simulator-user-rules`. The same goes here: only the owner can
 - **Asked:** 2026-12-22, "could you please make the editor monaco too? This code editor was not actually an code editor textfield so better use one so it will be comfortable to use." With "common feature like the auto tab enter when enter hit for new line or auto close parenthesis or brackets". On 2026-12-23, with a picture of a line highlight that stopped halfway and a typewriter font: "Another issue have been found." On 2026-12-27: "There was this bug on editor that it just suddenly lost the color of the code text/font? Like it was transparent."
 - **Where:** `gui/code_editor.py::MonacoHost` shows it over `gui/code_editor.py::CodeEditor` and keeps it as wide as the page, and `gui/code_editor.html` sets it up and names the font.
 - **Guard:** `selftest/test_editor.py::check_monaco` and `selftest/test_editor.py::check_text_field`.
-- **Ours:** it uses the offline Monaco that comes with MCU Flasher. All boards share one, and each keeps its own undo steps, cursor and scroll position. It suggests Arduino functions while typing. Where Qt WebEngine is missing, the plain text field stays and has the same automatic indents and closing brackets.
+- **Ours:** it uses the offline Monaco that comes with MCU Flasher. All boards share one, and each keeps its own undo steps, cursor and scroll position. It suggests Arduino functions while typing, and the names of MicroPython in a .py file. Where Qt WebEngine is missing, the plain text field stays and has the same automatic indents and closing brackets.
 
 ### A page fills its panel, and every scrollbar looks like the app's own
 
@@ -144,7 +144,7 @@ This is a part of `simulator-user-rules`. The same goes here: only the owner can
 ### The Sketch page opens all files of the project, like MCU Flasher
 
 - **Asked:** 2026-12-23, "Rework the Sketch TAB, do it just like how does MAIN have it - support the variety of files of the ff.: .c, .cpp, .h, .hpp, .ino, .md(with preview mode too), .txt, .html, .js, and .css". And "Just like the MCU Flasher MAIN, add a divider for WEB Bundles."
-- **Where:** `gui/sketch_project.py::belongs` lists them, and `gui/uno_sketch.py::SketchFiles` shows the tabs, with the Web Bundle after a divider.
+- **Where:** `gui/sketch_project.py::belongs` lists them, and `gui/uno_sketch.py::SketchFiles` shows the tabs, with the Web Bundle after a divider. A MicroPython sketch has .py files in place of the C and C++ ones.
 - **Guard:** `selftest/test_projects.py::check_tabs`.
 - **Ours:** new files go into the same folders as in MCU Flasher, and a deleted file is kept in the project's bak folder.
 

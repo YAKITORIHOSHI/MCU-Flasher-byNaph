@@ -5,7 +5,7 @@ description: Read first for any work on MCU Simulator (the SIMULATOR folder). Ha
 
 # MCU Simulator: start here
 
-MCU Simulator lets a person place boards and parts, wire them, write an Arduino sketch for each board and press Play. The Uno runs in a built-in ATmega328P emulator. ESP32 boards run in Espressif QEMU. One circuit can hold several boards that talk to each other.
+MCU Simulator lets a person place boards and parts, wire them, write a sketch for each board in Arduino C++, plain C, MicroPython or native micro:bit C++, and press Play. The Uno runs in a built-in ATmega328P emulator. ESP32 boards run in Espressif QEMU. One circuit can hold several boards that talk to each other.
 
 The app exists to feel like a real bench: things work only when wired and powered as in real life, and wrong wiring has believable results. When a detail is undecided, choose what a real bench would do, then what is simplest for the person.
 
@@ -24,12 +24,13 @@ Paths are written from `mcu_simulator`.
 | micro:bit | `sim/arm/` | Processor, the units of its chip, its display, buttons and own sensors |
 | Both | `sim/boards.py`, `sim/native.py` | Every board with a processor in here, and the fast build of a processor |
 | ESP32 | `sim/esp32.py`, `gui/esp_session.py` | Board data and flash images, and the emulator process |
-| Radio | `esp32_link/link.c`, `sim/esp_link.py`, `sim/network.py`, `sim/lan.py`, `sim/lan_helper.py`, `sim/bluetooth.py` | WiFi, Bluetooth, I2C and SPI of the ESP32 boards, and their place in the network of this computer |
+| MicroPython | `sim/micropython.py`, `sim/esp_python.py`, `sim/arm/python_files.py`, `micropython/` | The firmware with a sketch's files in it, and what our ESP32 firmware is built from |
+| Radio | `esp32_link/link.c`, `esp32_link/micropython.c`, `sim/esp_link.py`, `sim/network.py`, `sim/lan.py`, `sim/lan_helper.py`, `sim/bluetooth.py` | WiFi, Bluetooth, I2C and SPI of the ESP32 boards, and their place in the network of this computer |
 | Window | `gui/main_window.py`, `gui/web_page.py`, `gui/about.py` | Joins the engine, canvas, panels, builds and projects. The Web page of a board, and the About window |
 | Canvas | `gui/circuit_canvas.py`, `gui/canvas_items.py`, `gui/part_items.py`, `gui/coil_items.py`, `gui/light_items.py`, `gui/probe_items.py`, `gui/storage_items.py`, `gui/component_art.py`, `gui/wire_routes.py` | The drawn circuit |
 | Schematic | `gui/schematic_view.py`, `gui/schematic_layout.py`, `gui/schematic_editor.py`, `gui/schematic_routes.py` | The Schematic tab |
 | AI | `gui/assistant.py`, `gui/assistant_commands.py`, `assistant/` | The AI tab, and what an assistant can do in the window |
-| Files and builds | `gui/schematic.py`, `gui/sketch_project.py`, `gui/board_sketches.py`, `gui/build_cache.py`, `gui/uno_sketch.py`, `gui/web_bundle.py` | Projects, sketches, compiling |
+| Files and builds | `gui/schematic.py`, `gui/languages.py`, `gui/sketch_project.py`, `gui/board_sketches.py`, `gui/build_cache.py`, `gui/uno_sketch.py`, `gui/web_bundle.py` | Projects, sketches, compiling |
 | Tests | `selftest/` | Each file runs on its own |
 
 Three lines to keep:
@@ -48,7 +49,7 @@ Three lines to keep:
 ## Which skill next
 
 - What the owner wants: `simulator-user-rules`, `simulator-window-rules`, `simulator-map-rules`, `simulator-wire-rules`, `simulator-circuit-rules`, `simulator-part-rules`, `simulator-look-rules`, `simulator-device-rules` and `simulator-app-rules`. Read the one for your area before any visible change.
-- One area: `simulator-electrical`, `simulator-boards`, `simulator-components`, `simulator-wiring`, `simulator-sketches`, `simulator-projects`, `simulator-interface`, `simulator-assistant`, `simulator-platforms`.
+- One area: `simulator-electrical`, `simulator-boards`, `simulator-components`, `simulator-wiring`, `simulator-sketches`, `simulator-languages`, `simulator-projects`, `simulator-interface`, `simulator-assistant`, `simulator-platforms`.
 - A job from start to end: `simulator-add-board`, `simulator-add-component`, `simulator-add-behavior`.
 
 ## Work safely
