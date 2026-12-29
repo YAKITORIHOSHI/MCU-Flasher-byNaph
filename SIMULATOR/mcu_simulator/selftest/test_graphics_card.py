@@ -32,7 +32,7 @@ from PySide6.QtWidgets import QApplication, QCheckBox
 
 from gui import map_surface, theme
 from gui.about import show_about
-from gui.canvas_items import BitTrain
+from gui.canvas_items import BitTrain, _component_svg, _draw_svg
 from gui.main_window import CARD_RESTS, MainWindow
 from gui.map_surface import SHADERS, MapSurface
 from gui.projects import new_project
@@ -172,6 +172,21 @@ def check_live_parts(window) -> None:
         view.centerOn(item)
         compare(window, f"{item.part.KIND} from near")
     assert items[0].GLASS == type(items[0]).GLASS == QRectF(18, 40, 128, 64), "a turned display does not shrink the glass"
+
+    # Of a picture behind a border only the piece inside it shows, as with one pressed key of a keypad.
+    item, pressed = items[1], _component_svg("BASIC/pushbutton-pressed.svg")
+
+    def with_a_piece(painter, rect):
+        painter.save()
+        painter.setClipRect(QRectF(rect.x() + rect.width() / 4, rect.y() + rect.height() / 4, rect.width() / 3, 2 * rect.height()))
+        _draw_svg(painter, pressed, rect)
+        painter.restore()
+    item.draw_body = with_a_piece
+    item.update()
+    view.centerOn(item)
+    compare(window, "a piece of a picture")
+    del item.draw_body
+    item.update()
     view.frame_board()
 
     # What moves is a few bytes for the card. Nothing else is painted for it, and moving or zooming the map paints nothing at all.

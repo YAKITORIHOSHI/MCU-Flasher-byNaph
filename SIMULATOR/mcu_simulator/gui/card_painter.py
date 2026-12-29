@@ -187,6 +187,8 @@ class CardPainter:
         return Drawn(self._numbers.tobytes(), tuple(map(tuple, self._runs)), self._sprites, fineness(self.view[0]), self.look_from if self._texts else None)
 
     def shape(self, kind, axes, box, piece=NOTHING, ink=WHITE, line=NOTHING, first=0.0, second=0.0, third=0.0, sprite=None) -> None:
+        if self._clip is not None and kind > BOX:
+            raise Unsupported("a shape behind a border")
         self._numbers.extend((*axes, *box, *piece, *ink, *line, kind, first, second, third))
         page = -1
         if sprite is not None:
@@ -444,6 +446,20 @@ class CardPainter:
             share = sprite.width / pixmap.width()
             left, top, wide, high = source.getRect()
             piece = sprite.x + left * share, sprite.y + top * share, wide * share, high * share
+        self._picture(sprite, piece, x, y, width, height)
+
+    def _picture(self, sprite, piece, x, y, width, height) -> None:
+        """A picture as large as asked for. Of one behind a border, only the piece inside it is drawn."""
+        if self._clip is not None:
+            place, border = self._clip
+            if place != self._place:
+                raise Unsupported("a turned border")
+            shown = QRectF(x, y, width, height).intersected(QRectF(border))
+            if shown.isEmpty():
+                return
+            across, down = piece[2] / width, piece[3] / height
+            piece = piece[0] + (shown.x() - x) * across, piece[1] + (shown.y() - y) * down, shown.width() * across, shown.height() * down
+            x, y, width, height = shown.getRect()
         self.shape(PICTURE, *self._box(x, y, width, height), piece=piece, ink=(self._opacity,) * 4, sprite=sprite)
 
     def art(self, renderer, rect, draw) -> None:
@@ -454,7 +470,7 @@ class CardPainter:
         sprite = self._arts.get(key)
         if sprite is None or self.atlas.get(sprite.key) is not sprite:
             sprite = self._arts[key] = self.kept(draw(*key))
-        self.shape(PICTURE, *self._box(x, y, width, height), piece=sprite.piece, ink=(self._opacity,) * 4, sprite=sprite)
+        self._picture(sprite, sprite.piece, x, y, width, height)
 
     def kept(self, pixmap: QPixmap) -> Sprite:
         """The place of a picture that somebody has drawn already."""
