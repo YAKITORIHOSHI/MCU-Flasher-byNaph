@@ -1,5 +1,19 @@
 # Lite verification
 
+## Uploads over USB on Linux (main app round of 2026-12-29)
+
+- The fault on the last version: Lite's worker compiled a sketch, then stopped at the upload with "Ubuntu Reset requires
+  MCU Flasher's private Python runtime". The same run passes now.
+- Ubuntu 26, an ESP32-S3 on a USB serial chip (`/dev/ttyACM0`): project, board, port and Upload through Lite's worker at
+  460800 baud, once with a `data` folder. Lite reported success and the sketch printed its first line after the restart.
+- Ubuntu without a board: an emulated ESP32-S3, an Uno's bootloader on a pseudo terminal and an ArduinoOTA receiver each
+  held exactly the built firmware. An emulated classic ESP32 stops in esptool's stub, with esptool alone too.
+- Windows 11 with the same board (`COM3`): Lite's backend wrote a build made on Ubuntu at 460800 baud, restarted the board
+  and showed the sketch's output. Compiling and pressing Upload in the window was not repeated there: the fault was Linux's.
+- `tools/verify.py` 255 checks, `tools/verify_upload.py` 7, preparation 62, shared store 20, history and search 30,
+  resources 16 and Developer Access 25 pass on Ubuntu; on Windows 251, 5, 60, 19, 30 and 16, without Developer Access.
+- Not tried: an ESP8266, a classic ESP32 board, a real Uno, Wi-Fi to a real board, and a USB port of the ESP32-S3 itself.
+
 ## Its own window frame, Markdown pages and USB access (main app round of 2026-12-28)
 
 - 96 Rust tests pass (one is ignored) and strict Clippy has no warnings; `a_shell_works_in_the_sketch_folder_and_outlives_a_hidden_pane`

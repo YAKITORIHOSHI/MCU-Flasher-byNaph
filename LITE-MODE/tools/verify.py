@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Hardware-free integration checks in owned disposable Lite fixtures."""
 from __future__ import annotations
+from contextlib import nullcontext
 import hashlib
 import json
 import os
@@ -597,6 +598,53 @@ def verify_wifi_board(check, worker, output, uno, esp32):
         worker.dispatch({"cmd": "port", "value": ""})
 
 
+def verify_esp_upload(check, worker, board, base):
+    """The whole wired ESP32 write as Lite starts it, with a stand-in for esptool's program only."""
+    from importlib import util
+    images = base / "esp-images"
+    images.mkdir()
+    binaries = {"platform": "espressif32", "bootloader_addr": "0x1000", "upload_speed": "460800"}
+    for name in ("bootloader", "partitions", "boot_app0", "firmware"):
+        binaries[name] = images / f"{name}.bin"
+        binaries[name].write_bytes(b"\xe9" * 64)
+    program = images / "esptool-stand-in.py"
+    program.write_text(
+        "import sys\n"
+        "print('esptool v5.1.0\\nConnecting....\\nConnected to ESP32 on fixture-port:')\n"
+        "for address in [value for value in sys.argv if value.startswith('0x')]:\n"
+        "    print('Wrote 64 bytes (16 compressed) at 0x%08x in 0.1 seconds (5.1 kbit/s).' % int(address, 16))\n"
+        "    print('Hash of data verified.')\n", encoding="utf-8")
+    started, popen, find_spec = [], subprocess.Popen, util.find_spec
+
+    def start(command, *args, **options):
+        if list(command[1:3]) != ["-m", "esptool"]:
+            return popen(command, *args, **options)
+        started.append((list(command), options["env"]))
+        return popen([command[0], "-B", str(program), *command[3:]], *args, **options)
+
+    # src/bridge.rs starts the worker with this interpreter; Python knows an environment by its prefix.
+    interpreter = nullcontext() if os.name == "nt" else patch.object(sys, "prefix", str(ORIGINAL / ".venv-linux"))
+    previous = worker.api.current_board, worker.api.current_port
+    worker.api.current_board, worker.api.current_port = board, "fixture-port"
+    try:
+        with (interpreter, patch("subprocess.Popen", side_effect=start),
+              patch.object(util, "find_spec", side_effect=lambda name, *rest: object() if name == "esptool" else find_spec(name, *rest)),
+              patch("main.core.connection_loss.SerialConnectionGuard")):
+            written, error, attempts = worker.api._soft_reset_esptool_write(binaries, "fixture-port")
+    finally:
+        worker.api.current_board, worker.api.current_port = previous
+    check(written and not error and attempts == 1, f"a wired ESP32 upload reaches the board from Lite's backend copy {error}".rstrip())
+    command, env = started[0]
+    check(len(started) == 1 and command[0] == sys.executable and command[command.index("--port") + 1] == "fixture-port"
+          and [value for value in command if value.startswith("0x")] == ["0x1000", "0x8000", "0xe000", "0x10000"]
+          and env["PYTHONPATH"] == str(worker.state / "engine"),
+          "that upload runs the app's own esptool once, with every image of the build")
+    from src.modules import private_python_guard as guard
+    check(guard.LINUX_ENV_DIR == ORIGINAL / ".venv-linux" and guard.PRIVATE_PYTHON_DIR == ORIGINAL / "src/_python"
+          and guard.ENV_PYTHON_DIR == ORIGINAL / "env",
+          "the check for the app's own Python looks in the main app, never in the backend copy")
+
+
 def verify_micropython(check, worker, base, esp, uno, refusal):
     from main.core import micropython_backend
     from src.modules import micropython_tools as tools
@@ -1089,6 +1137,7 @@ def main():
                 worker.dispatch({"cmd": "send", "text": "hello", "ending": "nl"})
                 check(send.call_args.args == ("hello", "nl"), "serial sends retain the requested line ending")
             verify_wifi_board(check, worker, output, uno, multi_name)
+            verify_esp_upload(check, worker, multi_name, base)
             worker.api.current_port = ""
             worker.api.is_busy = True
             try:

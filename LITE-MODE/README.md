@@ -311,6 +311,7 @@ cargo test --locked --manifest-path LITE-MODE/Cargo.toml
 .venv-linux/bin/python -B LITE-MODE/tools/verify_preparation.py
 .venv-linux/bin/python -B LITE-MODE/tools/verify_resources.py
 .venv-linux/bin/python -B LITE-MODE/tools/verify_history_search.py
+.venv-linux/bin/python -B LITE-MODE/tools/verify_upload.py
 .venv-linux/bin/python -B LITE-MODE/tools/verify_developer.py
 .venv-linux/bin/python -B direct/verify_lite_launch.py
 ```

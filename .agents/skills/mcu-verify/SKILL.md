@@ -180,8 +180,8 @@ or actual parent PIDs. Keep missing-resume and unrelated-owner refusal cases.
 - Run locked cargo check/test and strict Clippy in LITE-MODE. The real egui
   widget matrix covers 100/125/150/175/200% logical layouts, stable streaming,
   persistent Stop, long source/card bounds, and small/short/portrait dialogs.
-- Run Lite tools/verify.py, verify_preparation.py, verify_history_search.py and
-  verify_developer.py with the private runtime. Cover silent/dripping child Stop,
+- Run Lite tools/verify.py, verify_preparation.py, verify_history_search.py,
+  verify_upload.py and verify_developer.py with the private runtime. Cover silent/dripping child Stop,
   absolute deadlines, exited-parent descendants, unrelated sibling preservation,
   failed Job assignment, late-result suppression and exactly-once upload handoff.
   tools/verify.py also covers the Cloud tab against a stand-in account (requests carry the

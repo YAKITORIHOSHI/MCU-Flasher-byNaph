@@ -124,6 +124,15 @@ def child_setup():
     package_jobs.package_core_directory = lambda: core
     # Make missing-package notices useful in this separate product.
     platform_runtime.repair_command = lambda: "retry Compile or Upload in Lite; board tools prepare automatically"
+    # The guard accepts only the Python inside its own app folder and finds that folder from its file, which
+    # is the engine snapshot here. Lite runs the main app's Python: without this, Linux refuses every esptool.
+    from src.modules import private_python_guard as guard
+    application = Path(__file__).resolve().parents[2]
+    guard._PROJECT_ROOT = application
+    guard.PRIVATE_PYTHON_DIR = application / "src" / "_python"
+    guard.RUNTIME_SOURCE = application / "src" / "python-runtime"
+    guard.ENV_PYTHON_DIR = application / "env"
+    guard.LINUX_ENV_DIR = application / ".venv-linux"
     # Secret Keys: the engine snapshot's own app folder holds no keys, so read the main app's computer
     # key and Global/Cloud Keys where it keeps them; a staged sketch carries its sealed Local Keys.
     try:
@@ -131,7 +140,7 @@ def child_setup():
     except ImportError:  # An older engine has no Secret Keys.
         pass
     else:
-        keys_home = platform_runtime.app_home(Path(__file__).resolve().parents[2]) / "data" / "secret-keys"
+        keys_home = platform_runtime.app_home(application) / "data" / "secret-keys"
         secret_keys._home = lambda: keys_home
     from src.modules import offline_runtime
     offline_runtime.bootstrap_instruction = lambda detail="Missing board dependency": (

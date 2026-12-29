@@ -72,6 +72,8 @@ uses the same build tools, boards and libraries. To open and use it, see the
   Missing tools are prepared automatically before the first build. After tool
   preparation, Lite reads the latest saved source bytes. Upload reuses firmware
   when the saved build for that board still verifies against those bytes.
+  On Ubuntu, ESP32 and ESP8266 boards upload over USB with the main app's own tools, as on
+  Windows, instead of stopping with "requires MCU Flasher's private Python runtime".
   Clean works for MicroPython sketches too, clearing Lite's private copy's
   compiled files and rebuilding its sketch environment. As in the main app,
   builds pass the sketch's Secret Keys and bring in the libraries its libraries

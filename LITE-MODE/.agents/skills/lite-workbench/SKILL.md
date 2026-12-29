@@ -96,6 +96,9 @@ Run the scoped verifier with a private interpreter and without display variables
 including tools/verify_preparation.py for external saves during idle, preparation
 and Upload, missing-uploader, reuse and cancellation, and
 tools/verify_history_search.py for history/search/readiness.
+tools/verify_upload.py starts the backend copy in a small app folder with a Python of its own:
+an ESP upload must take the main app's Python there and refuse every other one. A backend call
+that a check replaces with a mock proves nothing about what that call does in the copy.
 Run cargo test for streaming monitor geometry and readiness/query regressions.
 Use the real offline uploader recipe with serial opens refused;
 mock the final upload callback rather than touching a connected board.

@@ -44,6 +44,11 @@ The terminal (`src/terminal.rs`) stays outside it: `alacritty_terminal` runs one
 from the Rust window, in the open sketch's folder.
 Reuse the main backend from a private source snapshot. Changes to the original
 backend should be adopted on the next worker start; do not fork its build logic.
+The snapshot is not the app folder: a main module that finds the app from its own file sees the state
+folder in Lite. `child_setup()` points each such module at the main app, `private_python_guard` included:
+it decides whether esptool may start, so without that Linux refuses every wired ESP32 upload. Redirect a
+new one there and check it in `tools/verify_upload.py`; never loosen the guard, which must go on refusing
+any other Python.
 Private settings, source snapshots and build state live in Lite's own
 per-user state directory. Clean must operate only there. Packages use the shared
 main native core. Only the Code editor's Save and an AI edit's Reject change an original sketch:
@@ -229,7 +234,7 @@ removing decorative marks must retain boxed-table padding.
 
 Use `cargo check --locked`, `cargo clippy --locked --all-targets -- -D warnings`
 and `cargo test --locked`, plus `python -B tools/verify.py`,
-`tools/verify_preparation.py`, `tools/verify_shared_store.py` and
+`tools/verify_preparation.py`, `tools/verify_shared_store.py`, `tools/verify_upload.py` and
 `tools/verify_history_search.py` for behavior changes. The Rust checks render streaming monitors without a native window.
 The verifiers use owned
 temporary fixtures; never compile, clean, download into, or probe live projects
