@@ -43,7 +43,7 @@ class AIChangesChecks(unittest.TestCase):
 
     def queue(self, name, before="old\n", after="new\n", prompt=None):
         path = self.root / name
-        path.write_text(after, encoding="utf-8")
+        path.write_text(after, encoding="utf-8", newline="")
         self.manager.queue_ai_edit_snapshot(path, before, after, prompt_context=prompt)
         return path
 
@@ -141,7 +141,7 @@ class AIChangesChecks(unittest.TestCase):
         added = self.root / "manual.h"
         renamed = self.root / "manual.cpp"
         with watcher.user_file_operation(added):
-            added.write_text("#pragma once\n", encoding="utf-8")
+            added.write_text("#pragma once\n", encoding="utf-8", newline="")
             self.scan(watcher)
         self.scan(watcher)
         with watcher.user_file_operation(added, renamed):
@@ -170,8 +170,9 @@ class AIChangesChecks(unittest.TestCase):
         # App-codebase and metadata calls are explicitly mocked for this fixture.
         with patch.object(web_bridge, "is_application_codebase_dir", return_value=False), \
              patch.object(web_bridge, "ensure_hidden_read_first_md"):
-            for name, expected in (("manual.cpp", ""), ("manual.h", "#pragma once\n"),
-                                   ("manual.ino", "void setup() {\n\n}\n\nvoid loop() {\n\n}\n")):
+            # Arduino joins every .ino of a sketch, so only its main one starts with setup() and loop().
+            for name, expected in (("manual.cpp", ""), ("manual.h", "#pragma once\n"), ("manual.ino", ""),
+                                   (f"{self.root.name}.ino", "void setup() {\n\n}\n\nvoid loop() {\n\n}\n")):
                 self.assertTrue(api.add_project_file(name)["success"])
                 # A C++ sketch keeps new headers in src/h and new sources in src/cpp.
                 self.assertEqual(organized_destination(self.root, name).read_text(), expected)
@@ -191,8 +192,8 @@ class AIChangesChecks(unittest.TestCase):
         self.scan(watcher)
         added = [self.root / "src" / "extra.h", self.root / "src" / "h" / "util.hpp"]
         for path in added:
-            path.write_text("#pragma once\n", encoding="utf-8")
-        (self.root / "src" / "notes.md").write_text("not a source\n", encoding="utf-8")
+            path.write_text("#pragma once\n", encoding="utf-8", newline="")
+        (self.root / "src" / "notes.md").write_text("not a source\n", encoding="utf-8", newline="")
         self.scan(watcher)
         for item in watcher._pending_settle.values():
             item["last_change_time"] -= 1
@@ -216,7 +217,7 @@ class AIChangesChecks(unittest.TestCase):
         self.scan(watcher)
         self.assertFalse(self.manager.has_any_pending_ai_edits())
         # An edit to a Web Bundle file from outside the editor is reviewed like any other.
-        (self.root / "data" / "app.js").write_text("// AI\n", encoding="utf-8")
+        (self.root / "data" / "app.js").write_text("// AI\n", encoding="utf-8", newline="")
         self.scan(watcher)
         for item in watcher._pending_settle.values():
             item["last_change_time"] -= 1
@@ -226,7 +227,7 @@ class AIChangesChecks(unittest.TestCase):
 
     def test_external_file_deletion_is_reviewed_and_reject_restores(self):
         path = self.root / "external.txt"
-        path.write_text("previous note", encoding="utf-8")
+        path.write_text("previous note", encoding="utf-8", newline="")
         watcher = self.watcher()
         self.scan(watcher)
         path.unlink()
@@ -321,7 +322,7 @@ class AIChangesChecks(unittest.TestCase):
 
     def test_combined_pending_file_retains_both_channel_sources(self):
         path = self.queue("Combined.cpp", prompt={"id": "cli", "prompt": "Terminal edit", "source": "cli", "sourceVersion": 1})
-        path.write_text("newer\n", encoding="utf-8")  # the watcher queues what it read from disk
+        path.write_text("newer\n", encoding="utf-8", newline="")  # the watcher queues what it read from disk
         self.manager.queue_ai_edit_snapshot(path, "new\n", "newer\n",
             prompt_context={"id": "assistant", "prompt": "Assistant edit", "source": "assistant", "sourceVersion": 1})
         review = self.manager.consume_ai_edit_snapshot(str(path))
@@ -415,12 +416,12 @@ class AIChangesChecks(unittest.TestCase):
 
     def test_watcher_keeps_first_change_context_when_another_prompt_arrives_during_settle(self):
         path = self.root / "Sensor.cpp"
-        path.write_text("original", encoding="utf-8")
+        path.write_text("original", encoding="utf-8", newline="")
         watcher = self.watcher()
         self.scan(watcher)
         (self.root / ".mcu_flasher_build_cache").mkdir(exist_ok=True)
         PromptInputTracker(self.root, source="cli").feed("Edit sensor from terminal\r")
-        path.write_text("CLI edit", encoding="utf-8")
+        path.write_text("CLI edit", encoding="utf-8", newline="")
         self.scan(watcher)
         PromptInputTracker(self.root, source="assistant").feed("Another prompt from assistant\r")
         for item in watcher._pending_settle.values():
@@ -430,15 +431,15 @@ class AIChangesChecks(unittest.TestCase):
 
     def test_watcher_records_both_sources_if_file_changes_again_while_settling(self):
         path = self.root / "Sensor.cpp"
-        path.write_text("original", encoding="utf-8")
+        path.write_text("original", encoding="utf-8", newline="")
         watcher = self.watcher()
         self.scan(watcher)
         (self.root / ".mcu_flasher_build_cache").mkdir(exist_ok=True)
         PromptInputTracker(self.root, source="cli").feed("Edit sensor from terminal\r")
-        path.write_text("CLI edit", encoding="utf-8")
+        path.write_text("CLI edit", encoding="utf-8", newline="")
         self.scan(watcher)
         PromptInputTracker(self.root, source="assistant").feed("Update sensor from assistant\r")
-        path.write_text("Assistant edit", encoding="utf-8")
+        path.write_text("Assistant edit", encoding="utf-8", newline="")
         self.scan(watcher)
         for item in watcher._pending_settle.values():
             item["last_change_time"] -= 1
@@ -551,12 +552,12 @@ class AIChangesChecks(unittest.TestCase):
 
     def test_new_watcher_does_not_attribute_edits_to_a_prior_session_prompt(self):
         path = self.root / "Sensor.cpp"
-        path.write_text("original", encoding="utf-8")
+        path.write_text("original", encoding="utf-8", newline="")
         (self.root / ".mcu_flasher_build_cache").mkdir(exist_ok=True)
         PromptInputTracker(self.root, source="assistant").feed("A prior session prompt\r")
         watcher = self.watcher()
         self.scan(watcher)
-        path.write_text("unobserved edit", encoding="utf-8")
+        path.write_text("unobserved edit", encoding="utf-8", newline="")
         self.scan(watcher)
         for item in watcher._pending_settle.values():
             item["last_change_time"] -= 1
@@ -736,7 +737,7 @@ class AIChangesChecks(unittest.TestCase):
         deleted = self.queue("Deleted.h", before="old\n", after="ai\n")
         self.manager.shutdown()
         # MCU Flasher is closed: another tool edits one file and removes another.
-        changed.write_text("edited while closed\n", encoding="utf-8")
+        changed.write_text("edited while closed\n", encoding="utf-8", newline="")
         deleted.unlink()
         reopened = self.reopen()
         self.assertEqual([Path(item["path"]).name for item in reopened.get_ai_edit_reviews()], ["Kept.ino"])
@@ -764,10 +765,10 @@ class AIChangesChecks(unittest.TestCase):
         project.mkdir()
         first = AIReviewManager(project)
         path = project / "Sketch.ino"
-        path.write_text("ai\n", encoding="utf-8")
+        path.write_text("ai\n", encoding="utf-8", newline="")
         self.assertTrue(first.queue_ai_edit_snapshot(path, "old\n", "ai\n"))
         first.shutdown()
-        path.write_text("edited while closed\n", encoding="utf-8")
+        path.write_text("edited while closed\n", encoding="utf-8", newline="")
         backend_manager = AIReviewManager(project)  # the backend binds at construction
         self.addCleanup(backend_manager.shutdown)
         backend_manager.bind_project(project)       # open_project binds the same sketch again
@@ -779,10 +780,10 @@ class AIChangesChecks(unittest.TestCase):
         manager = AIReviewManager(self.root)
         self.addCleanup(manager.shutdown)
         path = self.root / "Live.ino"
-        path.write_text("ai\n", encoding="utf-8")
+        path.write_text("ai\n", encoding="utf-8", newline="")
         self.assertTrue(manager.queue_ai_edit_snapshot(path, "old\n", "ai\n"))
         # A newer edit the watcher has not settled yet must not dismiss the review.
-        path.write_text("ai, then more\n", encoding="utf-8")
+        path.write_text("ai, then more\n", encoding="utf-8", newline="")
         manager.bind_project(self.root)
         self.assertTrue(manager.has_pending_ai_edit(str(path)))
         self.assertEqual(manager.take_dismissed_reviews(), [])
@@ -909,7 +910,7 @@ class AIChangesChecks(unittest.TestCase):
     def _detected_edit(self, api, name="Sensor.ino", prompt=None):
         """Queue one observed AI edit and deliver its detection to the backend."""
         path = self.root / name
-        path.write_text("new\n", encoding="utf-8")
+        path.write_text("new\n", encoding="utf-8", newline="")
         self.manager.queue_ai_edit_snapshot(path, "old\n", "new\n", prompt_context=prompt)
         api._on_ai_edit_detected(str(path), "old\n", "new\n", True, True)
         return path
