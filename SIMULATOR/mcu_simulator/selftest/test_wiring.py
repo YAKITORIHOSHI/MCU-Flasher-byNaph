@@ -2643,8 +2643,13 @@ def check_own_current(app) -> None:
                 continue
             raise AssertionError(f"A project with {wrong!r} mA opened")
         window._set_supply_control(supply, "current_limit", .1)
-        window._refresh_live()
-        assert "Over the 0.1 A limit" in window.engine.alerts[supply][0] and supply in scene._stress_badges
+        shown = lambda: "Over the 0.1 A limit" in window.engine.alerts[supply][0] and supply in scene._stress_badges
+        for _turn in range(100):
+            window._refresh_live()  # a busy engine sends it away, and the next turn of the timer asks again
+            if shown():
+                break
+            time.sleep(.02)
+        assert shown(), window.engine.alerts
     finally:
         close_fixture(window)
 
