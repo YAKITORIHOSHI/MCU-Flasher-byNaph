@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import sys
 import time
+from collections import deque
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -486,6 +487,19 @@ def test_instruments():
     picture = engine.parts["o"].picture()
     line, text = picture["CH1"]
     assert list(picture) == ["CH1"] and near(sum(line) / len(line), 1.25, .1) and "490 Hz" in text, text
+    # A picture reads the end of what the oscilloscope saw. With 40,000 changes, four of them took the window 30% of its time.
+    read, part = [], engine.parts["o"]
+
+    class Seen(deque):
+        def __reversed__(self):
+            for entry in super().__reversed__():
+                read.append(entry)
+                yield entry
+
+    now = engine.cpu_cycles()
+    part._seen["CH1"] = Seen((now - 50 * back, "ramp", back % 100 / 20) for back in reversed(range(40_000)))
+    line, _text = part.picture()["CH1"]
+    assert near(max(line), 4.95, .1) and len(read) < 11_000, (max(line), len(read))
     engine.set_live(False)
     assert not engine.parts["o"].picture()
 

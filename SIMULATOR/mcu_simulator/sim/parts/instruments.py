@@ -210,9 +210,14 @@ class OscilloscopePart(Part):
         found = [volts := steps.get(step, volts) for step in range(AC_PHASES)]
         return found, STEP * (max(found) - min(found))
 
-    def _reader(self, pin):
-        """A function that gives the volts of a channel at a cycle."""
-        seen = [(at, how, (self._whole(value[0]), value[1]) if how == "wave" else value) for at, how, value in self._seen[pin]]
+    def _reader(self, pin, since):
+        """A function that gives the volts of a channel at any cycle from ``since`` on. A picture is only the end of what was seen."""
+        seen = []
+        for entry in reversed(self._seen[pin]):
+            seen.append(entry if entry[1] != "wave" else (entry[0], "wave", (self._whole(entry[2][0]), entry[2][1])))
+            if entry[0] <= since:
+                break
+        seen.reverse()
         starts = [entry[0] for entry in seen]
 
         def volts(at):
@@ -239,7 +244,8 @@ class OscilloscopePart(Part):
         if not self.grounded or self.broken or self._engine is None:
             return {}
         now, span = self._engine.cpu_cycles(), SECONDS[self.props["time"]] * DIVISIONS * CLOCK_HZ
-        readers = {pin: self._reader(pin) for pin in self.CHANNELS if (self.id, pin) in self.hub.wired}
+        # The rise that it starts at is up to 2.8 pictures back, and a fifth of a picture comes before that.
+        readers = {pin: self._reader(pin, now - 3.1 * span) for pin in self.CHANNELS if (self.id, pin) in self.hub.wired}
         start, step = now - span, span / POINTS
         if "CH1" in readers:
             volts, level = readers["CH1"], self.props["trigger"]

@@ -374,7 +374,8 @@ def main() -> int:
     close_fixture(window)
     print("The graphics card draws the same map as the processor, and the processor takes over when it fails")
     sys.stdout.flush()
-    os._exit(0)  # Mesa can stumble over its own end
+    if sys.platform != "win32":
+        os._exit(0)  # Mesa can stumble over its own end
 
 
 if __name__ == "__main__":
