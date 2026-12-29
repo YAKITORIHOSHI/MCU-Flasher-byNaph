@@ -1007,7 +1007,7 @@ for at in range(8):
     strip[at] = (at, 20 * at, 255 - at)
 strip.write()
 sensor = ADC(Pin(POT), atten=ADC.ATTN_11DB)
-servo = PWM(Pin(SERVO), freq=50, duty_ns=2000000)
+servo = PWM(Pin(SERVO), freq=50, duty_u16=6554)  # 2 ms
 print("ready")
 while True:
     print("volts", sensor.read_uv() // 1000)

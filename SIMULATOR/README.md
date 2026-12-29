@@ -26,7 +26,7 @@ It comes with MCU Flasher and runs the same sketches.
 
 Every start installs updates by itself, then checks what the simulator needs and installs what is missing: Qt, the processors of the Uno and the micro:bit, the ESP32 emulators, Arduino CLI and the compilers for the Uno, the ATtiny and the micro:bit. It uses the Python, Qt and Arduino CLI of MCU Flasher when they are there. When MCU Flasher or MCU Lite is missing from the folder, it downloads that again. The first start needs the internet and takes a few minutes. On Linux it may ask for your password to install system libraries. Setup also adds MCU Simulator, MCU Flasher and MCU Lite to the Start menu or applications menu. Another Python on the computer is never used.
 
-The **ESP32 compiler** is optional, because it is about 1 GB to download and uses about 3.3 GB. Setup offers it until it is installed, except when it opens a circuit without an ESP32 board.
+The **ESP32 compiler** is for Arduino C++ on the ESP32 boards. MicroPython does not need it. It is optional, because it is about 1 GB to download and uses about 3.3 GB. Setup offers it until it is installed, except when it opens a circuit without an ESP32 board.
 
 From a terminal on Linux:
 

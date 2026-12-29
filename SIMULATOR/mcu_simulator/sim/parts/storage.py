@@ -131,7 +131,7 @@ class SdCard(SpiDevice):
         self._command.clear()
         if not selected:
             self._out, self._at, self._reading = b"", 0, None
-            if self._data is not None or self._writing is not None:
+            if self._data is not None:  # a block that breaks off. Before it begins, some libraries let go for a moment
                 self._data = self._writing = None
 
     # ── what it takes in ─────────────────────────────────────────────────────

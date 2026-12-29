@@ -271,13 +271,20 @@ def test_microbit_compiler() -> None:
         real = bootstrap.unpack
         with patch.object(bootstrap, "need_space"), patch.object(host, "avr_data", return_value=data), \
                 patch.object(host, "microbit_core", lambda: core if (core / "platform.txt").is_file() else None), \
-                patch.object(bootstrap, "unpack", lambda archive, into, unused: (unpacked.append(into), real(archive, into, unused))):
+                patch.object(bootstrap, "unpack", lambda archive, into, unused=None: (unpacked.append(into), real(archive, into, unused))):
             with patch.object(bootstrap, "download", side_effect=bootstrap.SetupError("No internet.")):
                 bootstrap.prepare_microbit(report)
             assert notes.pop()[1] == "warn" and not unpacked
             with patch.object(bootstrap, "download", return_value=archives):
                 bootstrap.prepare_microbit(report)
-        assert notes == [("micro:bit compiler: ready", "ok")], notes
+            assert len(unpacked) == 3, "The compiler, Arduino's core and the board's own runtime"
+            assert host.microbit_runtime() is not None
+            bootstrap.prepare_microbit(report)
+            assert len(unpacked) == 3, "It is all there"
+            (data / "packages/dal/archive.sha256").write_text("of an older Simulator", encoding="utf-8")
+            bootstrap.prepare_microbit(report)
+            assert len(unpacked) == 4, "An update brings a newer runtime"
+        assert notes == [("micro:bit compiler: ready", "ok")] * 3, notes
         assert sorted(path.relative_to(runtime / "arm-gcc").as_posix() for path in (runtime / "arm-gcc").rglob("*") if path.is_file()) == [
             deep, "bin/arm-none-eabi-g++"]
         inside = max(len(str(path.relative_to(runtime))) for path in unpacked) + len(f"/xpack-arm-none-eabi-gcc-8.3.1-1.4/{deep}")

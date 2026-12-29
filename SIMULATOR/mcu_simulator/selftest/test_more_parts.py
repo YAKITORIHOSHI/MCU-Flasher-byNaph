@@ -426,6 +426,22 @@ def test_sd_card():
             assert "Another card module" in other.parts["c"].state()["problem"]
             engine.set_live(False)
             assert not engine.parts["c"].state()["card"], "Stop closes the file"
+        # MicroPython's sdcard.py lets go of CS between a write command and its block. A real card goes on waiting for it.
+        engine = bench({"c": ("sd-card", settings)}, powered("c"))
+        engine.start()
+        slot = engine.parts["c"].slot
+        slot._idle = False
+        for told in bytes((0x58, 0, 0, 0x30, 0, 1)), b"\xfe" + b"\x5a" * 512 + b"\xff\xff":  # CMD24, then the block
+            slot.picked(True)
+            slot.exchange_all(told)
+            slot.picked(False)
+        assert slot.image.read(0x3000) == b"\x5a" * 512
+        slot.picked(True)
+        slot.exchange_all(bytes((0x58, 0, 0, 0x30, 0, 1)) + b"\xfe" + b"\x11" * 100)
+        slot.picked(False)
+        slot.exchange_all(b"\x11" * 420)
+        assert slot.image.read(0x3000) == b"\x5a" * 512, "A block that breaks off is lost"
+        engine.set_live(False)
         image = Path(place, "test 4 GB.img")
         assert image.stat().st_size < 8_000_000, "It grows only as it is used"
         gone = bench({"c": ("sd-card", {"folder": str(Path(place, "gone")), "card": "test"})}, powered("c"))

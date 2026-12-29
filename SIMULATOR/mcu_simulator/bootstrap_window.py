@@ -29,7 +29,7 @@ from main.qt.theme import register_fonts
 from sim import host
 
 STEPS = ("Python packages", *(name for name, _step in bootstrap.STEPS))
-ESP32_OFFER = ("ESP32 sketches need Espressif's compiler. It is about 1 GB to download and uses about 3.3 GB of disk space. "
+ESP32_OFFER = ("Arduino sketches for the ESP32 boards need Espressif's compiler. It is about 1 GB to download and uses about 3.3 GB of disk space. "
                "The Arduino Uno works without it.")
 
 # The colors of the simulator's icon: solder mask, copper and its lamps. "tag" is copper that small text can use.

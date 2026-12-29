@@ -25,7 +25,9 @@
 #include "freertos/idf_additions.h"
 #include "freertos/semphr.h"
 #include "freertos/task.h"
+#include "adc_cali_interface.h"
 #include "driver/gpio.h"
+#include "esp_adc/adc_cali_scheme.h"
 #include "soc/gpio_reg.h"
 #include "soc/soc_caps.h"
 #ifdef ARDUINO
@@ -201,6 +203,48 @@ int IRAM_ATTR __wrap_gpio_get_level(gpio_num_t pin)
     }
     return __real_gpio_get_level(pin);
 }
+
+/* ---- The analog pins ----
+ * An emulated chip has no calibration burnt in, so it gets the one that the emulator measures by. */
+
+/* What fills the range, in mV, for each attenuation: the same numbers as in esp32-gpio.patch. */
+#if CONFIG_IDF_TARGET_ESP32
+static const int adc_full_scale[4] = {950, 1250, 1750, 2450};
+#elif CONFIG_IDF_TARGET_ESP32S3
+static const int adc_full_scale[4] = {950, 1250, 1750, 3100};
+#else
+static const int adc_full_scale[4] = {750, 1050, 1300, 2500};
+#endif
+
+static esp_err_t adc_millivolts(void *context, int raw, int *voltage)
+{
+    *voltage = (raw * *(const int *)context + 2047) / 4095;
+    return ESP_OK;
+}
+
+static esp_err_t adc_calibration(int attenuation, adc_cali_handle_t *made)
+{
+    adc_cali_scheme_t *scheme = calloc(1, sizeof *scheme);
+    int *full = malloc(sizeof *full); /* two pieces, because the driver frees both */
+    if (!scheme || !full) return ESP_ERR_NO_MEM;
+    *full = adc_full_scale[attenuation & 3];
+    scheme->raw_to_voltage = adc_millivolts;
+    scheme->ctx = full;
+    *made = scheme;
+    return ESP_OK;
+}
+
+#if ADC_CALI_SCHEME_LINE_FITTING_SUPPORTED
+esp_err_t __wrap_adc_cali_create_scheme_line_fitting(const adc_cali_line_fitting_config_t *wanted, adc_cali_handle_t *made)
+{
+    return adc_calibration(wanted->atten, made);
+}
+#else
+esp_err_t __wrap_adc_cali_create_scheme_curve_fitting(const adc_cali_curve_fitting_config_t *wanted, adc_cali_handle_t *made)
+{
+    return adc_calibration(wanted->atten, made);
+}
+#endif
 
 /* ---- Addresses. The simulator gives each board its own, in the network device. ---- */
 
