@@ -53,6 +53,7 @@
       const host = document.getElementById('assistant');
       term.open(host);
       window.mcuTerminalEngine?.(term);
+      window.mcuFollowLook?.(term);
       let bridge = null, generation = 0, lastSize = '', fitTimer = 0, follow = false;
       let configured = false, started = false;
       let parsedGeneration = null, startupPresented = false;

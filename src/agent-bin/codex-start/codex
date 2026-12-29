@@ -1,0 +1,7 @@
+#!/bin/sh
+# The codex of the app's own terminals: the installed Codex, and without its background server where that cannot start.
+# See main/core/codex_start.py.
+root=$(CDPATH='' cd -- "$(dirname -- "$0")/../../.." && pwd) || exit 3
+python="$root/.venv-linux/bin/python"
+[ -x "$python" ] || python=/usr/bin/python3  # Never another Python on the PATH.
+exec "$python" -I -B -X utf8 "$root/main/core/codex_start.py" "$@"

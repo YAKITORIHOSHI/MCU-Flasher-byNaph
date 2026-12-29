@@ -339,8 +339,116 @@
     watchResolution();
   };
 
-  /* Whether a terminal background, in any CSS color form xterm takes, is a light surface. */
-  window.mcuLightSurface = function (color) {
+  /*
+   * An assistant's blocks in the app's look. Codex reads the terminal's colors once, as it starts, and prints
+   * exact ones: after a switch between light and dark, or with a theme of its own, its messages and changed
+   * lines stay light on the dark page, or the other way round. So a block made for the other look is drawn as
+   * the same tint of this page. Only the drawing changes: what the program wrote stays in the buffer, so
+   * switching back shows its own colors again. xterm keeps the text on it readable (minimumContrastRatio).
+   */
+  const RGB = 0x3000000, P256 = 0x2000000, P16 = 0x1000000, MODE = 0x3000000;
+  const GRAYS = {0: 0x000000, 7: 0xe5e5e5, 8: 0x666666, 15: 0xffffff};
+  let painting = null;  // the look of the terminal that is drawing its rows now
+
+  function luminance([red, green, blue]) {
+    const [r, g, b] = [red, green, blue].map(value => {
+      const unit = Math.min(255, Math.max(0, value)) / 255;
+      return unit <= 0.03928 ? unit / 12.92 : ((unit + 0.055) / 1.055) ** 2.4;
+    });
+    return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+  }
+
+  /* The color of a block on this page: `page` is the terminal's own background, `rgb` what the program asked for. */
+  window.mcuBlockColor = function (rgb, page) {
+    const light = luminance(page) > 0.4, own = luminance(rgb);
+    const high = Math.max(...rgb), low = Math.min(...rgb), mean = (rgb[0] + rgb[1] + rgb[2]) / 3;
+    // Pure white and black are meant as such, in a QR code for one, and a vivid color is a mark, not a surface.
+    if (low === 255 || high === 0 || (high > 200 && (high - low) / high > 0.6)) return rgb;
+    if (light ? own > 0.12 : own < 0.35) return rgb;
+    const share = light ? 0.03 + 0.0006 * mean : 0.06 + 0.0015 * (255 - mean);
+    const target = light ? 0 : 255;
+    // The page's own hue would swallow a pale red or green, so a tinted block stands on its gray.
+    const tinted = Math.min(1, (high - low) / 30), gray = (page[0] + page[1] + page[2]) / 3;
+    return rgb.map((value, index) => {
+      const under = page[index] + (gray - page[index]) * tinted;
+      const base = under + (target - under) * share;
+      return Math.round(Math.min(255, Math.max(0, base + 1.6 * (value - mean))));
+    });
+  };
+
+  function indexed(index) {
+    if (index >= 232) return Array(3).fill(8 + 10 * (index - 232));
+    const step = value => value ? 55 + 40 * value : 0;
+    index -= 16;
+    return [step(Math.floor(index / 36)), step(Math.floor(index / 6) % 6), step(index % 6)];
+  }
+
+  function blockAttribute(bg, look) {
+    const mode = bg & MODE;
+    const key = bg & 0x3ffffff;
+    if (!mode || key === look.canvas) return bg & ~0x3ffffff;
+    let drawn = look.blocks.get(key);
+    if (drawn === undefined) {
+      const index = bg & 0xff;
+      if (mode === P16) {
+        // The theme's black and white are inks, readable as text. As a block they are black and white.
+        drawn = index in GRAYS ? RGB | GRAYS[index] : key;
+      } else {
+        const rgb = mode === P256 ? indexed(index) : [(bg >> 16) & 0xff, (bg >> 8) & 0xff, index];
+        const [red, green, blue] = mode === P256 && index < 16 ? rgb : window.mcuBlockColor(rgb, look.page);
+        drawn = mode === P256 && index < 16 ? key : RGB | (red << 16) | (green << 8) | blue;
+      }
+      if (look.blocks.size > 4000) look.blocks.clear();
+      look.blocks.set(key, drawn);
+    }
+    return (bg & ~0x3ffffff) | drawn;
+  }
+
+  /* A full-screen assistant fills the whole view with one color of its own, which would stand in the workspace
+   * as a square sheet. The page's glass shows in its place. */
+  function canvasOf(core) {
+    const buffer = core.buffer, last = core.cols - 1;
+    if (buffer !== core.buffers?.alt || last < 1) return null;
+    const top = buffer.lines.get(buffer.ybase), bottom = buffer.lines.get(buffer.ybase + core.rows - 1);
+    if (!top?.getBg || !bottom) return null;
+    const corners = [top.getBg(0), top.getBg(last), bottom.getBg(0), bottom.getBg(last)].map(bg => bg & 0x3ffffff);
+    return (corners[0] & MODE) === RGB && corners.every(bg => bg === corners[0]) ? corners[0] : null;
+  }
+
+  window.mcuFollowLook = function (term) {
+    const core = term._core, service = core?._renderService, line = core?.buffer?.lines?.get(0);
+    const cells = line && Object.getPrototypeOf(line);
+    if (!service?._renderRows || !cells?.loadCell) return false;  // another xterm: the program's own colors
+    if (!cells.mcuLook) {
+      const load = cells.loadCell;
+      cells.loadCell = function (index, cell) {
+        const loaded = load.call(this, index, cell);
+        if (painting) loaded.bg = blockAttribute(loaded.bg, painting);
+        return loaded;
+      };
+      cells.mcuLook = true;
+    }
+    const look = {background: null, page: null, canvas: null, blocks: new Map()};
+    const draw = service._renderRows;
+    service._renderRows = function (start, end) {
+      const background = term.options.theme?.background;
+      if (background !== look.background) {
+        look.background = background;
+        look.page = channelsOf(background);
+        look.blocks.clear();
+      }
+      const canvas = look.page ? canvasOf(core) : null;
+      if (canvas !== look.canvas) {
+        look.canvas = canvas;
+        term.refresh(0, term.rows - 1);  // rows that were drawn before the color was known
+      }
+      painting = look.page ? look : null;
+      try { return draw.call(this, start, end); } finally { painting = null; }
+    };
+    return true;
+  };
+
+  function channelsOf(color) {
     const text = String(color || "").trim().toLowerCase();
     let channels = null;
     const hex = /^#([0-9a-f]{3,8})$/.exec(text);
@@ -351,11 +459,12 @@
       const rgb = /^rgba?\(([^)]+)\)$/.exec(text);
       if (rgb) channels = rgb[1].split(/[\s,/]+/).slice(0, 3).map(Number);
     }
-    if (!channels || channels.some(value => !Number.isFinite(value))) return false;
-    const [red, green, blue] = channels.map(value => {
-      const unit = Math.min(255, Math.max(0, value)) / 255;
-      return unit <= 0.03928 ? unit / 12.92 : ((unit + 0.055) / 1.055) ** 2.4;
-    });
-    return 0.2126 * red + 0.7152 * green + 0.0722 * blue > 0.4;
+    return channels && channels.every(value => Number.isFinite(value)) ? channels : null;
+  }
+
+  /* Whether a terminal background, in any CSS color form xterm takes, is a light surface. */
+  window.mcuLightSurface = function (color) {
+    const channels = channelsOf(color);
+    return channels ? luminance(channels) > 0.4 : false;
   };
 })();

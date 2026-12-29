@@ -216,9 +216,14 @@ def is_opencode_installed() -> bool:
 active_ai_proc = None
 
 
-def _resolve_ai_theme() -> dict:
+def _resolve_ai_theme(look=None) -> dict:
+    """The page's colors: the workspace's look, or the saved theme for a terminal of its own."""
     from main.core.theme import _palette_key, get_theme_mode
 
+    if look is not None:
+        colors = look["colors"]
+        return {"mode": look["mode"], "bg": look["surface"]["fallback"], "fg": colors["foreground"],
+                "cursor": colors["cursor"], "selection": colors["selectionBackground"]}
     theme = _palette_key(get_theme_mode())
     if theme == "light":
         return {
@@ -356,6 +361,22 @@ HTML_CONTENT_TEMPLATE = r"""<!DOCTYPE html>
             width: 0;
             height: 0;
         }
+        /* In a workspace the page paints its own copy of the window's glass, then a smoked well for the text. */
+        :root { --scene-width: 100vw; --scene-height: 62.5vw; --scene-x: 0px; --scene-y: 0px; }
+        html.glass {
+            background: linear-gradient(var(--sheet), var(--sheet)),
+                var(--frost) var(--scene-x) var(--scene-y) / var(--scene-width) var(--scene-height) no-repeat,
+                var(--fallback) !important;
+        }
+        .glass body, .glass #terminal-container .xterm-viewport, .glass #terminal-container .xterm-screen {
+            background: transparent !important;
+        }
+        /* At 125% and 150% the page comes out a little wider than its window, and would lose its right and bottom edge. */
+        .glass #terminal-container {
+            background: var(--reading); border: 1px solid var(--reading-rim); border-radius: 10px;
+            width: min(100%, var(--host-width, 100%)) !important; height: min(100%, var(--host-height, 100%)) !important;
+        }
+        .glass #terminal-container .xterm { padding: 8px !important; }
     </style>
     <link rel="stylesheet" href="/xterm/xterm.css" />
     <script src="/xterm/xterm.js" onerror="window.xtermErr=true"></script>
@@ -406,6 +427,27 @@ HTML_CONTENT_TEMPLATE = r"""<!DOCTYPE html>
             if (document.hasFocus()) fallbackInput.focus();
         }
 
+        // The workspace's look: its colors, glass and place in the window. It changes while the assistant runs.
+        const startLook = __LOOK__;
+        function showLook({colors, surface, backdrop}) {
+            const style = document.documentElement.style;
+            document.documentElement.classList.add('glass');
+            style.setProperty('--frost', `url('${surface.frost}')`);
+            for (const [name, value] of [['--fallback', surface.fallback], ['--sheet', surface.sheet],
+                                         ['--reading', surface.reading], ['--reading-rim', surface.readingRim]])
+                style.setProperty(name, value);
+            for (const [name, value] of [['--scene-width', backdrop.width], ['--scene-height', backdrop.height],
+                                         ['--scene-x', backdrop.x], ['--scene-y', backdrop.y],
+                                         ['--host-width', backdrop.hostWidth], ['--host-height', backdrop.hostHeight]])
+                if (Number.isFinite(value)) style.setProperty(name, value + 'px');
+            // Moving a divider sends the same colors again. Only new ones redraw the text, and reach the assistant.
+            const wanted = JSON.stringify(colors);
+            if (!term || showLook.colors === wanted) return;
+            showLook.colors = wanted;
+            term.options.theme = colors;
+            term.mcuReadable?.();
+        }
+
         if (window.xtermErr || typeof Terminal === 'undefined' || typeof FitAddon === 'undefined') {
             enableFallback();
         } else {
@@ -418,6 +460,7 @@ HTML_CONTENT_TEMPLATE = r"""<!DOCTYPE html>
                     scrollback: __SCROLLBACK__,
                     minimumContrastRatio: 4.5,
                     allowProposedApi: true,
+                    allowTransparency: Boolean(startLook),
                     scrollbar: { showScrollbar: false },
                     // pywinpty runs the bundled ConPTY (conpty.dll): VS Code's settings for it.
                     windowsPty: __WINDOWS_PTY__,
@@ -432,7 +475,9 @@ HTML_CONTENT_TEMPLATE = r"""<!DOCTYPE html>
                 fitAddon = new FitAddon.FitAddon();
                 term.loadAddon(fitAddon);
                 term.open(container);
+                if (startLook) showLook(startLook);
                 window.mcuTerminalEngine?.(term);
+                window.mcuFollowLook?.(term);
             } catch (e) {
                 console.warn('xterm.js failed to initialize, enabling fallback:', e);
                 term = null;
@@ -577,6 +622,7 @@ HTML_CONTENT_TEMPLATE = r"""<!DOCTYPE html>
             if (event.data instanceof ArrayBuffer) {
                 const command = JSON.parse(new TextDecoder().decode(event.data));
                 if (command.type === 'font') setFontSize(command.size);
+                if (command.type === 'look') { showLook(command); scheduleFit(); }
                 return;
             }
             if (term) {
@@ -645,19 +691,20 @@ HTML_CONTENT_TEMPLATE = r"""<!DOCTYPE html>
 """
 
 
-def get_ai_html(agent_name: str = "OpenCode", inline: bool = False, *, embedded: bool = False) -> str:
+def get_ai_html(agent_name: str = "OpenCode", inline: bool = False, *, embedded: bool = False, look=None) -> str:
     from main.core.terminal_frames import xterm_windows_pty
     from main.core.theme import get_palette
     from main.qt.theme import css_color, glass_tokens
     from src.modules.runtime_resources import performance_profile
     from src.modules.svg_icons import svg_source
 
-    theme = _resolve_ai_theme()
+    theme = _resolve_ai_theme(look)
     mode = theme["mode"]
     palette, glass = get_palette(mode), glass_tokens(mode)
     values = {
         "__STANDALONE_COVER__": "" if embedded else STARTUP_COVER,
         "__AGENT_NAME__": agent_name,
+        "__LOOK__": json.dumps(look),
         "__AGENT_INLINE__": "true" if inline else "false",
         "__THEME_BG__": theme["bg"],
         "__THEME_FG__": theme["fg"],
@@ -700,6 +747,7 @@ class TerminalServer:
         self.agent_name = agent.name if agent is not None else "OpenCode"
         self.command = command or find_opencode_cli() or "opencode"
         self.owner = owner
+        self.look = self._requested_look()
         self.codex_no_daemon = bool(agent and agent.id == "codex" and codex_no_daemon)
         self.directory = None
         self.pty = None
@@ -773,6 +821,30 @@ class TerminalServer:
             except (OSError, ValueError):
                 pass  # A write in progress is retried on the next poll.
         return None
+
+    def _requested_look(self):
+        """The look that the workspace wrote for this terminal (AIPanel._publish_look), or None."""
+        if self.owner is not None:
+            try:
+                look = json.loads((self.owner / "look.json").read_text(encoding="utf-8"))
+                if isinstance(look, dict) and {"mode", "colors", "surface", "backdrop"} <= look.keys():
+                    return look
+            except (OSError, ValueError):
+                pass  # The workspace is writing it. The next poll reads it.
+        return None
+
+    async def _watch_look(self, websocket):
+        sent, written = self.look, None
+        while self.is_running:
+            try:
+                changed = (self.owner / "look.json").stat().st_mtime_ns
+            except OSError:
+                changed = written
+            if changed != written and (wanted := self._requested_look()) is not None:
+                if wanted != sent:
+                    await websocket.send(json.dumps({"type": "look", **wanted}).encode("utf-8"))
+                sent, written = wanted, changed
+            await asyncio.sleep(.1)
 
     async def _watch_font_size(self, websocket, current):
         while self.is_running:
@@ -1186,8 +1258,8 @@ class TerminalServer:
         # Handle WebSocket -> PTY
         from src.modules.project_terminal import PtyResizer, _open_web_link, sanitize_terminal_input
         resizer = PtyResizer()
-        font_updates = (asyncio.create_task(self._watch_font_size(websocket, font_size))
-                        if self.owner is not None else None)
+        workspace_updates = ((asyncio.create_task(self._watch_font_size(websocket, font_size)),
+                              asyncio.create_task(self._watch_look(websocket))) if self.owner is not None else ())
         try:
             if self.owner is not None and not page_reports_ready:
                 # The fallback has no painted-frame event. It can show output
@@ -1252,17 +1324,16 @@ class TerminalServer:
             tracker_queue.put(None)
             write_queue.put(None)
             output_pump.cancel()
-            if font_updates is not None:
-                font_updates.cancel()
-            tasks = (output_pump,) if font_updates is None else (output_pump, font_updates)
-            await asyncio.gather(*tasks, return_exceptions=True)
+            for updates in workspace_updates:
+                updates.cancel()
+            await asyncio.gather(output_pump, *workspace_updates, return_exceptions=True)
             self.stop()
 
     def run_http_server(self):
         from main.core.theme import Theme
 
         page = get_ai_html(self.agent_name, bool(self.agent is not None and self.agent.inline),
-                           embedded=self.owner is not None)
+                           embedded=self.owner is not None, look=self.look)
         assets = {
             "/xterm/xterm.css": ("src/assets/xterm/xterm.css", "text/css"),
             "/xterm/xterm.js": ("src/assets/xterm/xterm.js", "application/javascript"),
@@ -1317,7 +1388,9 @@ class TerminalServer:
             raise RuntimeError("The Assistant's WebSocket runtime is unavailable. Run Bootstrap repair.")
         origin = f'http://127.0.0.1:{self.port}'
         async with websockets.serve(self.ws_handler, '127.0.0.1', self.port + 1, origins=[origin], max_size=2**22,
-                                    compression=None):  # it never leaves this computer
+                                    # It never leaves this computer. A page that is hidden, or a computer that slept,
+                                    # can miss the pings of a healthy session, which would end the assistant.
+                                    compression=None, ping_interval=None):
             self.ready.set()
             await asyncio.Future()
 
@@ -1564,7 +1637,7 @@ def run_standalone_ai(target_directory=None, agent_id="opencode", *, codex_no_da
                 # The workspace embeds this view after WebView2 creates it.
                 hidden=True,
                 focus=False,
-                background_color=_resolve_ai_theme()["bg"],
+                background_color=_resolve_ai_theme(server.look)["bg"],
             )
             from main.core.dropped_paths import accept_dropped_files
             window.events.loaded += lambda: accept_dropped_files(window)

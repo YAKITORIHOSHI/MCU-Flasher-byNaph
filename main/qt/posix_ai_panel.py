@@ -15,7 +15,7 @@ from PySide6.QtWidgets import QWidget, QFrame, QLabel, QVBoxLayout, QHBoxLayout,
 from main.core.agent_updates import RestartLimit, UpdateWatch
 from main.core.ai_agents import (DEFAULT_AGENT, agent as agent_spec, agent_argv, agent_environment,
                                  codex_daemon_start_failed, find_agent, last_agent, remember_agent)
-from main.core.theme import Theme, get_palette, is_light_theme
+from main.core.theme import Theme, get_palette
 from main.qt.agent_chooser import AgentChooser
 from main.qt.agent_picker import AgentPicker
 from main.qt.assistant_loader import (AssistantLoader, no_daemon_badge, style_no_daemon_badge,
@@ -292,12 +292,7 @@ class PosixAIPanel(QWidget):
         self._fit_timer.setSingleShot(True)
         self._fit_timer.setInterval(60)
         self._fit_timer.timeout.connect(self._fit_view)
-        # A light/dark switch restarts OpenCode once the switching has settled.
-        self._relight_pending = False
-        self._relight_timer = QTimer(self)
-        self._relight_timer.setSingleShot(True)
-        self._relight_timer.setInterval(400)
-        self._relight_timer.timeout.connect(self._relight_if_shown)
+        self._restart_when_shown = False  # its project changed while the panel was hidden
         self._discovered.connect(self._discovery_finished, Qt.ConnectionType.QueuedConnection)
         self._build_ui()
         # Window-owned theme propagation remains the only theme subscription.
@@ -361,6 +356,9 @@ class PosixAIPanel(QWidget):
         """Revealing the assistant offers the list; only a choice starts anything."""
         if self._requested or self._closing:
             return
+        if self._restart_when_shown and self.isVisible():
+            self._launch()
+            return
         if self._state != "choose":
             self._chooser.select(last_agent())
             self._set_state("choose", "")
@@ -390,7 +388,7 @@ class PosixAIPanel(QWidget):
         if self._requested or self._closing:
             return
         self._requested = True
-        self._relight_pending = False  # A new session starts in the current theme.
+        self._restart_when_shown = False
         self._launch_generation += 1
         generation, project, spec = self._launch_generation, self._cwd(), self._agent
         self._project_dir = project  # Pin pending discovery before the backend can change projects.
@@ -567,8 +565,8 @@ class PosixAIPanel(QWidget):
         super().showEvent(event)
         self._resize_embedded_ai()
         QTimer.singleShot(0, self._focus_view)
-        if self._relight_pending:
-            self._relight_timer.start()
+        if self._restart_when_shown:
+            QTimer.singleShot(0, self, self.ensure_started)
 
     def _resize_embedded_ai(self):
         if self._view and self.isVisible() and not self._closing:
@@ -627,23 +625,11 @@ class PosixAIPanel(QWidget):
         style_no_daemon_badge(self._no_daemon_badge, self._theme)
 
     def apply_theme(self, mode):
-        # OpenCode picks its light or dark colors as it starts: a switch between the two restarts it,
-        # and it continues its session. The restart never runs inside the theme pass: it waits until
-        # the whole window has restyled, joins quick successive switches, and waits for the panel
-        # to be shown, so a hidden assistant is not torn down behind HTML Preview.
-        if self._is_active and self._agent.id == "opencode" and is_light_theme(self._theme) != is_light_theme(mode):
-            self._relight_pending = not self._relight_pending
         self._theme = mode
         self._loader.apply_theme(mode)
         self._chooser.apply_theme(mode)
         self._apply_surfaces()
-        self._configure_view()
-        if self._relight_pending:
-            self._relight_timer.start()
-
-    def _relight_if_shown(self):
-        if self._relight_pending and self._is_active and self.isVisible() and not self._closing:
-            self._restart_session()
+        self._configure_view()  # xterm also tells an assistant that asked, so OpenCode and Claude switch with it
 
     @Slot(int)
     def set_assistant_scale(self, percent):
@@ -680,7 +666,7 @@ class PosixAIPanel(QWidget):
         return tuple(self._retiring)
 
     def retire_for_project_change(self):
-        restart = bool(self.running_session_name() and self.isVisible())
+        restart = bool(self.running_session_name()) or self._restart_when_shown
         self._discard_view()
         self._requested = False
         self._set_state("idle", "")
@@ -690,6 +676,8 @@ class PosixAIPanel(QWidget):
         self._project_dir = str(path)
         if restart and self.isVisible():
             self._launch()
+        elif restart:
+            self._restart_when_shown = True
         elif self.isVisible():
             self.ensure_started()
 

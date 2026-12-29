@@ -38,11 +38,13 @@ else:
 
 from main.core.agent_updates import RestartLimit
 from main.core.ai_agents import DEFAULT_AGENT, agent as agent_spec, last_agent, remember_agent
-from main.core.log_colors import glass_inks
-from main.core.theme import Theme, get_palette, is_light_theme
+from main.core.codex_start import background_server_usable
+from main.core.log_colors import glass_inks, glass_terminal_colors
+from main.core.theme import Theme, get_palette
 from main.platforms.session_retirement import pending_retirements, start_session_worker
 from main.qt.agent_chooser import AgentChooser
 from main.qt.agent_picker import AgentPicker
+from main.qt.glass import PageBackdrop, page_backdrop_for, page_surface
 from main.qt.assistant_loader import (AssistantLoader, no_daemon_badge, style_no_daemon_badge,
                                       restart_controls, set_restart_visible, style_restart_controls,
                                       switch_control)
@@ -99,6 +101,7 @@ class AIPanel(QWidget):
         self._agent = agent_spec(DEFAULT_AGENT)
         self._codex_no_daemon = False
         self._session_project = None
+        self._restart_when_shown = False  # its project changed while the panel was hidden
         self._update_restarts = RestartLimit()
         self._badge = ("info", "Ready", "TEXT_DIM")
         self._font_scale = get_ai_assistant_scale()
@@ -113,12 +116,6 @@ class AIPanel(QWidget):
         self._ready_poll_timer.setInterval(100)
         self._ready_poll_timer.timeout.connect(self._poll_for_ai_readiness)
         self._ready_poll_attempts = 0
-
-        self._relight_pending = False
-        self._relight_timer = QTimer(self)
-        self._relight_timer.setSingleShot(True)
-        self._relight_timer.setInterval(400)
-        self._relight_timer.timeout.connect(self._relight_if_shown)
 
         self._build_ui()
         self.apply_theme(Theme.active_theme)
@@ -178,6 +175,7 @@ class AIPanel(QWidget):
         # 2. Native Embedding Container View
         self._embed_container = _AIEmbedContainer(self)
         self._stack.addWidget(self._embed_container)
+        self._backdrop = PageBackdrop(self._embed_container, lambda _numbers: self._publish_look())
 
         # 3. The list of assistants, shown whenever none is running
         self._chooser = AgentChooser(self)
@@ -198,13 +196,6 @@ class AIPanel(QWidget):
         page.raise_()
 
     def apply_theme(self, mode: str) -> None:
-        # The assistant window takes its colors when it starts, and so does OpenCode: a switch
-        # between light and dark restarts OpenCode, which continues its session, once it is shown.
-        # The restart never runs inside the theme pass, while Qt restyles the window that hosts
-        # the assistant's native window: it waits until the switching has settled.
-        if (self._is_active and self._agent.id == "opencode"
-                and is_light_theme(getattr(self, "_theme", mode)) != is_light_theme(mode)):
-            self._relight_pending = not getattr(self, "_relight_pending", False)
         self._theme = mode
         palette = get_palette(mode)
         self._header.setStyleSheet("QFrame#opencode-header { background: transparent; border: none; }")
@@ -215,12 +206,7 @@ class AIPanel(QWidget):
         style_restart_controls(self._restart_divider, self._btn_restart, mode, self._btn_switch)
         style_no_daemon_badge(self._no_daemon_badge, mode)
         self._set_badge(*self._badge)
-        if getattr(self, "_relight_pending", False):
-            self._relight_timer.start()
-
-    def _relight_if_shown(self) -> None:
-        if getattr(self, "_relight_pending", False) and self.isVisible():
-            self._restart_session()
+        self._publish_look()
 
     def _set_badge(self, icon_name: str, text: str, ink: str) -> None:
         """Show the header status in a palette ink that follows theme changes."""
@@ -242,7 +228,6 @@ class AIPanel(QWidget):
         """Start a fresh session in the current project; nothing typed earlier is replayed."""
         if not self._is_active or self.isHidden():
             return
-        self._relight_pending = False
         self.reset_for_project(self._get_sketch_dir())
 
     def _switch_agent(self) -> None:
@@ -258,8 +243,15 @@ class AIPanel(QWidget):
     def showEvent(self, event) -> None:
         super().showEvent(event)
         self._resize_embedded_ai()
-        if getattr(self, "_relight_pending", False):
-            self._relight_timer.start()
+        if self._restart_when_shown:
+            QTimer.singleShot(0, self, self.ensure_started)
+
+    def release_input(self) -> None:
+        """Take the keyboard back from the assistant's window. Call it before the panel is hidden:
+        Windows otherwise moves the focus by itself, in the middle of Qt hiding the widgets."""
+        if self._ai_hwnd and self._proc is not None and self.isVisible():
+            from main.qt.native_input import handoff_owned_input
+            handoff_owned_input(int(self.window().winId()), [(self._ai_hwnd, self._proc.pid)])
 
     def hideEvent(self, event) -> None:
         super().hideEvent(event)
@@ -338,6 +330,9 @@ class AIPanel(QWidget):
         """Opening the panel offers the list of assistants; only a choice starts one."""
         if self._is_active:
             return
+        if self._restart_when_shown and self.isVisible():
+            self._start_ai(check_network=False)
+            return
         if self._stack.currentWidget() is not self._chooser:
             self._chooser.select(last_agent())
             self._show_page(self._chooser)
@@ -374,6 +369,20 @@ class AIPanel(QWidget):
         except OSError:
             pass  # The helper can still use the saved preference at startup.
 
+    def _publish_look(self) -> None:
+        """Give the assistant's terminal this window's look. It is a program of its own, so the look goes
+        through a file, now and at every change of the theme, the size or the place in the window."""
+        if self._tool_session is None:
+            return
+        surface = page_surface(self._theme)
+        look = {"mode": self._theme, "colors": glass_terminal_colors(self._theme),
+                "surface": surface | {"frost": surface["frost"].replace("../assets/", "/")},  # as the helper serves it
+                "backdrop": page_backdrop_for(self._embed_container)}
+        try:
+            (self._tool_session.directory / "look.json").write_text(json.dumps(look), encoding="utf-8")
+        except OSError:
+            pass  # The terminal is reading it, or closed. The next change writes it again.
+
     def _start_ai(self, project_dir=None, *, check_network=True, codex_no_daemon=False) -> None:
         if check_network and not self._check_internet():
             reply = QMessageBox.question(
@@ -397,10 +406,11 @@ class AIPanel(QWidget):
 
         target_dir = str(Path(project_dir or self._get_sketch_dir()).resolve())
         self._session_project = target_dir
-        self._relight_pending = False  # A new session starts in the current theme.
+        self._restart_when_shown = False
         # A sketch on network storage starts Codex without its shared background server.
         from main.core.file_utils import is_network_storage
-        self._codex_no_daemon = self._agent.id == "codex" and (codex_no_daemon or is_network_storage(target_dir))
+        self._codex_no_daemon = self._agent.id == "codex" and (
+            codex_no_daemon or is_network_storage(target_dir) or not background_server_usable())
 
         self._sync_project_hardware_state(target_dir)
 
@@ -426,9 +436,11 @@ class AIPanel(QWidget):
                 cmd.append("--codex-no-daemon")
             if sys.platform == "win32":
                 from src.modules.windows_tool_session import WindowsToolSession
-                # Hermes's gateway stays for its next start, as it does after a terminal closes.
+                # Hermes's gateway and Codex's background server stay for their next start, as after a terminal
+                # closes. Codex refuses to start its server where Windows would end it with the panel.
                 self._tool_session = WindowsToolSession(breakaway=self._agent.background)
                 self._publish_font_size()
+                self._publish_look()
                 self._proc = self._tool_session.start(cmd, cwd=str(_project_root))
             else:
                 self._proc = subprocess.Popen(cmd, cwd=str(_project_root))
@@ -627,7 +639,9 @@ class AIPanel(QWidget):
             size = self._resize_embedded_ai()
             if not size or min(size) <= 1 or (visible and not win32gui.IsWindowVisible(hwnd)):
                 self._view_failures += 1
-                if self._view_failures >= _NATIVE_VIEW_RETRIES:
+                # Only a start that never appears has failed. A running assistant that is busy as the
+                # panel comes back shows itself late, and ending its session would lose the work.
+                if self._view_failures >= _NATIVE_VIEW_RETRIES and not self._is_ready:
                     self._assistant_start_failed("Windows could not show the assistant's terminal in this pane.")
                 elif self._view_failures == 1:
                     self._set_badge("time", "Loading…", "TEXT_DIM")
@@ -717,12 +731,14 @@ class AIPanel(QWidget):
         return tuple(self._retiring)
 
     def retire_for_project_change(self):
-        restart = bool(self.running_session_name() and self.isVisible())
+        restart = bool(self.running_session_name()) or self._restart_when_shown
         return restart, self._stop_ai()
 
     def resume_project(self, path, restart):
         if restart and self.isVisible():
             self._start_ai(path, check_network=False)
+        elif restart:
+            self._restart_when_shown = True
         elif self.isVisible():
             self.ensure_started()
 

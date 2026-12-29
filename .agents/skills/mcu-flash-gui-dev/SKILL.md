@@ -117,6 +117,23 @@ back to the account and ends the processes, then the ordinary removal runs. A de
 OpenCode's repair uses the same. Verify `verify_agent_maintenance.py`, `verify_opencode_reinstall.py`, `verify_ai_agents.py`
 and `verify_assistant_startup.py`; a real UAC prompt needs a Windows desktop.
 
+**The assistant follows the look while it runs** (owner, December 28: "rework the Dark/Light mode of AI CLI container").
+Nothing restarts for a theme switch any more. xterm tells a program that asked (mode 2031), so OpenCode and Claude switch
+themselves. Codex reads the terminal's colors once, at its start, and prints exact ones, so `mcuFollowLook` in
+`terminal_links.js` draws a block made for the other look as the same tint of this page (`mcuBlockColor`). It changes only
+the drawing (`BufferLine.loadCell` while xterm draws its rows): the buffer keeps the program's colors, so switching back
+shows them again. Pure black and white (QR codes) and vivid marks stay. A full-screen assistant's own page color shows the
+glass instead. Only the assistant's two pages call it, never the project terminals. On Windows the page is another process:
+`AIPanel._publish_look` writes `look.json` (colors, glass, place in the window) into the session's private folder and
+`TerminalServer._watch_look` sends each change on. The Simulator uses the same panel and needs nothing of its own.
+
+**A hidden panel keeps its assistant** (owner, December 28: "When I hide the Side Panel and AI was active, it just suddenly
+crashes and gone missing"; the crash itself was never seen in a test). What could end a session behind a hidden panel is
+closed: a project saved or renamed meanwhile starts it again on the next show (`_restart_when_shown`), a running assistant
+whose window shows late is not given up (`_poll_tool_view`), the local WebSocket has no keepalive that a throttled page or a
+sleeping computer could miss, and `AIPanel.release_input` takes the keyboard back before Qt hides the widgets. The Simulator
+writes `crash.log` beside its `setup.log` (`main.py::_keep_crash_log`): ask for that file first when it closes by itself.
+
 **Logos.** Developer access is a padlock made of a chip with the app's bolt for a keyhole
 (`src/assets/icons/developer-access-chip.svg`, drawn by `DeveloperArtwork` in `owner_ticket_style.py`, also in `heading()`).
 The phone app's icon: `mcu-flasher-apk`.
@@ -507,6 +524,14 @@ Zoom is kept in memory only. Verify with `verify_terminal_scroll.py` and `verify
 - An unexpected Codex exit relaunches once with it when either Codex never showed its interface, or its output
   names a background-server failure (`codex_daemon_start_failed`, which knows Codex 0.174's own phrases).
   This is `OpenCodeSession._ended` on POSIX, and `codex_launch_failed` → `codex-daemon-failed` on Windows.
+- "failed to open daemon process: Access is denied. (os error 5)" on Windows (owner, December 28) is a note in
+  `~/.codex/app-server-daemon/daemon.pid` whose process number belongs to a system service since the last restart
+  (openai/codex #54569, #66822). `main/core/codex_start.py::background_server_usable` puts such a note aside before each
+  start, and only then: a note about a real Codex server that may not be opened means `--no-daemon`. Codex also refuses to
+  start its server in a Windows job without breakaway, so its `Agent.background` is set and project terminals allow it too.
+- A typed `codex` in Main's and Lite's terminals passes `src/agent-bin/codex-start`, which is on PATH only where Codex is
+  installed. It runs exactly what was typed, and a session that ends at once because of the server starts again with
+  `--no-daemon`. It never adds `--yolo`: the person chose the words.
 - Both headers show the `--no-daemon` capsule (`assistant_loader.no_daemon_badge`) from 440 px.
 - Verify with `verify_assistant_startup.py`.
 

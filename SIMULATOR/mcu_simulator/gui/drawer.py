@@ -1,6 +1,6 @@
 """The workspace on the right as a drawer that slides out of the way, and the slim handle that moves it."""
 
-from PySide6.QtCore import QEasingCurve, QPointF, QRectF, Qt, QVariantAnimation
+from PySide6.QtCore import QEasingCurve, QPointF, QRectF, Qt, QVariantAnimation, Signal
 from PySide6.QtGui import QColor, QPainter, QPainterPath, QPen
 from PySide6.QtWidgets import QToolButton, QWidget
 
@@ -45,6 +45,8 @@ class _Handle(QToolButton):
 class Drawer(QWidget):
     """Holds ``panel`` at the right end of a splitter. The panel keeps its width while the drawer covers it."""
 
+    closing = Signal()  # before anything moves
+
     def __init__(self, splitter, panel, least: int):
         super().__init__(splitter)
         theme.no_background(self)
@@ -66,8 +68,10 @@ class Drawer(QWidget):
     def set_closed(self, closed: bool) -> None:
         if closed == self.closed:
             return
-        if closed and self._slide is None:
-            self._open_width = max(self._least, self.width())
+        if closed:
+            self.closing.emit()
+            if self._slide is None:
+                self._open_width = max(self._least, self.width())
         self.closed = self.handle.closed = closed
         self._name_handle()
         if self._slide is not None:
@@ -112,6 +116,7 @@ class Drawer(QWidget):
 
     def resizeEvent(self, event) -> None:
         super().resizeEvent(event)
-        self.panel.setGeometry(0, 0, max(self.width(), self._open_width if self._slide is not None else self._least),
-                               self.height())
+        # Never narrower than it will be: a terminal in there would lay its text out twice.
+        kept = self._open_width if self._slide is not None or self.width() < self._least else self._least
+        self.panel.setGeometry(0, 0, max(self.width(), kept), self.height())
         self.place_handle()

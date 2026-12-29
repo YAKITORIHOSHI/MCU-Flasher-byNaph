@@ -22,11 +22,10 @@ from PySide6.QtWidgets import QApplication, QMessageBox, QWidget
 
 from gui import palette, theme
 from gui.assistant import SIM, SOURCE, AssistantPage
-from gui.assistant_terminal import CHANGES, install, read_look
 from gui.board_sketches import recent_projects
 from gui.main_window import MainWindow
 from gui.projects import SaveProject, new_project
-from gui.windows_assistant import WindowsAssistant
+from main.qt.ai_panel import AIPanel
 from main.core import config, file_utils
 from main.core.simulator_link import ASSISTANT_FOLDER
 from main.platforms.ubuntu_assistant import prepare_context
@@ -384,19 +383,15 @@ def check_windows_terminal(app, folder) -> None:
     with patch.object(private_python_guard, "enforce_private_python"):  # only the program itself runs in that Python
         from src.modules import dedicated_AI as helper
     folder.mkdir()
-    panel = WindowsAssistant()
+    panel = AIPanel()
     panel._tool_session = SimpleNamespace(directory=folder)
     pages = {}
+    server = helper.TerminalServer.__new__(helper.TerminalServer)
+    server.owner = folder
     for _label, mode in theme.THEMES:
         panel.apply_theme(mode)
-        look = read_look(folder)
-        with patch.multiple(helper, get_ai_html=helper.get_ai_html, TerminalServer=helper.TerminalServer,
-                            _resolve_ai_theme=helper._resolve_ai_theme):
-            install(helper, folder)
-            pages[mode] = page = helper.get_ai_html("Codex", True, embedded=True)
-            server = helper.TerminalServer.__new__(helper.TerminalServer)
-        assert all(new.split("__LOOK__")[0] in page for _old, new in CHANGES), "MCU Flasher's page is not the one we know"
-        assert "term.mcuReadable?.()" in page and "mcuReadable" in (HERE.parents[3] / "src/editor/terminal_links.js").read_text("utf-8")
+        server.look = look = server._requested_look()
+        pages[mode] = page = helper.get_ai_html("Codex", True, embedded=True, look=look)
         assert look["surface"]["frost"].startswith("data:"), "Our panel is plain, without MCU Flasher's picture"
         assert palette.PALETTES[mode]["BG_DARK"] in page and look["colors"]["foreground"] in page
     assert len(set(pages.values())) == len(theme.THEMES)
@@ -421,11 +416,42 @@ def check_windows_terminal(app, folder) -> None:
         assert [(frame["type"], frame["mode"]) for frame in frames] == [("look", "light")]
 
     asyncio.run(switch())
-    with patch("src.modules.private_python_guard.get_private_python_exe", return_value="python"):  # not in a fresh copy
-        command = panel._launch_command(str(folder))
-    assert Path(command[1]).name == "assistant_terminal.py" and command[2:4] == ["--launch-ai", str(folder)]
     panel._tool_session = None
     panel.deleteLater()
+
+
+def check_hidden(app) -> None:
+    """The workspace is hidden while an assistant works. Its panel keeps the session, its size and its project."""
+    window = MainWindow(project=new_project())
+    page, panel = window.assistant, Panel()
+    asked = []
+    panel.release_input = lambda: asked.append(panel.isVisible())
+    page._make_panel = lambda: (page._pages.addWidget(panel), panel)[1]
+    window.show()
+    window.tabs.setCurrentWidget(page)
+    app.processEvents()
+    panel.running, size, calls = True, panel.size(), len(panel.calls)
+
+    def rest(until):
+        end = time.monotonic() + 5
+        while not until():
+            assert time.monotonic() < end
+            app.processEvents()
+            time.sleep(.005)
+        app.processEvents()
+
+    drawer = window._drawer
+    for _ in range(2):
+        drawer.handle.click()
+        rest(lambda: drawer._slide is None)
+        assert drawer.isHidden() and panel.running and panel.size() == size, panel.size()
+        drawer.handle.click()
+        rest(lambda: drawer._slide is None)
+        assert panel.isVisible() and panel.running and panel.size() == size, panel.size()
+    assert asked == [True, True], "The keyboard comes back before anything is hidden"
+    assert all(call[1] is False for call in panel.calls[calls:]), "Showing it again starts nothing new"
+    with patch.object(QMessageBox, "question", return_value=QMessageBox.StandardButton.Discard):
+        window.close()
 
 
 def check_no_window(folder) -> None:
@@ -447,6 +473,7 @@ def main() -> int:
         with (patch("gui.assistant.unavailable", return_value=""),  # this needs no part of MCU Flasher on Windows
               patch("gui.sketch_project.app_cache_dir", return_value=Path(folder) / "cache")):
             check_session(app, Path(folder))
+            check_hidden(app)
         check_instructions(folder)
         check_no_window(folder)
         check_windows_terminal(app, Path(home) / "terminal")

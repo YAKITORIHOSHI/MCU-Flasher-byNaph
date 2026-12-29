@@ -1492,7 +1492,7 @@ class ProjectTerminalServer:
         self.loop = asyncio.get_running_loop()
         self._loop_thread = threading.get_ident()
         async with websockets.serve(self.websocket_handler, "127.0.0.1", self.port + 1, max_size=2**22,
-                                    compression=None):  # it never leaves this computer
+                                    compression=None, ping_interval=None):  # it never leaves this computer
             self._write_port_file()
             await asyncio.Future()
 

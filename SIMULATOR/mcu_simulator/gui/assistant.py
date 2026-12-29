@@ -255,7 +255,7 @@ class AssistantPage(QWidget):
 
     def _make_panel(self):
         if WINDOWS:
-            from gui.windows_assistant import WindowsAssistant as AIPanel
+            from main.qt.ai_panel import AIPanel
         else:
             from main.qt.posix_ai_panel import PosixAIPanel as AIPanel
         panel = AIPanel(self, self)
@@ -281,6 +281,11 @@ class AssistantPage(QWidget):
     def apply_theme(self, mode) -> None:
         if self._panel is not None:
             self._panel.apply_theme(mode)
+
+    def release_input(self) -> None:
+        """The workspace is about to be hidden. The assistant works on without the keyboard."""
+        if hasattr(self._panel, "release_input"):
+            self._panel.release_input()
 
     def shut_down(self) -> None:
         if self._channel is not None:

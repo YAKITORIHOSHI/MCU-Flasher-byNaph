@@ -28,7 +28,8 @@ them, see the [README](README.md).
 - **AI assistants that update and uninstall.** An assistant that updates itself starts
   again by itself. **Uninstall** closes the assistant's own programs, removes
   everything it can and asks for administrator rights only when a step needs them.
-  Hermes starts faster on Windows after its first start.
+  Hermes starts faster on Windows after its first start. Codex starts even when a leftover
+  of its background server is in the way, also when you type `codex` in a terminal.
 - **Flavour: board options per sketch.** The **Flavour** menu in the title bar
   (it replaces View) lists the selected board's options as Arduino IDE's Tools
   menu has them, such as CPU Frequency, Core Debug Level, Flash Size, Partition
@@ -324,7 +325,7 @@ them, see the [README](README.md).
   and the coding assistant you choose: OpenCode (built in), Claude, Codex,
   Antigravity or Hermes, downloaded only when you ask for it. One click on a tool
   starts it. A file dropped on a terminal or the Assistant types its quoted path;
-  OpenCode restarts in the new colors when the theme turns light or dark. Agent rows highlight on hover. Right-click offers to uninstall a
+  the assistants follow a switch between light and dark while they work. Agent rows highlight on hover. Right-click offers to uninstall a
   downloaded agent, keeping its settings and sign-ins. On OpenCode it offers Repair: OpenCode's settings
   and auth.json are copied to `~/opencode-backup-<date>`, OpenCode is closed, uninstalled from every
   channel (winget, npm, Scoop and Chocolatey on Windows; npm, Homebrew and its installer on Linux), its
