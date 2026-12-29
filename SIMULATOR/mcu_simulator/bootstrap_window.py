@@ -30,7 +30,7 @@ from sim import host
 
 STEPS = ("Python packages", *(name for name, _step in bootstrap.STEPS))
 ESP32_OFFER = ("Arduino sketches for the ESP32 boards need Espressif's compiler. It is about 1 GB to download and uses about 3.3 GB of disk space. "
-               "The Arduino Uno works without it.")
+               "All other boards, and MicroPython on the ESP32 boards, work without it.")
 
 # The colors of the simulator's icon: solder mask, copper and its lamps. "tag" is copper that small text can use.
 DARK = dict(mask="#1d2533", trace="#3a4660", copper="#e3b04b", signal="#57d3e6", bad="#ff7a6b", silk="#eef2f8", muted="#9aa7bd", tag="#e3b04b")
