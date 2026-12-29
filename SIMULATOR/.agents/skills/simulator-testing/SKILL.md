@@ -38,7 +38,7 @@ On Windows the Python is `python.exe` in the local runtime named by `sim/host.py
 | `selftest/test_more_parts.py` | Inductor, bulb, light sensors, DIP and tilt switches, keypads, TMP36, soil and gas sensors, TIP120, small MOSFETs, bare relays, vibration and stepper motors, USB cable, NeoPixels, distance sensors, SD card, touch TFT, and sketches with Adafruit_NeoPixel, Stepper, VL53L1X, SD, Adafruit_ILI9341 and XPT2046_Touchscreen | Python only |
 | `selftest/test_solver.py` | The circuit solver against the answers of spice-lite in `selftest/spice_reference.json`, diodes in series, and how many tries a supply's limit takes | Python only |
 | `selftest/test_diagnostics.py` | What Diagnostics finds, and that it is silent about circuits that work, then its tab | Python, and PySide6 for the tab |
-| `selftest/test_graphics_card.py` | The map drawn by the graphics card against the one drawn by the processor | PySide6. On Linux `xvfb-run`, which gives it a hidden screen. On Windows it opens a window |
+| `selftest/test_graphics_card.py` | The map drawn by the graphics card against the one drawn by the processor: every kind of part, displays, charges, both themes, and starts without a card. `KEEP=FOLDER` saves the pictures | PySide6. On Linux `xvfb-run`, which gives it a hidden screen. On Windows it opens a window |
 | `selftest/test_radio.py` | The ESP32's WiFi, Bluetooth, I2C and SPI link: the router's network, a stand-in for the real one, two boards and the phone | Python only. It uses sockets of this computer and no internet |
 | `selftest/test_bootstrap.py` | Setup: updates, checksums, repair, refused systems, shipped files | Python only |
 | `selftest/test_assistant.py` | The AI tab: the commands of an assistant, its instructions, and what it may not do | PySide6 and Arduino CLI |
@@ -66,7 +66,7 @@ On Windows the Python is `python.exe` in the local runtime named by `sim/host.py
 | `esp32_link/link.c`, `sim/esp_link.py`, `sim/network.py`, `sim/bluetooth.py` | `selftest/test_radio.py`, and `selftest/test_esp32.py` with `--radio` and `--card` |
 | Compiling or stored builds | `selftest/test_builds.py`, and `selftest/test_uno_sketch.py` with `--compile` |
 | `gui/code_editor.py`, `gui/code_editor.html`, `gui/arduino_syntax.py` | `selftest/test_editor.py --monaco`, `selftest/test_uno_sketch.py` |
-| Drawings and canvas | `selftest/test_wiring.py`, `selftest/test_uno_sketch.py`, `selftest/test_lamps.py`, and look at a screenshot |
+| Drawings and canvas | `selftest/test_graphics_card.py`, `selftest/test_wiring.py`, `selftest/test_uno_sketch.py`, `selftest/test_lamps.py`, and look at a screenshot |
 | Launchers and setup | `selftest/test_bootstrap.py`, then start the app on that system, once with nothing installed |
 | Files and projects | `selftest/test_projects.py` |
 | `gui/assistant.py`, `gui/assistant_commands.py`, `assistant/` | `selftest/test_assistant.py` |

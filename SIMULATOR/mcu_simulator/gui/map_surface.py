@@ -1,7 +1,8 @@
 """The circuit map drawn by the graphics card.
 
-`CircuitView` keeps the map without its moving charges as one picture. Here that picture is a texture on the card, and only
-the parts of it that change are sent there again. The card puts it on the screen for every frame, with the charges on top.
+The card draws everything on the map: the dots of the grid, boards, parts, wires, lights, the glass of the displays and the
+charges. What a part looks like comes from its own `paint`, which writes shapes down on a `CardPainter` and does so again only
+when the part changes. Moving or zooming the map and the flow of the charges change a few numbers for the card and no shape.
 It works through Direct3D on Windows and OpenGL on Linux, which the Monaco editor in the same window uses too. Wherever
 that fails, or a program only pretends to be a graphics card, `CircuitView` draws the same map with the processor.
 """
@@ -12,24 +13,25 @@ import os
 import struct
 import sys
 import time
-from array import array
 from pathlib import Path
 
-from PySide6.QtCore import QPoint, QRect, QRectF, QSize, Qt, Signal
+from PySide6.QtCore import QPoint, QRectF, QSize, Qt, QTimer, Signal
 from PySide6 import QtGui
 from PySide6.QtGui import (QImage, QMatrix4x4, QPainter, QRhi, QRhiBuffer, QRhiDepthStencilClearValue, QRhiDriverInfo,
                            QRhiGraphicsPipeline, QRhiSampler, QRhiShaderResourceBinding, QRhiShaderStage, QRhiTexture,
                            QRhiTextureSubresourceUploadDescription, QRhiTextureUploadDescription, QRhiTextureUploadEntry,
                            QRhiVertexInputAttribute, QRhiVertexInputBinding, QRhiVertexInputLayout, QRhiViewport, QShader)
-from PySide6.QtWidgets import QRhiWidget
+from PySide6.QtWidgets import QRhiWidget, QStyleOptionGraphicsItem
 
 from gui import look, theme
+from gui.card_painter import BYTES, GRID, ON_SCREEN, Atlas, AtlasFull, CardPainter, Drawn, fineness
 
 SHADERS = Path(__file__).resolve().parent / "shaders"
 # Programs that do a graphics card's work on the processor, which is slower than drawing the map there directly.
 PRETENDERS = ("llvmpipe", "softpipe", "swrast", "software", "gdi generic", "basic render", "swiftshader")
-MOST_KINDS = 300  # of charges that keep their place: both signs and every PWM value
-QUAD = 32  # bytes: the place and the piece of a rectangle, four numbers each
+PATIENCE = .006  # seconds of a frame for texts and pictures that need another size after a zoom
+ZOOM_ENDS = .08  # seconds without another step
+LONGEST_FLOW = 30_000  # how far charges go before their places are counted anew, so that the card's numbers stay exact
 _Use = QRhiShaderResourceBinding.StageFlag
 
 
@@ -82,9 +84,59 @@ def find_card() -> str:
     return _name_of(card)
 
 
+class Sheet:
+    """The drawings of one level of the map, one after the other in a buffer of the card."""
+
+    def __init__(self):
+        self._shown, self._starts, self.runs, self.data = [], [], [], bytearray()
+        self._news = None  # what changed since the card has the buffer: pairs of a place and the data for it, or all with None
+        self.buffer = None
+
+    def show(self, drawings: list) -> None:
+        before, self._shown = self._shown, drawings
+        if len(before) == len(drawings):
+            changed = [number for number, (old, new) in enumerate(zip(before, drawings)) if old is not new]
+            if all(before[number].runs == drawings[number].runs for number in changed):
+                for number in changed:
+                    data, start = drawings[number].data, self._starts[number]
+                    if data != before[number].data:
+                        self.data[start:start + len(data)] = data
+                        if self._news is not None:
+                            self._news.append((start, data))
+                return
+        self.data, self._starts, self.runs, self._news = bytearray(), [], [], None
+        for drawing in drawings:
+            self._starts.append(len(self.data))
+            self.data += drawing.data
+            for page, count in drawing.runs:
+                if self.runs and (page < 0 or self.runs[-1][0] in (page, -1)):
+                    self.runs[-1][0] = max(page, self.runs[-1][0])
+                    self.runs[-1][1] += count
+                else:
+                    self.runs.append([page, count])
+
+    def send(self, card, updates) -> None:
+        if self.data and (self.buffer is None or self.buffer.size() < len(self.data)):
+            if self.buffer is not None:
+                self.buffer.destroy()
+            self.buffer = _made(card.newBuffer(QRhiBuffer.Type.Static, QRhiBuffer.UsageFlag.VertexBuffer, max(4096, 3 * len(self.data) // 2)))
+            self._news = None
+        for start, data in [(0, bytes(self.data))] if self._news is None else self._news:
+            if data:
+                updates.uploadStaticBuffer(self.buffer, start, data)
+        self._news = []
+
+
+def _made(resource):
+    if not resource.create():
+        raise RuntimeError("The graphics card refused to draw the map.")
+    return resource
+
+
 class MapSurface(QRhiWidget):
     works = Signal(str)  # the name of the graphics card, once it has drawn the first frame
     fails = Signal(str)  # why it cannot be used
+    LEVELS = "grid", "items", "marks", "contacts", "front", "charges", "warnings", "well"  # from below
 
     def __init__(self, view):
         super().__init__(view)
@@ -92,40 +144,136 @@ class MapSurface(QRhiWidget):
         self._view = view
         self._card = None  # what the resources below belong to
         self._done = False  # it works, or it failed
-        self._quads = array("f")
-        self._kinds = []  # the pictures of the charges: a sign or the value of a PWM output
-        self._badges = {}  # each of them: its place in the texture of the charges
-        self._moved = False  # whether these places are others than before
-        self._atlas = QImage()
-        self._sizes = {}
+        self._option = QStyleOptionGraphicsItem()
+        self._option.exposedRect = QRectF(-1e6, -1e6, 2e6, 2e6)
+        self.painter = CardPainter(Atlas(), 1.0)
+        self._scene = None  # what the drawings belong to: the scene and the theme
+        self._look, self._looked = None, 0.0  # the last zoom, and since when
+        self.has_picture = False  # a frame can show again what it has
+        self.settled = False  # no text waits to be drawn for a new zoom
+        self.odd = set()  # what had to be drawn as one picture, which selftests look at
         self.renderFailed.connect(lambda: self._fail("Qt found no graphics card for this window."))
 
-    # ── the charges ──────────────────────────────────────────────────────────
-    def drawPixmap(self, point, badge) -> None:
-        """Take a charge from `WireItem.paint_flow`, which paints them one by one without a graphics card."""
-        scale, left, top = self._map
-        size = badge.deviceIndependentSize()
-        x, y, width, height = point.x() * scale + left, point.y() * scale + top, size.width() * scale, size.height() * scale
-        if any(label.contains(x + width / 2, y + height / 2) for label in self._labels):
-            return  # a charge must not cover the text of a warning
-        self._quads.extend((x, y, width, height, *(self._badges.get(badge.cacheKey()) or self._add_badge(badge))))
+    # ── what there is to draw ────────────────────────────────────────────────
+    def _forget_drawings(self) -> None:
+        """Paint everything anew: for another theme, scene or card, or when the card has no room left for pictures."""
+        view = self._view
+        self.painter.forget()
+        self._scene = view.scene(), theme.Theme.active_theme
+        for item in view.scene().in_order():
+            item.forget_drawing()
+        self._drawn, self._ends, self._flows = {}, {}, {}  # of each item, and of the ends and the charges of each wire
+        self._begun = None  # where the charges were when their places were counted
+        self._marks = self._order = self._well = None
+        for sheet in self._sheets.values():
+            sheet.show([])
+        for texture, _bindings in self._pages:
+            texture.destroy()
+        self._pages = []
+        self.has_picture = False
 
-    def _add_badge(self, badge) -> tuple:
-        """Give a new kind of charge its place. The texture is as wide as the widest of them."""
-        image = badge.toImage().convertToFormat(QImage.Format.Format_RGBA8888_Premultiplied)
-        image.setDevicePixelRatio(1)
-        self._kinds = rows = [*self._kinds, (badge.cacheKey(), image)][-MOST_KINDS:]
-        self._atlas = QImage(max(one.width() for _, one in rows) + 2, sum(one.height() + 2 for _, one in rows),
-                             QImage.Format.Format_RGBA8888_Premultiplied)
-        self._atlas.fill(Qt.GlobalColor.transparent)
-        width, height, y, self._badges = self._atlas.width(), self._atlas.height(), 1, {}
-        with QPainter(self._atlas) as painter:
-            for key, one in rows:
-                painter.drawImage(1, y, one)
-                self._badges[key] = 1 / width, y / height, one.width() / width, one.height() / height
-                y += one.height() + 2
-        self._moved = True
-        return self._badges[badge.cacheKey()]
+    def _take(self, kept: dict, key) -> Drawn:
+        """The drawing that the painter has now. The atlas keeps the pictures in it, and may give up the ones of the last."""
+        drawn, before = self.painter.take(), kept.get(key)
+        self.painter.atlas.hold(drawn.sprites)
+        if before is not None:
+            self.painter.atlas.let_go(before.sprites)
+        kept[key] = drawn
+        return drawn
+
+    def _paint(self, item) -> None:
+        """Let an item write down its shapes."""
+        self.painter.begin(item)
+        try:
+            item.paint(self.painter, self._option, None)
+        except AtlasFull:
+            raise
+        except Exception as error:  # noqa: BLE001 - it needs a real QPainter, and the rest of the map does not
+            self.odd.add(f"{type(item).__name__}: {error!r}")
+            self.painter.begin()
+            self.painter.whole(item, item.boundingRect(), self._option, object())
+
+    def _items(self, scene, visible) -> tuple[list, list]:
+        """The drawings of all parts, boards and wires that can be seen, and of the ends of the wires. Only what changed is
+        painted. While somebody zooms, the card stretches the texts that it has, and they become sharp afterwards."""
+        painter, items, ends, now = self.painter, [], [], time.perf_counter()
+        fine, look = fineness(painter.view[0]), painter.look_from
+        if look != self._look:
+            self._look, self._looked = look, now
+        until = now + PATIENCE if now - self._looked >= ZOOM_ENDS else now
+        self.settled = True
+        for item in scene.in_order():
+            drawn = item.drawn
+            if drawn is None or drawn.fine != fine or drawn.view != look and drawn.view is not None:
+                if not item.isVisible() or not item.sceneBoundingRect().intersects(visible):
+                    continue
+                if drawn is None or time.perf_counter() < until:
+                    self._paint(item)
+                    drawn = item.drawn = self._take(self._drawn, item)
+                    if (route := scene.wire_route(item)) is not None:
+                        painter.begin()
+                        item.paint_contacts(painter, route, scene.editable and item.isSelected())
+                        self._take(self._ends, item)
+                else:
+                    self.settled = False
+            items.append(drawn)
+            if item in self._ends:
+                ends.append(self._ends[item])
+        return items, ends
+
+    def _collect(self, view, scene) -> None:
+        """Bring every level up to date."""
+        painter, sheets = self.painter, self._sheets
+        ratio, to_view = view.viewport().devicePixelRatioF(), view.viewportTransform()
+        painter.ratio = ratio
+        painter.look(to_view.m11() * ratio, to_view.dx() * ratio, to_view.dy() * ratio)
+        visible = view.mapToScene(view.viewport().rect()).boundingRect()
+
+        def fresh(level, paint, *args) -> None:
+            painter.begin()
+            try:
+                paint(painter, *args)
+            except AtlasFull:
+                raise
+            except Exception as error:  # noqa: BLE001 - as above
+                self.odd.add(f"{level}: {error!r}")
+                painter.begin()
+                painter.level(level, lambda painter: paint(painter, *args), (view.viewport().size() * ratio))
+            sheets[level].show([self._take(self._drawn, level)])
+
+        if (order := scene.in_order()) is not self._order:
+            self._order = order
+            for gone in self._drawn.keys() - set(order) - set(self.LEVELS):
+                painter.atlas.let_go(self._drawn.pop(gone).sprites)
+                for kept in (self._ends, self._flows):
+                    if gone in kept:
+                        painter.atlas.let_go(kept.pop(gone).sprites)
+        fresh("grid", self._paint_grid, view, visible)
+        items, ends = self._items(scene, visible)
+        sheets["items"].show(items)
+        sheets["contacts"].show(ends)
+        if (marks := (scene.marks(), painter.view)) != self._marks:
+            self._marks = marks
+            fresh("marks", scene.paint_marks, visible)
+        fresh("warnings", self._paint_warnings, scene)
+        fresh("front", scene.paint_front, visible)
+        come = scene.charges_come()
+        if self._begun is None or not 0 <= come - self._begun < LONGEST_FLOW:
+            self._begun = come
+        sheets["charges"].show([wire.flow_on_card(painter, self._begun, lambda wire: self._take(self._flows, wire)) for wire in scene.flowing_wires()])
+        self._come = come - self._begun
+
+    def _paint_grid(self, painter, view, visible) -> None:
+        tile, _size, length = view.grid_tile()
+        x, y, width, height = visible.getRect()
+        sprite = painter.kept(tile)
+        painter.shape(GRID, (1.0, 0.0, 0.0, 1.0), (x + width / 2, y + height / 2, width / 2 + 1, height / 2 + 1), piece=sprite.piece,
+                      first=length, sprite=sprite)
+
+    def _paint_warnings(self, painter, scene) -> None:
+        """They lie over the charges, which must not cover their text."""
+        for badge in scene.warnings():
+            painter.whole(badge, badge.boundingRect(), self._option, ("warning", badge.text(), badge.burning))
 
     # ── the graphics card ────────────────────────────────────────────────────
     def _fail(self, why: str) -> None:
@@ -144,17 +292,14 @@ class MapSurface(QRhiWidget):
     def _prepare(self) -> None:
         card = self.rhi()
         self.name = _name_of(card)
-        dynamic, usage = QRhiBuffer.Type.Dynamic, QRhiBuffer.UsageFlag
-        self._corners = self._made(card.newBuffer(QRhiBuffer.Type.Immutable, usage.VertexBuffer, 32))
-        self._screen = self._made(card.newBuffer(dynamic, usage.UniformBuffer, 64))
-        self._places = self._made(card.newBuffer(dynamic, usage.VertexBuffer, 512 * QUAD))
-        sharp, smooth, edge = QRhiSampler.Filter.Nearest, QRhiSampler.Filter.Linear, QRhiSampler.AddressMode.ClampToEdge
-        self._samplers = {kind: self._made(card.newSampler(kind, kind, QRhiSampler.Filter.None_, edge, edge))
-                          for kind in (sharp, smooth)}
-        self._textures = {name: self._made(card.newTexture(QRhiTexture.Format.RGBA8, QSize(1, 1)))
-                          for name in ("picture", "charges", "well")}
-        self._bindings = {name: self._made(self._bound(card, name)) for name in self._textures}
-        self._sizes, self._fresh = {}, True
+        usage = QRhiBuffer.UsageFlag
+        self._corners = _made(card.newBuffer(QRhiBuffer.Type.Immutable, usage.VertexBuffer, 32))
+        self._screen = _made(card.newBuffer(QRhiBuffer.Type.Dynamic, usage.UniformBuffer, 80))
+        smooth, edge = QRhiSampler.Filter.Linear, QRhiSampler.AddressMode.ClampToEdge
+        self._sampler = _made(card.newSampler(smooth, smooth, QRhiSampler.Filter.None_, edge, edge))
+        self._sheets, self._pages, self._scene = {level: Sheet() for level in self.LEVELS}, [], None
+        self._blank = self._page(card, QSize(1, 1))  # for shapes that show no picture
+        self._well = None
         pipeline = card.newGraphicsPipeline()
         blend = QRhiGraphicsPipeline.TargetBlend()
         blend.enable = True
@@ -167,54 +312,26 @@ class MapSurface(QRhiWidget):
                                                      (QRhiShaderStage.Type.Fragment, "map.frag.qsb"))])
         layout, numbers = QRhiVertexInputLayout(), QRhiVertexInputAttribute.Format
         layout.setBindings([QRhiVertexInputBinding(8),
-                            QRhiVertexInputBinding(QUAD, QRhiVertexInputBinding.Classification.PerInstance)])
-        layout.setAttributes([QRhiVertexInputAttribute(0, 0, numbers.Float2, 0), QRhiVertexInputAttribute(1, 1, numbers.Float4, 0),
-                              QRhiVertexInputAttribute(1, 2, numbers.Float4, 16)])
+                            QRhiVertexInputBinding(BYTES, QRhiVertexInputBinding.Classification.PerInstance)])
+        layout.setAttributes([QRhiVertexInputAttribute(0, 0, numbers.Float2, 0),
+                              *(QRhiVertexInputAttribute(1, 1 + four, numbers.Float4, 16 * four) for four in range(BYTES // 16))])
         pipeline.setVertexInputLayout(layout)
-        pipeline.setShaderResourceBindings(self._bindings["picture"])
+        pipeline.setShaderResourceBindings(self._blank[1])
         pipeline.setRenderPassDescriptor(self.renderTarget().renderPassDescriptor())
-        self._pipeline = self._made(pipeline)
+        self._pipeline = _made(pipeline)
+        self._fresh = True
         self._card = card
 
-    @staticmethod
-    def _made(resource):
-        if not resource.create():
-            raise RuntimeError("The graphics card refused to draw the map.")
-        return resource
-
-    def _bound(self, card, name):
+    def _page(self, card, size: QSize) -> tuple:
+        """A texture, and what lets the shaders read it."""
+        texture = _made(card.newTexture(QRhiTexture.Format.RGBA8, size))
         bindings = card.newShaderResourceBindings()
-        sampler = self._samplers[QRhiSampler.Filter.Linear if name == "charges" else QRhiSampler.Filter.Nearest]
-        bindings.setBindings([QRhiShaderResourceBinding.uniformBuffer(0, _Use.VertexStage, self._screen),
-                              QRhiShaderResourceBinding.sampledTexture(1, _Use.FragmentStage, self._textures[name], sampler)])
-        return bindings
+        bindings.setBindings([QRhiShaderResourceBinding.uniformBuffer(0, _Use.VertexStage | _Use.FragmentStage, self._screen),
+                              QRhiShaderResourceBinding.sampledTexture(1, _Use.FragmentStage, texture, self._sampler)])
+        return texture, _made(bindings)
 
     def releaseResources(self) -> None:
         self._card = None
-
-    def _send(self, updates, name: str, image: QImage, areas=None) -> None:
-        """Bring a texture up to date with an image, or only with these pieces of it."""
-        texture = self._textures[name]
-        if self._sizes.get(name) != image.size():
-            texture.setPixelSize(image.size())
-            self._made(texture)
-            self._bindings[name].destroy()
-            self._made(self._bindings[name])
-            self._sizes[name], areas = image.size(), None
-        if areas is None:
-            updates.uploadTexture(texture, image)
-            return
-        entries = []
-        for area in areas:
-            piece = QRhiTextureSubresourceUploadDescription(image)
-            piece.setSourceTopLeft(area.topLeft())
-            piece.setSourceSize(area.size())
-            piece.setDestinationTopLeft(area.topLeft())
-            entries.append(QRhiTextureUploadEntry(0, 0, piece))
-        if entries:
-            description = QRhiTextureUploadDescription()
-            description.setEntries(entries)
-            updates.uploadTexture(texture, description)
 
     def render(self, commands) -> None:
         if self._card is None:
@@ -223,70 +340,85 @@ class MapSurface(QRhiWidget):
         try:
             self._draw(commands)
         except Exception as error:  # noqa: BLE001 - the map must still be drawn
-            self._fail(str(error))
+            self._fail(str(error) or type(error).__name__)
             return
         self._view.frame_seconds = time.perf_counter() - began
+        if not self.settled:
+            QTimer.singleShot(0 if time.perf_counter() - self._looked >= ZOOM_ENDS else int(1000 * ZOOM_ENDS), self, self.update)
         if not self._done:
             self._done = True
             self.works.emit(self.name)
 
     def _draw(self, commands) -> None:
         view, card, target = self._view, self._card, self.renderTarget()
-        size = target.pixelSize()
-        updates = card.nextResourceUpdateBatch()
+        size, scene = target.pixelSize(), view.scene()
         with view.engine_rests() as rests:
-            areas = view.draw_picture() if rests else []
-            if rests:
-                self._collect(view, size)
-        picture = view.picture
-        ratio = picture.devicePixelRatio()
-        pieces = [QRect(QPoint(int(area.x() * ratio), int(area.y() * ratio)),
-                        QPoint(int(area.right() * ratio + ratio), int(area.bottom() * ratio + ratio))) & picture.rect() for area in areas]
-        self._send(updates, "picture", picture, None if self._fresh else pieces)
-        well = size, ratio, theme.Theme.active_theme
-        if self._fresh or well != self._well:
-            self._well = well
-            image = QImage(size, QImage.Format.Format_RGBA8888_Premultiplied)
-            image.setDevicePixelRatio(ratio)
-            image.fill(Qt.GlobalColor.transparent)
-            with QPainter(image) as painter:
-                look.paint_well(painter, QRectF(0, 0, size.width() / ratio, size.height() / ratio))
-            self._send(updates, "well", image)
-        if (self._moved or self._fresh) and not self._atlas.isNull():
-            self._send(updates, "charges", self._atlas)
+            if rests or not self.has_picture:
+                if self._scene != (scene, theme.Theme.active_theme):
+                    self._forget_drawings()
+                try:
+                    self._collect(view, scene)
+                except AtlasFull:
+                    self._forget_drawings()
+                    self._collect(view, scene)
+                self.has_picture = True
+        updates = card.nextResourceUpdateBatch()
         if self._fresh:
             updates.uploadStaticBuffer(self._corners, struct.pack("8f", 0, 0, 1, 0, 0, 1, 1, 1))
-        self._fresh = False
+            self._fresh = False
+        self._send_pictures(card, updates)
+        self._send_well(card, updates, size)
+        for sheet in self._sheets.values():
+            sheet.send(card, updates)
+        ratio, to_view = view.viewport().devicePixelRatioF(), view.viewportTransform()
         pixels = QMatrix4x4(card.clipSpaceCorrMatrix())
         pixels.ortho(0, size.width(), size.height(), 0, -1, 1)
-        updates.updateDynamicBuffer(self._screen, 0, struct.pack("16f", *pixels.data()))
-        data = self._quads.tobytes()
-        if len(data) > self._places.size():
-            self._places.setSize(2 * len(data))
-            self._made(self._places)
-        updates.updateDynamicBuffer(self._places, 0, data)
+        updates.updateDynamicBuffer(self._screen, 0, struct.pack("20f", *pixels.data(), to_view.m11() * ratio, to_view.dx() * ratio,
+                                                                 to_view.dy() * ratio, self._come))
         commands.beginPass(target, theme.map_color(), QRhiDepthStencilClearValue(1.0, 0), updates)
         commands.setGraphicsPipeline(self._pipeline)
         commands.setViewport(QRhiViewport(0, 0, size.width(), size.height()))
-        # The picture, the charges on it, and the round corners of the map over both.
-        for name, first, count in (("picture", 0, 1), ("charges", 2, len(data) // QUAD - 2), ("well", 1, 1)):
-            if count:
-                commands.setShaderResources(self._bindings[name])
-                commands.setVertexInput(0, [(self._corners, 0), (self._places, first * QUAD)])
+        for level, sheet in self._sheets.items():
+            first = 0
+            for page, count in sheet.runs:
+                commands.setShaderResources((self._well_page if level == "well" else self._pages[page] if page >= 0 else self._blank)[1])
+                commands.setVertexInput(0, [(self._corners, 0), (sheet.buffer, first * BYTES)])
                 commands.draw(4, count)
+                first += count
         commands.endPass()
 
-    def _collect(self, view, size) -> None:
-        """The rectangles of this frame: the picture, the round corners, and then every charge."""
-        ratio = view.picture.devicePixelRatio()
-        to_view = view.viewportTransform()
-        self._map = to_view.m11() * ratio, to_view.dx() * ratio, to_view.dy() * ratio
-        self._labels = [QRectF(area.topLeft() * ratio, area.size() * ratio) for area in view.scene().warning_labels(to_view)]
-        whole = 0, 0, size.width(), size.height(), 0, 0, 1, 1
-        visible = view.mapToScene(view.viewport().rect()).boundingRect()
-        for attempt in range(3):  # a new kind of charge moves the others in their texture, so they are placed once more
-            self._moved, self._quads = False, array("f", (*whole, *whole))
-            view.scene().place_charges(self, visible, self._map[0])
-            if not self._moved:
-                break
-        self._moved = attempt > 0
+    def _send_pictures(self, card, updates) -> None:
+        """Bring what the atlas has new to its textures. The images stay until the card has taken them."""
+        self._on_the_way = []
+        for number, page in enumerate(self.painter.atlas.pages):
+            if number == len(self._pages):
+                self._pages.append(self._page(card, QSize(page.side, page.side)))
+            entries = []
+            for sprite, image, _owner in page.news:
+                piece = QRhiTextureSubresourceUploadDescription(image)
+                piece.setDestinationTopLeft(QPoint(sprite.x, sprite.y))
+                entries.append(QRhiTextureUploadEntry(0, 0, piece))
+            if entries:
+                description = QRhiTextureUploadDescription()
+                description.setEntries(entries)
+                updates.uploadTexture(self._pages[number][0], description)
+                self._on_the_way.append(page.news)
+                page.news = []
+
+    def _send_well(self, card, updates, size) -> None:
+        """The round corners and the rim of the map, over everything else."""
+        ratio = self._view.viewport().devicePixelRatioF()
+        if (well := (size, ratio, theme.Theme.active_theme)) == self._well:
+            return
+        self._well = well
+        image = QImage(size, QImage.Format.Format_RGBA8888_Premultiplied)
+        image.setDevicePixelRatio(ratio)
+        image.fill(Qt.GlobalColor.transparent)
+        with QPainter(image) as painter:
+            look.paint_well(painter, QRectF(0, 0, size.width() / ratio, size.height() / ratio))
+        self._well_page = self._page(card, size)
+        updates.uploadTexture(self._well_page[0], image)
+        wide, high = size.width() / 2, size.height() / 2
+        self.painter.begin()
+        self.painter.shape(ON_SCREEN, (1.0, 0.0, 0.0, 1.0), (wide, high, wide, high), piece=(0.0, 0.0, 2 * wide, 2 * high))
+        self._sheets["well"].show([self.painter.take()])

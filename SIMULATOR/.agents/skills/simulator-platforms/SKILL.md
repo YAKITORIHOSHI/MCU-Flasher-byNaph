@@ -45,7 +45,7 @@ The app reads the MicroPython firmware from these files as it needs it, so there
 
 - One folder can be used by a Windows VM and its Linux host at the same time. `sim/host.py::runs_here` therefore looks inside a program before using it, and `sim/host.py::TAG` keeps the tools apart. Find tools through `sim/host.py::private_tool`, never by a fixed path.
 - `sim/host.py::PRIVATE_RUNTIME` holds prepared tools. `sim/host.py::build_cache` holds finished builds, and deleting it is safe. `sim/host.py::ESP_RUNTIME` holds the ESP32 compiler. Keep that path short on Windows, where the compiler cannot open a path over 260 characters.
-- The choice of light or dark is kept by `gui/theme.py::remember_theme`, as "light" or "default", and the Charge flow and GPU choices are in the same `gui/theme.py::saved_settings`. A selftest that changes either gives QSettings a folder of its own.
+- The choice of light or dark is kept by `gui/theme.py::remember_theme`, as "light" or "default", and the Charge flow choice and the state of the graphics card are in the same `gui/theme.py::saved_settings`. A selftest that changes either gives QSettings a folder of its own.
 
 ## Settings
 

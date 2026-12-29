@@ -11,11 +11,11 @@ from dataclasses import dataclass, field, replace
 from pathlib import Path
 from types import SimpleNamespace
 
-from PySide6.QtCore import (QEvent, QObject, QPoint, QPointF, QRect, QSize, Qt, QSignalBlocker, QThreadPool, QTimer,
+from PySide6.QtCore import (QDate, QEvent, QObject, QPoint, QPointF, QRect, QSize, Qt, QSignalBlocker, QThreadPool, QTimer,
                             Signal)
 from PySide6.QtGui import QAction, QIcon, QKeySequence, QShortcut
 from PySide6.QtWidgets import (QApplication, QCheckBox, QComboBox, QHBoxLayout, QLabel, QMainWindow, QMessageBox,
-                               QPushButton, QSizePolicy, QSplitter, QStackedWidget, QTabBar, QTabWidget, QToolTip, QVBoxLayout, QWidget)
+                               QPushButton, QSizePolicy, QSplitter, QStackedWidget, QTabBar, QTabWidget, QVBoxLayout, QWidget)
 
 from gui import board_sketches, schematic, theme
 from gui.about import BrandMark, show_about, show_tickets
@@ -68,6 +68,7 @@ from sim.uart import rate_name, received
 SPEEDS = (("0.05×", 0.05), ("0.1×", 0.1), ("0.25×", 0.25), ("0.5×", 0.5),
           ("Full speed", 1.0))
 DEFAULT_SPEED_INDEX = 4
+CARD_RESTS = 30  # days that the processor draws the map after two starts in a row that ended before the graphics card had drawn it
 
 
 @dataclass
@@ -322,13 +323,6 @@ class MainWindow(FramedWindow, QMainWindow):
         self._charge_flow_check.toggled.connect(self._set_charge_flow)
         bar.addWidget(self._charge_flow_check)
 
-        self._card_check = QCheckBox("GPU", bar)
-        self._card_check.setToolTip("Let the graphics card draw the map")
-        # "starting" is still there when the last try took the whole app down with it.
-        self._card_check.setChecked(theme.saved_settings().value("graphics_card", "on") == "on")
-        self._card_check.toggled.connect(self._use_graphics_card)
-        bar.addWidget(self._card_check)
-
         spacer = QWidget()
         spacer.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
         theme.no_background(spacer)
@@ -513,8 +507,8 @@ class MainWindow(FramedWindow, QMainWindow):
             panel.property_requested.connect(self._edit_properties)
         self._part_card.edited.connect(lambda uid, name, value: self._set_properties(uid, {name: value}))
 
-        if self._card_check.isChecked():
-            self._use_graphics_card(True)  # before the window is on the screen, or Qt would have to make it anew
+        self.drawn_by = ""  # who draws the map, for About
+        self._use_graphics_card()  # before the window is on the screen, or Qt would have to make it anew
         QShortcut(QKeySequence("F5"), self, self._toggle_run)
         QShortcut(QKeySequence("Ctrl+R"), self, self._reset)
         QShortcut(QKeySequence.StandardKey.Print, self, self._print)
@@ -1012,7 +1006,7 @@ class MainWindow(FramedWindow, QMainWindow):
 
     def _brand_clicked(self, clicks: int) -> None:
         if clicks == 1:
-            show_about(self)
+            show_about(self, self.drawn_by)
         elif clicks == 5:
             self._ticket_window = show_tickets(self, self._ticket_window)
 
@@ -1988,41 +1982,40 @@ class MainWindow(FramedWindow, QMainWindow):
         if enabled:
             self._refresh_live()
 
-    def _use_graphics_card(self, wanted: bool) -> None:
+    def _use_graphics_card(self) -> None:
+        """Let the graphics card draw the map. Where there is none, or it fails, the processor does that by itself."""
         if QApplication.platformName() == "offscreen":
             return  # a selftest has no screen that a card could draw on
         settings = theme.saved_settings()
-        settings.setValue("graphics_card", "starting" if wanted else "off")
-        settings.sync()
-        self._card_check.setText("GPU")
-        self._card_check.setToolTip("Let the graphics card draw the map")
-        surface = None
-        if wanted:
-            try:
-                find_card()
-            except RuntimeError as error:
-                self._card_fails(str(error))
-                if self._card_check.isVisible():  # somebody just clicked it, and it did not stay on
-                    QToolTip.showText(self._card_check.mapToGlobal(QPoint(0, self._card_check.height())), self._card_check.toolTip(),
-                                      self._card_check)
+        # What the last start left: "starting" means that it ended before the card had drawn anything, maybe because of the card.
+        state = str(settings.value("graphics_card", ""))
+        if state.startswith("rests until "):
+            if QDate.currentDate().toString(Qt.DateFormat.ISODate) < state.removeprefix("rests until "):
+                self.drawn_by = "The processor draws the map, because the app could not start with the graphics card."
                 return
-            surface = MapSurface(self.view)
-            surface.works.connect(self._card_works)
-            surface.fails.connect(self._card_fails, Qt.ConnectionType.QueuedConnection)  # not while it draws
+            state = ""
+        if state == "starting again":
+            settings.setValue("graphics_card", "rests until " + QDate.currentDate().addDays(CARD_RESTS).toString(Qt.DateFormat.ISODate))
+            return self._use_graphics_card()
+        settings.setValue("graphics_card", "starting again" if state == "starting" else "starting")
+        settings.sync()
+        try:
+            find_card()
+        except RuntimeError as error:
+            return self._card_fails(str(error))
+        surface = MapSurface(self.view)
+        surface.works.connect(self._card_works)
+        surface.fails.connect(self._card_fails, Qt.ConnectionType.QueuedConnection)  # not while it draws
         self.view.use_graphics_card(surface)
 
     def _card_works(self, name: str) -> None:
         theme.saved_settings().setValue("graphics_card", "on")
-        self._card_check.setToolTip(f"The map is drawn by {name}")
+        self.drawn_by = f"The map is drawn by {name}."
 
     def _card_fails(self, why: str) -> None:
         theme.saved_settings().setValue("graphics_card", "on")  # the next start looks again, maybe with another card
         self.view.use_graphics_card(None)
-        self._card_check.blockSignals(True)
-        self._card_check.setChecked(False)
-        self._card_check.blockSignals(False)
-        self._card_check.setText("No GPU")
-        self._card_check.setToolTip(f"The processor draws the map. {why}")
+        self.drawn_by = f"The processor draws the map. {why}"
 
     def _theme_chosen(self, mode: str) -> None:
         app = QApplication.instance()
@@ -2596,6 +2589,6 @@ class MainWindow(FramedWindow, QMainWindow):
         self._power_timer.stop()
         self.diagnostics.checker.close()
         settings = theme.saved_settings()
-        if settings.value("graphics_card") == "starting":  # it never had to draw, so nothing went wrong
+        if str(settings.value("graphics_card")).startswith("starting"):  # it never had to draw, so nothing went wrong
             settings.setValue("graphics_card", "on")
         super().closeEvent(event)
