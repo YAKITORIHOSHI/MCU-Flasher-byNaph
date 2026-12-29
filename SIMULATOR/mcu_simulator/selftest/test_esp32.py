@@ -441,15 +441,21 @@ void loop() {
   digitalWrite(LED_BUILTIN, LOW);""" if board.rgb_pin is not None else "") + """ Serial.println("round"); delay(150);
 }
 """)
-    seen, colours = {pin: set() for pin in board.gpio_pins}, []
+    seen, colours, hub = {pin: set() for pin in board.gpio_pins}, [], window.engine.hub
+    told = hub.mcu_update
+
+    def update(pin, **fields):  # every change, however busy the computer is
+        told(pin, **fields)
+        if pin in seen:
+            state = hub.mcu[pin]
+            seen[pin].add("high" if state["mode"] == "out" and state["level"] else state["mode"])
+
+    hub.mcu_update = update
     try:
         window._play_btn.click()
         end = time.monotonic() + 100
         while program.serial.view.toPlainText().count("round") < 3 and time.monotonic() < end:
             app.processEvents()
-            for pin, modes in seen.items():
-                state = window.engine.hub.mcu[pin]
-                modes.add("high" if state["mode"] == "out" and state["level"] else state["mode"])
             if (colour := window.scene.board.lamps.get("rgb")) not in colours[-1:]:
                 colours.append(colour)
             time.sleep(.004)
