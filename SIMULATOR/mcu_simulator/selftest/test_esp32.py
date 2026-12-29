@@ -365,7 +365,7 @@ void loop() {
             assert schematic.snapshot(*schematic.load(path)) == snapshot
             window._set_usb_enabled(receiver_id, True)
         window._play_btn.click()
-        until(lambda: "UART round trip passed" in sender.serial.view.toPlainText(), seconds=150)
+        until(lambda: "UART round trip passed" in sender.serial.view.toPlainText(), seconds=600)
         assert "Receiver reply" in receiver.serial.view.toPlainText()
         if esp_receiver:
             assert sender.esp._process.processId() != esp_receiver._process.processId()

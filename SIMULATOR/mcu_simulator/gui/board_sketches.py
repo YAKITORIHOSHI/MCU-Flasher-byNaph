@@ -5,7 +5,7 @@ import os
 from pathlib import Path
 
 from PySide6.QtCore import Qt
-from PySide6.QtWidgets import (QDialog, QDialogButtonBox, QFileDialog, QInputDialog, QLabel, QLineEdit, QMessageBox, QRadioButton,
+from PySide6.QtWidgets import (QDialogButtonBox, QFileDialog, QInputDialog, QLabel, QLineEdit, QMessageBox, QRadioButton,
                                QVBoxLayout)
 
 from gui import theme
@@ -16,6 +16,7 @@ from main.core import config
 from main.core.cloud_folders import current
 from main.core.ghost_sketch import sketch_name_problem
 from main.core.project_bak import available_bak_name, ensure_bak_directory
+from main.qt.window_frame import SheetDialog
 from sim.boards import CHIP_BOARDS
 from sim.esp32 import ESP_BOARDS
 
@@ -262,13 +263,15 @@ def _ask_name(window, title, text="") -> str:
     return name
 
 
-class NewSketch(QDialog):
+class NewSketch(SheetDialog):
     """The name of a new sketch and its language, which starts with the one that the board's sketch has now."""
 
     def __init__(self, window, board_key, now):
         super().__init__(window)
         self.setWindowTitle("New sketch")
+        self.setMinimumWidth(320)
         layout = QVBoxLayout(self)
+        layout.setContentsMargins(18, 16, 18, 16)
         layout.setSpacing(8)
         layout.addWidget(QLabel("Sketch name:"))
         self.name = QLineEdit("MySketch")
@@ -284,6 +287,9 @@ class NewSketch(QDialog):
             choice.setChecked(language is now)
             layout.addWidget(choice)
         buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel)
+        create = buttons.button(QDialogButtonBox.StandardButton.Ok)
+        create.setText("Create")
+        create.setProperty("role", "primary")
         buttons.accepted.connect(self.accept)
         buttons.rejected.connect(self.reject)
         layout.addSpacing(4)

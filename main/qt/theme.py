@@ -1421,6 +1421,10 @@ QCheckBox::indicator:checked, QAbstractItemView::indicator:checked {{ background
 QCheckBox::indicator:checked:hover, QAbstractItemView::indicator:checked:hover {{ background: {cyan}; border-color: {border_lit}; }}
 QCheckBox::indicator:disabled {{ background: {button_disabled}; border-color: {rim}; }}
 QCheckBox::indicator:checked:disabled {{ background: {button_disabled}; border-color: {rim}; }}
+QRadioButton::indicator {{ width: 14px; height: 14px; background: {well}; border: 1px solid {rim}; border-radius: 8px; }}
+QRadioButton::indicator:hover {{ border-color: {cyan}; }}
+QRadioButton::indicator:checked {{ width: 6px; height: 6px; background: {well}; border: 5px solid {cyan}; }}
+QRadioButton::indicator:disabled {{ background: {button_disabled}; border-color: {rim}; }}
 QGroupBox, QDialog QGroupBox {{ background: {glass}; border: 1px solid {rim}; border-radius: 14px; }}
 QGroupBox, QDialog QGroupBox, QGroupBox::title {{ color: {accent_on_reading}; }}
 QGroupBox::title {{ background: transparent; }}
