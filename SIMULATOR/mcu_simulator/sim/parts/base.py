@@ -47,6 +47,7 @@ class Part:
     HUNGRY = False  # a coil or a filament, which can take more than a pin of a board gives
     CALM = False  # a motor, a coil or its heat, which needs no look more often than once in a millisecond
     ONLY_WORDS = False  # a note for whoever reads the map, and no component of the circuit
+    SHOWS_WAVE = False  # what it tells comes from Branch.mean() or flows, and not from Branch.means alone
     WATCHES = False  # acts at the moment when a charging net gets to one of its thresholds()
 
     def __init__(self, pid: str, props: dict | None = None):
@@ -191,6 +192,10 @@ class Part:
     def spec(self) -> str:
         """The value one would buy it by, such as 220 Ω, for its name and the list of components."""
         return ""
+
+    def for_window(self) -> dict:
+        """What the window's copy of a running part gets in place of the same attributes here, see `sim/mirror.py`: less of a long memory."""
+        return {}
 
     def state(self) -> dict:
         """GUI-facing snapshot for drawing."""

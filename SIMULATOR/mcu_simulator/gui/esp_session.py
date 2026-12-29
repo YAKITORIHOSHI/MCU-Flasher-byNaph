@@ -37,25 +37,6 @@ def _prepare(result: SimpleQueue, board: EspBoard, path: Path, _storage=None) ->
         result.put((executable, folder))
 
 
-_windows_job = None
-
-
-def _leash(pid: int) -> None:
-    """On Windows: end the emulator with this app, also when the app crashes or is ended from outside."""
-    global _windows_job
-    try:
-        if _windows_job is None:
-            from src.modules.bootstrap_pip_monitor import _WindowsJob
-            _windows_job = _WindowsJob()
-        kernel, types = _windows_job.kernel, _windows_job.wintypes
-        kernel.OpenProcess.argtypes, kernel.OpenProcess.restype = (types.DWORD, types.BOOL, types.DWORD), types.HANDLE
-        if handle := kernel.OpenProcess(0x0101, False, pid):  # to put it into a job, and to end it
-            _windows_job.assign(handle)
-            kernel.CloseHandle(handle)
-    except (ImportError, OSError) as error:
-        print(f"The emulator could stay behind if this app is ended: {error}", flush=True)
-
-
 class EspSession(QObject):
     changed = Signal()
     failed = Signal(str)
@@ -110,7 +91,7 @@ class EspSession(QObject):
         self._process.errorOccurred.connect(self._process_error)
         self._process.finished.connect(self._process_finished)
         if host.WINDOWS:
-            self._process.started.connect(lambda: _leash(self._process.processId()))
+            self._process.started.connect(lambda: host.leash(self._process.processId()))
 
     @property
     def can_control(self) -> bool:

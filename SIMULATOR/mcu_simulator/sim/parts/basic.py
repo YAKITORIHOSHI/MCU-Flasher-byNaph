@@ -37,6 +37,9 @@ class Glow:
         self._light = LightOutput()
         self._supply = LightOutput(seconds=.080)  # the share of its usual current the board still delivers
 
+    def __reduce__(self):  # on its way to the window it takes along what is seen, and not how that came about
+        return _lit, (self.now, self.seen)
+
     def clear(self):
         self._light.clear()
         self._supply.clear()
@@ -48,6 +51,12 @@ class Glow:
 
     def sample(self, cycles):
         self.seen = self._light.brightness_at(cycles) * self._supply.lowest_at(cycles, 1.0)
+
+
+def _lit(now, seen) -> Glow:
+    glow = Glow()
+    glow.now, glow.seen = now, seen
+    return glow
 
 
 class _LightPart(Part):

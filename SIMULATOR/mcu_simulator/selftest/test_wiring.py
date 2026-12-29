@@ -4384,7 +4384,7 @@ def check_drawing_and_engine_take_turns(app) -> None:
         with patch.object(window, "_refresh_canvas") as refresh:
             for behind, since, frames in ((0, 0, 1), (.04, .4, 0), (.04, .6, 1)):  # a frame takes 0.1 s here
                 refresh.reset_mock()
-                thread.behind, view.frame_seconds, window._last_frame = behind, .1, time.monotonic() - since
+                thread._pace.behind, view.frame_seconds, window._last_frame = behind, .1, time.monotonic() - since
                 window._refresh_frame()
                 assert refresh.call_count == frames, (behind, since)
     finally:
@@ -4439,9 +4439,33 @@ def check_dragged_map(app) -> None:
         close_fixture(window)
 
 
+def check_circuit_lost(app) -> None:
+    """The process of a running circuit ends by itself: the window says so and stays as it was, and Play works again."""
+    with patch.dict(os.environ, MCU_SIM_CORE="process"):
+        window = ghost_window()
+    try:
+        led, before = window._add_part("led", QPointF(420, -80)), []
+        for _ in range(2):
+            assert window._load_firmware(str(Path(__file__).parent / "sketches" / "io.hex")) and window.engine.away
+            before.append(window._circuit_snapshot())
+            window.engine._link._process.kill()
+            told = time.monotonic() + 5
+            while not ((notice := getattr(window, "_lost_notice", None)) and notice.isVisible()):
+                assert time.monotonic() < told, "nobody is told"
+                app.processEvents()
+                time.sleep(.01)
+            assert not window.engine.live and "unchanged" in window._lost_notice.text() and not window._circuit_on
+            window._lost_notice.close()
+        assert before[0] == before[1] == window._circuit_snapshot() and led in window.scene.part_items
+    finally:
+        close_fixture(window)
+    assert window.engine._link is None
+
+
 def check_kept_picture(app) -> None:
     """The view keeps a picture of the map without its charges. After every edit it is the one that a fresh start draws."""
-    window = ghost_window()
+    with patch.dict(os.environ, MCU_SIM_CORE="window"):  # it sets a pin of the running circuit by itself
+        window = ghost_window()
     try:
         view, scene, engine = window.view, window.scene, window.engine
         drawn = []
@@ -4696,6 +4720,7 @@ CHECKS = (
     check_multimeter,
     check_printed_parts,
     check_drawing_and_engine_take_turns,
+    check_circuit_lost,
     check_kept_picture,
     check_dragged_map,
     check_serial_lines,

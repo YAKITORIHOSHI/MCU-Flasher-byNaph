@@ -29,7 +29,7 @@ from main.qt.icons import ActionButton
 from sim.boards import CHIP_BOARDS
 from sim.avr.machine import UNO_3V3, UNO_GROUND, UNO_VCC, UNO_VIN
 from sim.esp32 import ESP_BOARDS
-from sim.pinhub import AC_PHASES, JUNCTION, MCU, board_pin, native_pin, net_roots
+from sim.pinhub import JUNCTION, MCU, board_pin, native_pin, net_roots
 from sim.parts import create_part  # noqa: F401  (re-export convenience)
 from sim.parts.capacitors import CAPACITORS
 from sim.parts.diodes import DiodePart
@@ -739,13 +739,9 @@ class CircuitScene(QGraphicsScene):
             grounded = any(native_pin(pin) == UNO_GROUND and end != uid for end, pin in hub.nets[hub.term_net[neutral]].members)
             signs[line] = None if rests else "+−"[half]
             signs[neutral] = "−" if grounded else None if rests else "−+"[half]
-        for uid, branches in hub.part_branches.items():
-            load = getattr(self.part_items[uid].part, "LOAD", 0) if uid in self.part_items else 0
-            flows = next((branch.flows for branch in branches if branch.index == load), ())
-            if len(flows) == AC_PHASES:
-                here = flows[half * AC_PHASES // 2:][:AC_PHASES // 2]
-                amps = sum(share * amps for flow in here for share, _, amps in flow) / len(here)
-                currents[uid] = ("+", "−") if amps > SEEN_AMPS else ("−", "+") if amps < -SEEN_AMPS else (NOTHING, NOTHING)
+        for uid, halves in hub.half_waves().items():
+            amps = halves[half]
+            currents[uid] = ("+", "−") if amps > SEEN_AMPS else ("−", "+") if amps < -SEEN_AMPS else (NOTHING, NOTHING)
         return signs, currents
 
     def _refresh_power_flows(self, hub=None) -> None:
@@ -930,9 +926,10 @@ class CircuitScene(QGraphicsScene):
             if part_id not in self._animated_parts:
                 item.refresh()
 
-    def refresh_animation(self, cycles: int) -> None:
+    def refresh_animation(self, cycles: int | None) -> None:
+        """``cycles`` is the present time, or None while the circuit's own process looks at the lights."""
         for item in self._animated_parts.values():
-            if hasattr(item.part, "sample_light"):
+            if cycles is not None and hasattr(item.part, "sample_light"):
                 item.part.sample_light(cycles)
             item.refresh()
 

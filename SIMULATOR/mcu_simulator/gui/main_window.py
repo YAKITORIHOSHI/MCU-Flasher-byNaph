@@ -7,6 +7,7 @@ import threading
 import time
 from functools import partial
 from collections import Counter, defaultdict, deque
+from contextlib import nullcontext
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from types import SimpleNamespace
@@ -48,13 +49,16 @@ from gui.wire_routes import PITCH
 from gui.wireless import open_board_page
 from main.core.constants import MONITOR_BAUD_RATES
 from main.core.simulator_link import listen_for_flasher
+from main.qt.garbage_collection import install_gui_garbage_collector
 from main.qt.sketch_tools.wiring_theme import drawing_theme
 from main.qt.window_frame import FramedWindow, TitleBar, frame_window
 from sim.avr.machine import ATmega328P, UNO_VCC
 from sim.engine import EngineThread, SimulatorEngine
 from sim.esp_link import Air
 from sim.firmware import FirmwareError
+from sim.host import note_crash
 from sim.light import DataLight
+from sim.own_core import OwnCoreEngine
 from sim.part_files import PartFiles
 from sim.parts import create_part
 from sim.parts.basic import ResistorPart
@@ -101,6 +105,8 @@ class EngineBridge(QObject):
     brownout = Signal(str)
     chip_upload = Signal(str, str, str, bool)
     programmed = Signal(str, bytes)
+    drive = Signal(str, object)  # what the circuit does to the pins of an ESP32
+    circuit_lost = Signal(str)
 
     def __init__(self, engine: SimulatorEngine, parent=None):
         super().__init__(parent)
@@ -114,6 +120,7 @@ class EngineBridge(QObject):
         engine.on("power_changed", self.power_changed.emit)
         engine.on("brownout", lambda board_id: self.brownout.emit(board_id))
         engine.on("chip_upload", lambda board_id, line, problem, done: self.chip_upload.emit(board_id, line, problem, done))
+        engine.on("circuit_lost", lambda reason: self.circuit_lost.emit(reason))
         engine.on("programmed", lambda board_id, flash: self.programmed.emit(board_id, flash))
 
     def _push_serial(self, byte: int, board_id: str) -> None:
@@ -148,12 +155,13 @@ class MainWindow(FramedWindow, QMainWindow):
 
     def __init__(self, initial_firmware: str | None = None, initial_board: str = "uno", project=None):
         super().__init__()
+        install_gui_garbage_collector(QApplication.instance())  # Python would do it on any thread, and Qt crashes when a window goes there
         self.setWindowTitle("MCU Simulator BETA")
         self.setMenuWidget(frame_window(self, TitleBar(self)))
         self.resize(1480, 900)
         self.setMinimumSize(1120, 660)
 
-        self.engine = SimulatorEngine(usb_power=False)
+        self.engine = OwnCoreEngine(usb_power=False)
         self.engine.air = Air(self._locked(self.engine.esp_i2c), self._locked(self.engine.esp_spi), self._locked(self.engine.esp_spi_readers))
         self.engine.files = PartFiles(lambda: self._saved_folder.root if self._saved_folder is not None else None)
         self.engine.set_live(False)  # nothing has power until Play
@@ -216,6 +224,7 @@ class MainWindow(FramedWindow, QMainWindow):
         self._wire_engine()
         self._apply_icons()
         self.engine_thread.start()
+        self.engine.prepare()
 
         self._ui_timer = QTimer(self)
         self._ui_timer.timeout.connect(self._refresh_live)
@@ -590,6 +599,8 @@ class MainWindow(FramedWindow, QMainWindow):
         self.bridge.reset.connect(self._on_watchdog_reset)
         self.bridge.power_changed.connect(self._queue_power_sync)
         self.bridge.brownout.connect(self._report_brownout)
+        self.bridge.drive.connect(self._drive_esp)
+        self.bridge.circuit_lost.connect(self._circuit_lost, Qt.ConnectionType.QueuedConnection)
         self._chips = ChipUploads(self)
 
     def _uno_baud(self, uid, baud):
@@ -842,7 +853,7 @@ class MainWindow(FramedWindow, QMainWindow):
             self.engine.hold_reset_button(down, uid)
             return
         with self.engine_thread.lock:
-            (self.engine.esp_held.add if down else self.engine.esp_held.discard)(uid)
+            self.engine.hold_esp(uid, down)
         self._sync_board_power()
 
     def _toggle_usb(self, uid):
@@ -974,6 +985,15 @@ class MainWindow(FramedWindow, QMainWindow):
         self._update_circuit_editing(editable=self._project_open and not (busy or active))
         self._update_window_title()
 
+    def _circuit_lost(self, reason) -> None:
+        """The circuit's own process ended or hung. The circuit is off already, so the rest of the window follows."""
+        note_crash(reason or "The circuit's process ended or hung.")
+        self._stop_simulation()
+        self._lost_notice = QMessageBox(QMessageBox.Icon.Warning, "Simulation stopped", "The simulation stopped by itself. "
+                                        "Your circuit and your sketches are unchanged. Press Play to start it again.",
+                                        QMessageBox.StandardButton.Ok, self)
+        self._lost_notice.open()
+
     def _esp_message(self, uid, message):
         self._reset_esp_circuit(uid)
         if (program := self._programs.get(uid)) is not None:
@@ -992,12 +1012,12 @@ class MainWindow(FramedWindow, QMainWindow):
         if program is None or not self.engine.powered(uid):
             return
         with self.engine_thread.lock:
-            self.engine.apply_esp_gpio(*state, board_id=uid)
-            pixels, program.esp.pixels = program.esp.pixels, {}
-            for pin, data in pixels.items():
-                self.engine.esp_pixels(uid, pin, data)
-            drive = self.engine.esp_inputs(uid)
-        program.esp.drive_gpio(*drive)
+            if self.engine.sample_esp(uid, state, program.esp.pixels, partial(self.bridge.drive.emit, uid)):
+                program.esp.pixels = {}
+
+    def _drive_esp(self, uid, drive) -> None:
+        if (program := self._programs.get(uid)) is not None and program.esp is not None and self.engine.powered(uid):
+            program.esp.drive_gpio(*drive)
 
     def _reset_esp_circuit(self, uid):
         if uid in self.engine.esp_boards:
@@ -2149,9 +2169,7 @@ class MainWindow(FramedWindow, QMainWindow):
         if part is None or not self._can_edit_properties(part, values):
             return
         with self.engine_thread.lock:
-            part.set_props(values)
-            if isinstance(part, SUPPLIES):
-                self.engine.refresh_power()
+            self.engine.change_part(part_id, values)
             if hasattr(item := self.scene.part_items[part_id], "show_setting"):
                 item.show_setting(focus_property, linger=focus_property is not None)
         self._history_timer.start(0)
@@ -2205,9 +2223,7 @@ class MainWindow(FramedWindow, QMainWindow):
             part = self.engine.part(part_id)
             if part is None or not self._controls_live() or prop not in part.LIVE and not isinstance(part, (*SUPPLIES, MultimeterPart)):
                 return
-            getattr(part, "set_" + prop, partial(part.set_prop, prop))(value)
-            if isinstance(part, SUPPLIES):
-                self.engine.refresh_power()
+            self.engine.change_part(part_id, {prop: value}, control=True)
             self.engine.measure()
             self.scene.part_items[part_id].refresh()
         self._history_timer.start(160)
@@ -2378,6 +2394,7 @@ class MainWindow(FramedWindow, QMainWindow):
         if lock.acquire(timeout=0.002):
             self._last_frame = time.monotonic()
             try:
+                self.engine.look()
                 self._refresh_canvas(self.engine.cpu_cycles())
             finally:
                 lock.release()
@@ -2398,7 +2415,7 @@ class MainWindow(FramedWindow, QMainWindow):
             board.set_lamps(on=rail.get("strength", 1.0) if fed else 0.0, tx=tx, rx=rx, data=max(tx, rx), rgb=rgb,
                             l=uno.light.brightness_at(uno.machine.cpu.cycles) if uno and uno.machine else 0.0,
                             **{f"led{number}": level if fed else 0.0 for number, level in enumerate(self.engine.board_lights(uid))})
-        self.scene.refresh_animation(cycles)
+        self.scene.refresh_animation(None if self.engine.away else cycles)
 
     def _refresh_live(self) -> None:
         for uid, program in self._programs.items():
@@ -2415,6 +2432,7 @@ class MainWindow(FramedWindow, QMainWindow):
         if not lock.acquire(timeout=0.002):
             return
         try:
+            self.engine.look()
             cycles = self.engine.cpu_cycles()
             self.engine.measure()
             names = Counter(board.name for board in self.scene.boards.values())
@@ -2532,7 +2550,7 @@ class MainWindow(FramedWindow, QMainWindow):
     def _locked(self, function):
         """The same function for another thread than the engine's."""
         def call(*arguments):
-            with self.engine_thread.lock:
+            with nullcontext() if self.engine.away else self.engine_thread.lock:  # its own process takes one question after the other
                 return function(*arguments)
         return call
 
@@ -2597,6 +2615,7 @@ class MainWindow(FramedWindow, QMainWindow):
         for uid in tuple(self._programs):
             self._close_program(uid)
         self.engine_thread.stop()
+        self.engine.close()
         self.engine.air.close()
         self._power_timer.stop()
         self.diagnostics.checker.close()

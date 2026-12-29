@@ -40,6 +40,7 @@ On Windows the Python is `python.exe` in the local runtime named by `sim/host.py
 | `selftest/test_accuracy.py` | 71 circuits against ngspice, whose answers are in `selftest/spice_circuits.json`: voltages, waves and spikes. Then supplies above and below ground, what chips and contacts carry, and speed. Give it names, such as `waves`, for a part of it. `selftest/spice_circuits.py` holds the circuits | Python only. Making the answers again needs ngspice |
 | `selftest/test_diagnostics.py` | What Diagnostics finds, and that it is silent about circuits that work, then its tab | Python, and PySide6 for the tab |
 | `selftest/test_graphics_card.py` | The map drawn by the graphics card against the one drawn by the processor: every kind of part, displays, charges, both themes, and starts without a card. `KEEP=FOLDER` saves the pictures | PySide6. On Linux `xvfb-run`, which gives it a hidden screen. On Windows it opens a window |
+| `selftest/test_own_core.py` | The circuit in a process of its own: the window's copy of every kind of part, Play, Stop, input, memories, speed, and what happens when the process or the window ends or hangs. Give it names, such as `parts`, for a part of it | Python only |
 | `selftest/test_radio.py` | The ESP32's WiFi, Bluetooth, I2C and SPI link: the router's network, a stand-in for the real one, two boards and the phone | Python only. It uses sockets of this computer and no internet |
 | `selftest/test_bootstrap.py` | Setup: updates, checksums, repair, refused systems, shipped files | Python only |
 | `selftest/test_assistant.py` | The AI tab: the commands of an assistant, its instructions, and what it may not do | PySide6 and Arduino CLI |
@@ -64,6 +65,8 @@ On Windows the Python is `python.exe` in the local runtime named by `sim/host.py
 | `sim/avr/` | `selftest/test_cpu.py`, `selftest/test_attiny.py`, `selftest/test_alu_flags.py`, `selftest/test_parts.py`, once with the plain core and once with the fast one |
 | `sim/arm/`, `sim/boards.py`, `sim/native.py` | `selftest/test_microbit.py`, once with the plain core and once with the fast one |
 | `sim/engine.py`, `gui/main_window.py` | All of them |
+| `sim/own_core.py`, `sim/circuit_process.py`, `sim/mirror.py` | `selftest/test_own_core.py`, then every window test |
+| A part | `selftest/test_own_core.py parts` as well |
 | `sim/esp32.py`, `gui/esp_session.py`, `esp32-gpio.patch` | `selftest/test_esp32.py` with `--qemu`, `--pixels` and `--keypad` |
 | `esp32_link/link.c`, `sim/esp_link.py`, `sim/network.py`, `sim/bluetooth.py` | `selftest/test_radio.py`, and `selftest/test_esp32.py` with `--radio` and `--card` |
 | Compiling or stored builds | `selftest/test_builds.py`, and `selftest/test_uno_sketch.py` with `--compile` |
@@ -81,6 +84,7 @@ On Windows the Python is `python.exe` in the local runtime named by `sim/host.py
 
 ## Writing a check
 
+- A window test runs with the circuit in its own process, as the app does. One that has to reach into the running circuit sets MCU_SIM_CORE to `window` before it makes its window, as `selftest/test_graphics_card.py` does. Run `selftest/test_gui.py` and `selftest/test_wiring.py` both ways after a change to the engine.
 - The other window tests set MCU_SIM_EDITOR to `plain`, so they start faster and need no WebEngine. Only `selftest/test_editor.py` runs Monaco.
 - Behavior of a part or of power goes in `selftest/test_parts.py`, where it runs in a second and needs no window.
 - What a person sees or drags goes in `selftest/test_wiring.py` or `selftest/test_gui.py`. Send real mouse and key events to the widget, not calls to private methods.

@@ -24,6 +24,11 @@ from .parts.motors import RelayPart
 from .pinhub import AC_PHASES, MCU, board_pin, native_pin, net_roots
 from .power import usb_amps
 
+try:
+    from math import sumprod
+except ImportError:  # before Python 3.12
+    def sumprod(first, second):
+        return sum(a * b for a, b in zip(first, second))
 
 
 @dataclass(frozen=True)
@@ -50,7 +55,7 @@ class Wave:
 
     def mean(self, other=None) -> float:
         values = self.values if other is None else [a * b for a, b in zip(self.values, other.values)]
-        return sum(share * value for share, value in zip(self.shares, values))
+        return sumprod(self.shares, values)
 
     def halves(self) -> list[float]:
         """The averages of the first and the second half of the span."""

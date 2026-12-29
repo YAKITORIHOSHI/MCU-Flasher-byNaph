@@ -45,9 +45,22 @@ A part belongs to every board it reaches through wires, breadboards, resistors o
 
 A new feature for one board goes on that board's pages. A new feature for a part goes in its Inspector or Properties. Ask the owner before you add another top tab.
 
+## The circuit's own process
+
+Python lets only one thread of a program work at a time, so the circuit and the drawing would share one processor core. From Play until Stop the circuit therefore runs in a program of its own, and the window's engine is `sim/own_core.py::OwnCoreEngine`.
+
+- `sim/own_core.py::OwnCoreEngine.set_live` hands the parts, wires, programs and EEPROMs to `sim/circuit_process.py::CircuitProcess.begin` and gets them back at Stop. While `away` is true, the engine, hub and parts in the window are a copy that stands still by itself.
+- The window calls `sim/own_core.py::OwnCoreEngine.look` before it draws. Then `sim/mirror.py::show` puts the newest frame of `sim/mirror.py::Watcher` into that copy. A frame has only what changed. The parts bring all their attributes, so a new part needs nothing here, unless it remembers a lot, as an oscilloscope does. Then `sim/parts/base.py::Part.for_window` gives the window what is in its picture. A frame of many kilobytes takes time from the circuit and from the drawing. Something new that the window reads from the engine, the hub or a board needs a line in `sim/mirror.py::Watcher._others` and in `sim/mirror.py::show`.
+- Never write to a part, net or board of the copy: the next frame takes it back, and the circuit never hears of it. Call the engine. A new function of the engine that changes the circuit goes into the lists in `sim/own_core.py::OwnCoreEngine`: `_there` waits and shows at once what it did, `_told` never waits, for a slider or serial text, `_asked` is for the radio's threads.
+- What a part remembers must survive a pickle. What it cannot send, or what each side has of its own, is in `sim/mirror.py::LEFT_OUT`.
+- The ESP32 emulators and the radio stay with the window. `gui/main_window.py::MainWindow._locked` therefore takes no lock while the circuit is away, and `sim/own_core.py::OwnCoreEngine.sample_esp` answers later.
+- An edit of the circuit switches it off first, brings it home and starts it again, as before. The process stays, so a Play takes a few hundredths of a second.
+- When the process ends or stays silent for `sim/own_core.py::SILENT` seconds, the circuit comes home as the last frame shows it, switched off, and `gui/main_window.py::MainWindow._circuit_lost` tells the person. The reason goes to `crash.log`.
+- Where the process cannot start, or with MCU_SIM_CORE set to `window`, the circuit runs on a thread of the window as the next section says. Both ways must work.
+
 ## The engine lock
 
-The engine runs on its own thread.
+Without a process of its own the engine runs on a thread of the window.
 
 - Take `sim/engine.py::EngineThread.lock` around every read or change of engine, hub or parts. Without it, the window can see a half finished change.
 - Hold it briefly. Never open a dialog, read a file or wait inside it.
@@ -83,7 +96,17 @@ A value that changes must not move or resize anything around it. The owner repor
 
 ## Other threads
 
-Compilers, emulators and the radio have their own processes or threads. `sim/network.py::Loop` is the one thread of the radio. What it needs from the engine goes through `gui/main_window.py::MainWindow._locked`, and what the window shows of it is a finished value that another one replaces, such as `sim/bluetooth.py::PhoneView`.
+Compilers, emulators, the running circuit and the radio have their own processes or threads. `sim/network.py::Loop` is the one thread of the radio. What it needs from the engine goes through `gui/main_window.py::MainWindow._locked`, and what the window shows of it is a finished value that another one replaces, such as `sim/bluetooth.py::PhoneView`.
+
+Python collects its garbage on whichever thread asks for memory at that moment. When a closed window went that way on another thread, Qt crashed. `gui/main_window.py::MainWindow` therefore hands this to MCU Flasher's collector, which works between two events of the window.
+
+## The keyboard
+
+- `gui/trigger_keys.py::TriggerKeys` sees every key before the window's fields do, as an event filter on the window's handle. On the whole application it would run for every event of the program. It takes a key only when a button or switch has it, the circuit is on, and `gui/trigger_keys.py::TriggerKeys._typing` says that nobody types.
+- Something new that takes text needs nothing when it is a Qt field or a web page. Anything else that wants letters belongs into that method.
+- A key that is down is remembered by its place on the keyboard, because Shift changes its name. Repeats do nothing. When the window loses the keyboard, nobody says that a key comes up, so `gui/trigger_keys.py::TriggerKeys.let_go` lets all buttons up. Call it as well before a circuit stops or goes.
+- What a key does goes the way of the mouse, through the same signals and `sim/engine.py::SimulatorEngine.press`, so both look the same.
+- F5, Escape, Tab, Backspace, Delete and everything with Ctrl, Alt or the Windows key stay with the app. In a run, a key of a button goes before the map's own `+`, `-` and `0`. While stopped, R, M and U have their usual work.
 
 ## The keyboard
 

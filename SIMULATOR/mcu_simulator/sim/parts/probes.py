@@ -121,6 +121,7 @@ class Mq214Part(Part):
     SIZE = (85, 115)
     GAS, UNIT, HUNGRY = "Methane", "ppm", True
     HEATER_OHMS, WARM_VOLTS, COLD_OHMS = 31.0, 4.0, 10e6
+    SHOWS_WAVE = True
     LIVE = "ppm", "show_control"
     ppm = PropDef("float", 0.0, "Methane (ppm)", minimum=0.0, maximum=10_000.0, step=10.0)
     show_control = PropDef("bool", False, "Show control")

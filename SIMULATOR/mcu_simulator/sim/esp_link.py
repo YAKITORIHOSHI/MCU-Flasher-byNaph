@@ -399,7 +399,11 @@ class Air:
         if (joined := b"".join(struct.pack("<QB", *group) for group in groups)) != radio.joined:
             radio.joined = joined
             self.loop.call(radio.send, CONTACTS, 0, joined)
-        return radio.buffers > 0
+        return self.listens(uid)
+
+    def listens(self, uid) -> bool:
+        """Whether the sketch of a board takes part in that."""
+        return (radio := self.radios.get(uid)) is not None and radio.buffers > 0
 
     def sync(self, parts, boards) -> None:
         """Take the routers, the phones and the boards of the circuit. It costs nothing when none of them changed."""

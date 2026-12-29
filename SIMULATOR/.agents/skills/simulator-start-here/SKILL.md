@@ -18,6 +18,7 @@ Paths are written from `mcu_simulator`.
 | Setup | `bootstrap.py`, `bootstrap_window.py` | Checks and installs every dependency, then starts `main.py` |
 | Entry | `main.py` | Reads the options, opens the project picker, then the window |
 | Engine | `sim/engine.py` | Owns the circuit and its clock. `sim/engine.py::SimulatorEngine` is the state, `sim/engine.py::EngineThread` runs it in real time |
+| Its own process | `sim/own_core.py`, `sim/circuit_process.py`, `sim/mirror.py` | From Play until Stop the circuit runs in a process of its own, and the window shows a copy. See `simulator-interface` |
 | Circuit | `sim/solver/`, `sim/circuit.py`, `sim/pinhub.py`, `sim/transient.py`, `sim/waves.py`, `sim/metering.py`, `sim/power.py`, `sim/usb_rail.py`, `sim/dc_load.py`, `sim/stress.py`, `sim/light.py`, `sim/uart.py`, `sim/spi.py` | The curves of the parts and the solver, nets, charge, readings, supplies, undervolt, current, damage, brightness, serial lines, SPI buses |
 | Parts | `sim/parts/`, `sim/part_files.py`, `sim/card_image.py` | One class for each component, where they keep files, and the file of an SD card |
 | Uno, ATtiny | `sim/avr/` | Processor, timers, serial, ADC, pin map |

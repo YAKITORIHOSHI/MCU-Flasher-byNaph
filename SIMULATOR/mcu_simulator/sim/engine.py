@@ -9,8 +9,11 @@ from __future__ import annotations
 
 import os
 import sys
+import threading
+import time
 from collections import defaultdict, deque
 from dataclasses import replace
+from functools import partial
 from heapq import heappop
 from operator import and_
 from pathlib import Path
@@ -89,6 +92,7 @@ class UnoState:
 
 class SimulatorEngine:
     CHUNK = 4096  # cycles per execution chunk
+    away = False  # whether the circuit runs in a process of its own, see `sim/own_core.py`
     LINKED_STEP = 256  # Unos that share a signal wire take turns this often, and see each other's edges 16 µs later
 
     def __init__(self, freq_hz: int = 16_000_000, *, usb_power=True):
@@ -576,6 +580,14 @@ class SimulatorEngine:
     def post(self, fn) -> None:
         """Queue a callable to run on the engine thread between chunks."""
         self.inbox.append(fn)
+
+    def take_input(self) -> None:
+        """Do what was posted, such as the press of a button."""
+        while self.inbox:
+            try:
+                self.inbox.popleft()()
+            except Exception:
+                pass
 
     # ── firmware ─────────────────────────────────────────────────────────────
     def load_firmware(self, path: str | Path, *, start=True, keep_clock=False, board_id=None) -> dict:
@@ -1236,6 +1248,19 @@ class SimulatorEngine:
                                 duty=duty, freq=frequency, pwm_value=round(duty * 255) if duty is not None else None)
         self._tick_parts(previous)
 
+    def hold_esp(self, uid, down: bool) -> None:
+        """The reset button of an ESP32 board. While it is down, the window holds the board's emulator."""
+        (self.esp_held.add if down else self.esp_held.discard)(uid)
+
+    def sample_esp(self, uid, state: tuple, pixels: dict, answer) -> bool:
+        """What the emulator of an ESP32 says about its pins. ``answer`` gets what the circuit does to them.
+        False while the answer to the one before is still to come."""
+        self.apply_esp_gpio(*state, board_id=uid)
+        for pin, data in pixels.items():
+            self.esp_pixels(uid, pin, data)
+        answer(self.esp_inputs(uid))
+        return True
+
     def esp_contacts(self, board_id=MCU) -> tuple[bool, dict]:
         """Whether pins of an ESP32 can meet through a key or a switch, and {net: (its pins as bits, the level that it rests
         at without them, or 2 for none)} for each net on which some do now.
@@ -1365,7 +1390,24 @@ class SimulatorEngine:
                     self.refresh_power()
         self.post(apply)
 
+    def change_part(self, uid, values: dict, *, control=False) -> None:
+        """Give a part other properties. ``control`` turns a knob of it, which some parts take in their own way."""
+        part = self.parts[uid]
+        if control:
+            for name, value in values.items():
+                getattr(part, "set_" + name, partial(part.set_prop, name))(value)
+        else:
+            part.set_props(values)
+        if isinstance(part, SUPPLIES):
+            self.refresh_power()
+
     # ── run control ──────────────────────────────────────────────────────────
+    def paced(self, speed: float, circuit_active: bool) -> None:  # noqa: B027
+        """How fast the circuit is to run now, and whether it does. Its thread follows that by itself."""
+
+    def close(self) -> None:  # noqa: B027
+        """The window closes."""
+
     def start(self, boards=None) -> bool:
         """Let the Unos run, or only those in ``boards``. The others keep still while the circuit goes on."""
         for uid, uno in self.unos.items():
@@ -1410,12 +1452,7 @@ class SimulatorEngine:
         """Advance the simulation by up to `cycles`. Returns cycles executed."""
         executed = 0
         while executed < cycles:
-            # drain inbox (GUI/part interactions)
-            while self.inbox:
-                try:
-                    self.inbox.popleft()()
-                except Exception:
-                    pass
+            self.take_input()
             unos = self._loaded()
             if not any(map(self._executes, unos)):
                 break
@@ -1529,7 +1566,6 @@ class SimulatorEngine:
 
     def run_realtime(self, seconds: float, speed: float = 1.0) -> None:
         """Wall-paced run (used by tests and by the GUI's engine thread)."""
-        import time
         target_cycles = int(seconds * self.freq * speed)
         deadline = time.monotonic() + seconds * speed
         remaining = target_cycles
@@ -1560,32 +1596,108 @@ class SimulatorEngine:
         self.set_wires([tuple(w) for w in data.get("wires", [])])
 
 
+class Pace:
+    """Keeps an engine at the pace of the clock, in slices that are short enough for whoever waits for it."""
+
+    CATCH_UP = 0.1  # seconds that it makes up for after it waited for the window; it drops the rest
+    MAX_SLICE = 60_000
+
+    def __init__(self, engine: SimulatorEngine, work: float, rest: float = 0.0):
+        self.engine, self.work, self.rest = engine, work, rest  # seconds of simulating, and of the pause after it while the engine is behind
+        self.behind = 0.0  # seconds that the circuit still has to catch up
+        self._last = self._rested = time.monotonic()
+        self._budget, self._speed, self._limit = 0.0, None, self.MAX_SLICE
+        self._idle = work  # seconds of a circuit without a running board that one slice may simulate
+
+    def skip(self) -> None:
+        """Time passed that is none of this engine's."""
+        self._last, self._budget, self.behind = time.monotonic(), 0.0, 0.0
+
+    def slice(self, speed: float, circuit_active: bool) -> float:
+        """Simulate what is due, but no more than one slice. Returns the seconds until the next one."""
+        engine, now = self.engine, time.monotonic()
+        dt, self._last = min(self.CATCH_UP, now - self._last), now
+        delay = 0.001
+        if engine.running:
+            if speed != self._speed:
+                self._speed, self._budget = speed, 0.0
+            rate = engine.freq * speed
+            minimum = min(self.MAX_SLICE, max(1, int(rate / 1000)))
+            self._budget = min(self._budget + dt * rate, self.CATCH_UP * rate)
+            if self._budget >= minimum:
+                cycles = int(min(self._budget, self._limit))
+                self._budget -= max(cycles, engine.run_slice(cycles, track_stress=False))
+                self.behind = self._budget / rate
+                done = time.monotonic()
+                # Circuits differ a lot in work per cycle, so the next slice follows this one's time.
+                self._limit = max(engine.CHUNK, min(self.MAX_SLICE, int(cycles * self.work / max(done - now, 1e-6))))
+                delay = self.rest if done - self._rested >= self.work else 0.0
+            elif rate > 0:
+                delay = min(0.005, (minimum - self._budget) / rate)
+        else:
+            self._budget = self.behind = 0.0
+            engine.take_input()
+            delay = 0.005
+            if circuit_active:
+                step = min(dt * speed, self._idle)
+                if step < dt * speed:
+                    delay = self.rest
+                engine.run_idle(step)
+                self._idle = max(.0005, min(self.CATCH_UP, step * self.work / max(time.monotonic() - now, 1e-6)))
+        if circuit_active:
+            engine.advance_stress(dt * (speed if engine.uno_id is not None else 1.0))
+        if delay:
+            self._rested = time.monotonic() + delay
+        return delay
+
+
 class EngineThread:
-    """GUI-side worker: owns the engine and paces it to wall time.
+    """GUI-side worker: owns the engine and paces it to wall time. It rests while the circuit runs in a process of its own.
 
     `lock` is an RLock the GUI takes around every engine mutation or read so
     the worker never runs a slice on half-edited state (parts, wires, firmware).
     """
 
     WORK = 0.01  # seconds of simulating between two pauses while the engine is behind
+    # A real pause, because the window needs Python's lock many times for each frame
+    # and gets it only while this thread rests. Without one, Windows draws less than half as often.
     REST = 0.001
     TURN = 0.0003  # seconds after which Python passes its lock to a waiting thread; its own 5 ms cost the window most of its pictures
-    CATCH_UP = 0.1  # seconds that it makes up for after it waited for the window; it drops the rest
 
     def __init__(self, engine: SimulatorEngine, speed: float = 1.0):
-        import threading
         self.engine = engine
-        self.speed = speed
-        self.circuit_active = False
-        self.behind = 0.0  # seconds that the circuit still has to catch up
+        self._speed, self._circuit_active = speed, False
+        engine.paced(speed, False)
+        self._pace = Pace(engine, self.WORK, self.REST)
         self.lock = threading.RLock()
         self._stop = False
         self._thread = None
-        self._import_error = None
+
+    @property
+    def speed(self) -> float:
+        return self._speed
+
+    @speed.setter
+    def speed(self, speed: float) -> None:
+        self._speed = speed
+        self.engine.paced(speed, self._circuit_active)
+
+    @property
+    def circuit_active(self) -> bool:
+        return self._circuit_active
+
+    @circuit_active.setter
+    def circuit_active(self, active: bool) -> None:
+        self._circuit_active = active
+        self.engine.paced(self._speed, active)
+
+    @property
+    def behind(self) -> float:
+        """Seconds that the circuit still has to catch up. In a process of its own it waits for nobody."""
+        return 0.0 if self.engine.away else self._pace.behind
 
     def start(self) -> None:
         self._stop = False
-        import threading
         self._thread = threading.Thread(target=self._run, name="sim-engine", daemon=True)
         self._thread.start()
 
@@ -1593,65 +1705,22 @@ class EngineThread:
         self._stop = True
         self.engine.stop()
         thread = self._thread
-        if thread is not None and thread.is_alive():
-            import threading
-            if threading.current_thread() is not thread:
-                thread.join(timeout=1.5)
+        if thread is not None and thread.is_alive() and threading.current_thread() is not thread:
+            thread.join(timeout=1.5)
 
     def _run(self) -> None:
-        import time
         sys.setswitchinterval(self.TURN)
         if hasattr(os, "sched_setaffinity"):
             try:
                 os.sched_setaffinity(0, {max(os.sched_getaffinity(0))})
             except OSError:
                 pass
-
-        engine = self.engine
-        last = time.monotonic()
-        budget = 0.0
-        speed = self.speed
         # Yield between bounded slices so the GUI can draw and apply input.
-        max_slice = 60_000
-        limit = max_slice
-        rested = last
         while not self._stop:
-            now = time.monotonic()
-            dt = min(self.CATCH_UP, now - last)
-            last = now
-            delay = 0.001
+            if self.engine.away:
+                self._pace.skip()
+                time.sleep(.02)
+                continue
             with self.lock:
-                if engine.running:
-                    if self.speed != speed:
-                        speed = self.speed
-                        budget = 0.0
-                    rate = engine.freq * speed
-                    minimum = min(max_slice, max(1, int(rate / 1000)))
-                    budget = min(budget + dt * rate, self.CATCH_UP * rate)
-                    if budget >= minimum:
-                        cycles = int(min(budget, limit))
-                        budget -= max(cycles, engine.run_slice(cycles, track_stress=False))
-                        self.behind = budget / rate
-                        done = time.monotonic()
-                        # Circuits differ a lot in work per cycle, so the next slice follows this one's time.
-                        limit = max(engine.CHUNK, min(max_slice, int(cycles * self.WORK / max(done - now, 1e-6))))
-                        # A real pause, because the window needs Python's lock many times for each frame
-                        # and gets it only while this thread rests. Without one, Windows draws less than half as often.
-                        delay = self.REST if done - rested >= self.WORK else 0.0
-                    elif rate > 0:
-                        delay = min(0.005, (minimum - budget) / rate)
-                else:
-                    budget = self.behind = 0.0
-                    while engine.inbox:
-                        try:
-                            engine.inbox.popleft()()
-                        except Exception:
-                            pass
-                    delay = 0.005
-                    if self.circuit_active:
-                        engine.run_idle(dt * self.speed)
-                if self.circuit_active:
-                    engine.advance_stress(dt * (self.speed if engine.uno_id is not None else 1.0))
+                delay = .001 if self.engine.away else self._pace.slice(self._speed, self._circuit_active)
             time.sleep(delay)
-            if delay:
-                rested = time.monotonic()

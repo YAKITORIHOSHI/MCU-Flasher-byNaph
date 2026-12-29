@@ -248,7 +248,7 @@ class Island:
         self.bistable = len({branch.part for branch in branches if branch.control is not None}) > 1
 
 
-_NET_STATE = tuple(name for name in Net.__slots__ if name not in ("nid", "members", "subs", "ends", "grounded"))
+NET_STATE = tuple(name for name in Net.__slots__ if name not in ("nid", "members", "subs", "ends", "grounded"))
 
 
 class PinHub:
@@ -355,7 +355,7 @@ class PinHub:
             earlier = {id(old): old for end in net.members if (old := before.get(end)) is not None}
             if earlier:
                 carried = next((old for old in earlier.values() if old.source is not None), next(iter(earlier.values())))
-                for name in _NET_STATE:
+                for name in NET_STATE:
                     setattr(net, name, getattr(carried, name))
                 joined += (end for end in net.members if before.get(end) not in (carried, None))
         joins = {pid for pid, part in self._parts.items() if part.ONLY_JOINS}
@@ -1146,6 +1146,16 @@ class PinHub:
             for flow, *reading in zip(flows, across, amps):
                 flow.append((share, *reading))
         return [self._reading(seen, pulses) for seen in readings], flows
+
+    def half_waves(self) -> dict:
+        """{part: the average amperes through its load in the first and in the second half of an AC cycle}"""
+        found, half = {}, AC_PHASES // 2
+        for uid, branches in self.part_branches.items():
+            load = getattr(self._parts.get(uid), "LOAD", 0)
+            flows = next((branch.flows for branch in branches if branch.index == load), ())
+            if len(flows) == AC_PHASES:
+                found[uid] = tuple(sum(share * amps for flow in flows[at:at + half] for share, _, amps in flow) / half for at in (0, half))
+        return found
 
     def pwm_rate(self, *ends) -> float:
         """The frequency of a PWM output that reaches one of these terminals, also through other parts."""

@@ -37,7 +37,6 @@ from sim.bluetooth import uuid_name
 from sim.parts import create_part
 from sim.parts.base import NOTE_LIMIT, TEXT_LIMIT, choice_text
 from sim.parts.basic import BreadboardPart
-from sim.parts.integrated import SUPPLIES
 from sim.parts.keypads import KeypadPart
 from sim.pinhub import JUNCTION, MCU, board_pin
 
@@ -721,9 +720,7 @@ class Commands:
             raise Refused("While the circuit runs, only sliders, resistors, supplies, meters and wireless parts change. "
                           "Use `sim stop` first.")
         with window.engine_thread.lock:
-            part.set_props(values)
-            if isinstance(part, SUPPLIES):
-                window.engine.refresh_power()
+            window.engine.change_part(uid, values)
         window._history_timer.start(0)
         self._item(uid).refresh()
         window._refresh_live()

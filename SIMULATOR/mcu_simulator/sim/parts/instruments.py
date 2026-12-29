@@ -4,7 +4,9 @@ from __future__ import annotations
 
 from bisect import bisect_left, bisect_right
 from collections import deque
+from itertools import islice
 from math import sin, sqrt, tau
+from operator import itemgetter
 
 from ..pinhub import AC_PHASES
 from ..solver import core as solver
@@ -30,7 +32,7 @@ class FunctionGeneratorPart(ACSupply):
     offset = PropDef("float", 2.5, "Offset (V)", minimum=-5, maximum=5, step=.1)
     waveform = PropDef("choice", "square", "Waveform", choices=["square", "sine", "triangle"])
     enabled = PropDef("bool", True, "Output enabled")
-    SOURCE = "inside"
+    SOURCE, SHOWS_WAVE = "inside", True
     INNER = {"inside": {"rail": True, "ac": True}}
     OHMS = 50.0
     voltage = current_limit = None  # it has other knobs than the supply
@@ -322,13 +324,26 @@ class OscilloscopePart(Part):
             return value
         return volts
 
+    def _since(self) -> float:
+        """What it saw before this cycle is in no picture. The rise that one starts at is up to 2.8 pictures back, and a fifth of
+        a picture comes before that."""
+        return self._engine.cpu_cycles() - 3.1 * SECONDS[self.props["time"]] * DIVISIONS * CLOCK_HZ
+
+    def for_window(self):
+        if self._engine is None:
+            return {}
+        since, found = self._since(), {}
+        for pin, seen in self._seen.items():
+            first = max(0, bisect_right(seen, since, key=itemgetter(0)) - 1)
+            found[pin] = deque(islice(seen, first, None), seen.maxlen)
+        return {"_seen": found}
+
     def picture(self) -> dict:
         """The line of each channel that has a wire, as volts from left to right, with its reading below."""
         if not self.grounded or self.broken or self._engine is None:
             return {}
         now, span = self._engine.cpu_cycles(), SECONDS[self.props["time"]] * DIVISIONS * CLOCK_HZ
-        # The rise that it starts at is up to 2.8 pictures back, and a fifth of a picture comes before that.
-        readers = {pin: self._reader(pin, now - 3.1 * span) for pin in self.CHANNELS if (self.id, pin) in self.hub.wired}
+        readers = {pin: self._reader(pin, self._since()) for pin in self.CHANNELS if (self.id, pin) in self.hub.wired}
         start, step = now - span, span / POINTS
         if "CH1" in readers:
             volts, level = readers["CH1"], self.props["trigger"]

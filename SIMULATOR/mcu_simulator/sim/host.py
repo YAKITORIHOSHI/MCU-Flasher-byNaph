@@ -145,3 +145,33 @@ def esp_arduino_data() -> Path | None:
                for path in tools.glob(f"{pattern}/xtensa-esp*-g++{EXE}")):
             return folder
     return None
+
+
+def note_crash(text: str) -> None:
+    """Keep what stopped a program of ours in the log that `main.py` starts. Without it, print it."""
+    try:
+        with (PRIVATE_RUNTIME / "crash.log").open("a", encoding="utf-8") as log:
+            log.write(text.rstrip() + "\n")
+    except OSError:
+        print(text, flush=True)
+
+
+_windows_job = None
+
+
+def leash(pid: int) -> None:
+    """On Windows: end a program of ours with this app, also when the app crashes or is ended from outside."""
+    global _windows_job
+    if not WINDOWS:
+        return
+    try:
+        if _windows_job is None:
+            from src.modules.bootstrap_pip_monitor import _WindowsJob
+            _windows_job = _WindowsJob()
+        kernel, types = _windows_job.kernel, _windows_job.wintypes
+        kernel.OpenProcess.argtypes, kernel.OpenProcess.restype = (types.DWORD, types.BOOL, types.DWORD), types.HANDLE
+        if handle := kernel.OpenProcess(0x0101, False, pid):  # to put it into a job, and to end it
+            _windows_job.assign(handle)
+            kernel.CloseHandle(handle)
+    except (ImportError, OSError) as error:
+        print(f"A program could stay behind if this app is ended: {error}", flush=True)

@@ -1,0 +1,354 @@
+"""The circuit in a process of its own: what the window sees of it, Play and Stop, and what happens when it ends or hangs.
+It needs Python only. Give it names, such as `parts`, for a part of it."""
+
+from __future__ import annotations
+
+import itertools
+import os
+import pickle
+import subprocess
+import sys
+import time
+from functools import partial
+from pathlib import Path
+from tempfile import TemporaryDirectory
+
+os.environ.pop("MCU_SIM_CORE", None)
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+sys.path.append(str(Path(__file__).resolve().parents[3]))  # MCU Flasher's folder, which the window has there too
+
+from sim import own_core
+from sim.engine import SimulatorEngine
+from sim.mirror import NOTHING, Seen, ShownChip, ShownLight, Watcher, show
+from sim.own_core import OwnCoreEngine
+from sim.part_files import PartFiles
+from sim.parts import CATALOG, create_part
+from sim.pinhub import MCU
+
+SKETCHES = Path(__file__).parent / "sketches"
+G, V = (MCU, "GND"), (MCU, "5V")
+
+
+def fill(engine, parts, wires):
+    engine.set_live(False)
+    engine.replace_circuit([create_part(kind, uid, dict(props)) for uid, (kind, props) in parts.items()], wires, board_keys={MCU: "uno"})
+    return engine
+
+
+def play(engine):
+    engine.set_live(True)
+    engine.paced(1.0, True)
+    engine.set_usb_power({MCU})
+    engine.start({MCU})
+
+
+def wait(engine, done, seconds=5.0) -> float:
+    began = time.monotonic()
+    while not done():
+        assert time.monotonic() - began < seconds, f"it takes too long: {engine.parts} {engine.shown.keys()}"
+        time.sleep(.005)
+        engine.look()
+    return time.monotonic() - began
+
+
+def gone(pid) -> bool:
+    try:
+        return Path(f"/proc/{pid}/stat").read_text().split(") ")[1][0] == "Z" if sys.platform != "win32" else not _runs(pid)
+    except OSError:
+        return True
+
+
+def _runs(pid) -> bool:
+    import ctypes
+    kernel, code = ctypes.windll.kernel32, ctypes.c_ulong()
+    handle = kernel.OpenProcess(0x1000, False, pid)
+    found = bool(handle) and bool(kernel.GetExitCodeProcess(handle, ctypes.byref(code))) and code.value == 259
+    kernel.CloseHandle(handle)
+    return found
+
+
+def test_parts() -> None:
+    """The window's copy of every kind of part tells and draws the same as the part that runs."""
+    for kind in CATALOG:
+        parts = {"x": (kind, {})}
+        pins = list(create_part(kind, "x").terminals())
+        wires = [(V if pin in ("VCC", "V+", "+", "VM", "VCC2") else G if pin in ("GND", "-", "K") else (MCU, 2 + at % 12), ("x", pin))
+                 for at, pin in enumerate(pins) if not CATALOG[kind].GIVES or pin == "GND"][:14]
+        real, window = fill(SimulatorEngine(), parts, wires), fill(OwnCoreEngine(), parts, wires)
+        real.air = window.air = None
+        real.load_firmware(SKETCHES / "parts.hex")
+        real.set_live(True)
+        real.start()
+        window.away = window.live = window.hub.live = True
+        window.unos[MCU].machine, window.unos[MCU].light = ShownChip(), ShownLight()
+        watcher = Watcher(real)
+        for step in range(4):
+            real.run_slice(400_000)
+            real.advance_stress(.025)
+            watcher._slowly, watcher._measured = 0.0, None
+            show(window, pickle.loads(pickle.dumps(watcher.frame(), 5)))
+        ours, theirs = window.parts["x"], real.parts["x"]
+        if not theirs.SHOWS_WAVE:
+            for path in window.hub.part_branches.get("x", ()):
+                path.flows, path._means = None, path.means  # it would only be right without a wave
+        said = lambda part: repr({name: value for name, value in part.state().items() if name not in ("view", "nearby")})
+        # An AC supply goes on by itself, so what it shows is of the same moment only right after the frame.
+        assert said(ours) == said(theirs), (kind, said(ours)[:400], said(theirs)[:400])
+        assert vars(ours).keys() == vars(theirs).keys(), kind
+        for pin in pins:
+            assert window.hub.term_net.keys() == real.hub.term_net.keys() and abs(
+                window.hub.volts(("x", pin)) - real.hub.volts(("x", pin))) < 1e-9, (kind, pin)
+        assert window.measure().part("x") == real.measure().part("x"), (kind, window.measure().part("x"), real.measure().part("x"))
+        assert window.measure().board(MCU) == real.measure().board(MCU), (kind, step, window.measure().board(MCU), real.measure().board(MCU))
+        assert window.alerts == real.alerts and window.usb_reading(MCU) == real.usb_reading(MCU), kind
+        assert window.unos[MCU].machine.pin_info(13) == real.unos[MCU].machine.pin_info(13)
+        assert window.hub.mcu == real.hub.mcu and window.board_power == real.board_power
+        assert window.cpu_cycles() == real.cpu_cycles() and window.running
+        window.away = False
+        window.close()
+
+
+def test_play_and_stop() -> None:
+    """Play hands the circuit over, its values come back, and Stop leaves everything as it is without a process."""
+    engine = OwnCoreEngine(usb_power=False)
+    heard, text = [], bytearray()
+    engine.on("serial_tx", lambda byte, board_id: text.append(byte))
+    engine.on("power_changed", lambda: heard.append("power"))
+    fill(engine, {"b": ("button", {}), "l": ("led", {}), "r": ("resistor", {"ohms": 330}), "p": ("pot", {"percent": 50.0})},
+         [(V, ("l", "A")), (("l", "K"), ("r", "1")), (("r", "2"), ("b", "P")), (("p", "1"), G), (("p", "3"), V), (("p", "2"), (MCU, 14))]
+         if "3" in create_part("pot", "p").terminals() else [(V, ("l", "A")), (("l", "K"), ("r", "1")), (("r", "2"), ("b", "P"))])
+    engine.load_firmware(SKETCHES / "eeprom.hex", start=False)
+    assert not engine.away
+    engine.set_slider("p", "percent", 30.0)
+    play(engine)
+    assert engine.parts["p"].props["percent"] == 30.0, "what somebody does just before Play counts"
+    assert engine.away and engine.running and engine.powered(MCU) and "power" in heard
+    pid = engine._link.pid
+    wait(engine, lambda: b"\n" in text)
+    assert text.startswith(b"42 7 255 123456789 "), text
+    engine.press("b", True)
+    took = wait(engine, lambda: engine.parts["b"].is_down)
+    assert took < .1, f"a button takes {took * 1000:.0f} ms"
+    wait(engine, lambda: next(iter(engine.parts["l"].glow.values())).seen > .1)
+    wait(engine, lambda: engine.measure().part("l").amps > .001)
+    engine.press("b", False)
+    wait(engine, lambda: not engine.parts["b"].is_down)
+    engine.set_slider("p", "percent", 20.0)
+    engine.change_part("r", {"ohms": 1000.0})
+    assert engine.parts["r"].props["ohms"] == 1000.0
+    wait(engine, lambda: engine.parts["p"].props["percent"] == 20.0)
+
+    engine.start(set())  # Pause
+    engine.paced(1.0, False)
+    before = engine.cpu_cycles()
+    time.sleep(.05)
+    engine.look()
+    time.sleep(.05)
+    engine.look()
+    assert engine.cpu_cycles() == before and engine.live and not engine.running
+    engine.start({MCU})
+    engine.paced(1.0, True)
+    wait(engine, lambda: engine.cpu_cycles() > before)
+
+    engine.load_firmware(SKETCHES / "io.hex", start=False, board_id=MCU)  # an upload while it runs
+    engine.start({MCU})
+    assert engine.away and engine.running and Path(engine.firmware_path).name == "io.hex"
+    engine.set_live(False)
+    engine.reset()
+    assert not engine.away and not engine.live and not engine.running and engine.cpu_cycles() == 0
+    assert not engine.powered(MCU) and engine.parts["r"].props["ohms"] == 1000.0 and engine.parts["p"].props["percent"] == 20.0
+    other = SimulatorEngine()
+    other.load_firmware(SKETCHES / "io.hex")
+    assert engine.unos[MCU].flash == other.unos[MCU].flash and engine.machine.cpu.cycles == 0
+    engine.set_wires(engine.wires[1:])
+    engine.remove_part("p")
+    play(engine)
+    assert engine.away and engine._link.pid == pid, "the next Play takes the same process"
+    engine.close()
+    assert wait(engine, lambda: gone(pid)) < 2
+
+
+def test_memories() -> None:
+    """The EEPROM of a board and the card of an SD module outlast Stop, and the card's file is free then."""
+    with TemporaryDirectory(ignore_cleanup_errors=True) as place:
+        engine = OwnCoreEngine(usb_power=False)
+        engine.files, text = PartFiles(lambda: Path(place)), bytearray()
+        engine.on("serial_tx", lambda byte, board_id: text.append(byte))
+        lines = {"CS": 10, "SCK": 13, "MOSI": 11, "MISO": 12}
+        fill(engine, {"s": ("sd-card", {})}, [(V, ("s", "VCC")), (G, ("s", "GND")), *(((MCU, pin), ("s", name)) for name, pin in lines.items())])
+        engine.load_firmware(SKETCHES / "sd_card.hex", start=False)
+        for starts in 1, 2:
+            text.clear()
+            play(engine)
+            wait(engine, lambda: b"done" in text or b"no card" in text, 20)
+            assert f"starts {starts} bytes 2048 wrong 0".encode() in text, text
+            card = engine.parts["s"].state()
+            assert card["card"] and card["writes"] and Path(card["file"]).parent.parent.parent == Path(place), card
+            engine.set_live(False)
+            engine.reset()
+            assert not engine.parts["s"].state()["card"]
+        engine.load_firmware(SKETCHES / "eeprom.hex", start=False)
+        play(engine)
+        time.sleep(.3)
+        engine.set_live(False)
+        assert engine.machine.eeprom.mem[3:6] == b"\x2a\x07\xff"
+        engine.close()
+
+
+def test_speed_and_limits() -> None:
+    """The circuit keeps to the clock, also at another speed, and a part that burns out is told and mended."""
+    engine = fill(OwnCoreEngine(usb_power=False), {"l": ("led", {})}, [(V, ("l", "A")), (G, ("l", "K"))])
+    engine.load_firmware(SKETCHES / "io.hex", start=False)
+    play(engine)
+    for speed in 1.0, .25:
+        engine.paced(speed, True)
+        time.sleep(.1)
+        engine._call("refresh_power")
+        cycles, began = engine.cpu_cycles(), time.monotonic()
+        time.sleep(.5)
+        engine._call("refresh_power")
+        rate = (engine.cpu_cycles() - cycles) / engine.freq / (time.monotonic() - began)
+        assert abs(rate / speed - 1) < .15, (speed, rate)
+    engine.paced(1.0, True)
+    assert "l" in engine.alerts
+    wait(engine, lambda: engine.parts["l"].broken, 10)
+    assert engine.stress_alerts["l"][2]
+    engine.reset()
+    assert not engine.parts["l"].broken
+    engine.close()
+
+
+def test_lost() -> None:
+    """A process that ends or hangs is noticed. The circuit comes home, the reason is told once, and Play works again."""
+    engine, lost = fill(OwnCoreEngine(usb_power=False), {"l": ("led", {})}, []), []
+    engine.on("circuit_lost", lambda reason: lost.append(reason))
+    engine.load_firmware(SKETCHES / "io.hex", start=False)
+    play(engine)
+    engine._link._process.kill()
+    wait(engine, lambda: lost)
+    assert not engine.away and not engine.live and not engine.running and len(lost) == 1
+    play(engine)
+    assert engine.away
+    pid, silent = engine._link.pid, own_core.SILENT
+    own_core.SILENT = .5
+    try:
+        engine._link.tell("wait_for_ever")  # no such function, so nothing happens
+        time.sleep(.1)
+        engine.look()
+        assert engine.away
+        engine._link.tell("run_slice", 10 ** 15)
+        wait(engine, lambda: len(lost) == 2)
+    finally:
+        own_core.SILENT = silent
+    assert not engine.away and wait(engine, lambda: gone(pid)) < 2
+    play(engine)
+    assert engine.away and engine.running
+    engine._link.tell("add_scheduled", "l", engine.cpu_cycles() + 1000, partial(divmod, 1, 0))
+    wait(engine, lambda: len(lost) == 3)
+    assert "ZeroDivisionError" in lost[2] and not engine.away
+    play(engine)
+    engine._link._process.kill()  # and it may be a call that finds it gone
+    time.sleep(.1)
+    engine.reset()
+    assert not engine.away and len(lost) == 4
+    engine.close()
+
+
+def test_window_gone() -> None:
+    """It ends with the window's program, however that ends."""
+    window = subprocess.Popen([sys.executable, "-B", str(Path(__file__).resolve()), "--window"], stdout=subprocess.PIPE, text=True)
+    pid = int(window.stdout.readline())
+    assert not gone(pid)
+    window.kill()
+    window.wait()
+    window.stdout.close()
+    ends = time.monotonic() + 5
+    while not gone(pid):
+        assert time.monotonic() < ends, "it stays behind"
+        time.sleep(.02)
+
+
+def _window() -> None:
+    engine = fill(OwnCoreEngine(usb_power=False), {"l": ("led", {})}, [])
+    engine.load_firmware(SKETCHES / "io.hex", start=False)
+    play(engine)
+    print(engine._link.pid, flush=True)
+    time.sleep(60)
+
+
+def test_chain() -> None:
+    """Two NeoPixels in a row know each other, and the picture for an ESP32's pixels reaches both of them."""
+    engine = OwnCoreEngine(usb_power=False)
+    engine.set_live(False)
+    engine.replace_circuit([create_part("neopixel", "a"), create_part("neopixel-strip-8", "b")],
+                           [((MCU, 16), ("a", "DIN")), (("a", "DOUT"), ("b", "DIN")), *((end, (uid, pin)) for uid in "ab" for end, pin in (
+                               ((MCU, "5V"), "VCC"), ((MCU, "GND"), "GND")))], board_keys={MCU: "esp32"})
+    engine.set_usb_power({MCU})
+    for _ in range(2):
+        play(engine)
+        clock = itertools.count(1_000_000, 1_000_000)  # its emulator moves the circuit's time
+        wait(engine, lambda: engine.sample_esp(MCU, (next(clock), 0, 0, 0, 0, {}), {16: bytes(range(1, 10))}, lambda drive: None)
+             and engine.parts["b"].colors[:6] == bytes(range(4, 10)))
+        assert engine.parts["a"].colors == bytes((1, 2, 3)) and engine.away
+        engine._link._process.kill()  # and the window's program goes on when that process is gone at such a moment
+        time.sleep(.1)
+        engine._sampling.clear()  # as after an answer
+        assert not engine.sample_esp(MCU, (0, 0, 0, 0, 0, {}), {}, lambda drive: None) and not engine.away
+    engine.close()
+
+
+def test_small_frames() -> None:
+    """Four oscilloscopes beside an AC supply remember a lot, and the window gets only what is in their pictures."""
+    parts, wires = {"ac": ("ac-supply", {})}, [(("ac", "GND"), G)]
+    for uid in "abcd":
+        parts[uid] = "oscilloscope", {}
+        wires += [(("ac", "V~"), (uid, "CH1")), (("ac", "V~"), (uid, "CH2")), (G, (uid, "GND"))]
+    engine = fill(SimulatorEngine(), parts, wires)
+    engine.load_firmware(SKETCHES / "io.hex")
+    engine.set_live(True)
+    watcher, sizes = Watcher(engine), []
+    for _ in range(30):
+        engine.run_slice(800_000)
+        watcher._later.clear()
+        sizes.append(len(pickle.dumps(watcher.frame(), 5)))
+    assert len(engine.parts["a"]._seen["CH1"]) > 1000 and max(sizes[10:]) < 60_000, sizes
+
+
+def test_events() -> None:
+    """Play tells the window the same as without a process, and not that every board got its power anew."""
+    told = []
+    for kind in SimulatorEngine, OwnCoreEngine:
+        for boards in (), {MCU}:
+            engine = fill(kind(usb_power=False), {"l": ("led", {})}, [(V, ("l", "A"))])
+            engine.set_usb_power(boards)
+            heard = []
+            engine.on("power_changed", lambda: heard.append("power"))
+            engine.set_live(True)
+            told.append(heard)
+            engine.close()
+    assert told[:2] == told[2:], told
+
+
+def test_without() -> None:
+    """Where the process does not start, the circuit runs in the window's own program."""
+    program, own_core.PROGRAM = own_core.PROGRAM, Path("not there.py")
+    try:
+        engine = fill(OwnCoreEngine(usb_power=False), {"l": ("led", {})}, [])
+        engine.load_firmware(SKETCHES / "io.hex", start=False)
+        play(engine)
+        assert engine.live and engine.running and not engine.away
+        engine.run_slice(100_000)
+        assert engine.cpu_cycles() >= 100_000
+    finally:
+        own_core.PROGRAM = program
+    assert Seen().board(MCU) == (NOTHING, NOTHING)
+
+
+if __name__ == "__main__":
+    if "--window" in sys.argv:
+        _window()
+    for name, test in [(name, test) for name, test in globals().items() if name.startswith("test_")]:
+        if not sys.argv[1:] or name.removeprefix("test_") in sys.argv[1:]:
+            began = time.monotonic()
+            test()
+            print(f"ok {name} ({time.monotonic() - began:.1f} s)", flush=True)

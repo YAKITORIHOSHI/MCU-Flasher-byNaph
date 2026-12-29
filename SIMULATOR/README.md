@@ -145,7 +145,7 @@ Leave the board out, place a battery, a **DC supply**, an **AC supply** or the *
 - We compare 71 circuits with SPICE, the program that engineers use for this. Steady voltages agree within a few thousandths of a volt, and waves, ripple and spikes within 1.2 %. A few differ on purpose, where SPICE's part is ideal and ours has the limits of the real one: without a diode, a coil's spike ends where the transistor breaks down.
 - For plus and minus around a middle, as an op-amp likes it, put two supplies or batteries in a row and wire the middle to the GND of a **Function generator** or a board. Without either, the lowest minus is the ground.
 - Simplified: a stepper's coils are resistances, a regulator lets no ripple through, the outputs of logic chips and boards have a fixed resistance, only a lamp's filament changes with its heat, and two equal parts are exactly equal.
-- A circuit that is too much for the computer runs slower than real time, and its values stay right.
+- A running circuit has a processor core of its own, so moving the map does not slow it down. A circuit that is too much for that core runs slower than real time, and its values stay right.
 
 ## AI
 

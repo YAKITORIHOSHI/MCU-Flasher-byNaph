@@ -5,6 +5,7 @@ Run:  QT_QPA_PLATFORM=offscreen <runtime-python> selftest/test_gui.py
 
 from __future__ import annotations
 
+import gc
 import os
 import sys
 import tempfile
@@ -84,6 +85,7 @@ def check_toggle(window, theme) -> None:
         check(f"the sun and moon button switches to {'light' if mode == 'light' else 'dark'}",
               toggle.mode() == theme.Theme.active_theme == theme.saved_theme() == mode and (ground.lightness() > 127) == (mode == "light"),
               (toggle.mode(), theme.Theme.active_theme, theme.saved_theme(), ground.name()))
+    check("no other thread ever collects a closed window", not gc.isenabled())
     check("the toolbar stays as it is when the look changes", window._toolbar.height() == 46 and
           (window._play_btn.geometry(), window._status_chip.geometry()) == start, (start, window._status_chip.geometry()))
 
@@ -318,7 +320,7 @@ def main() -> int:
           and resistor.band_colors(resistor.part.resistance) == (red, red, blue, brown, brown))
     led_part = window.engine.part(led_pid)
     with window.engine_thread.lock:
-        led_part.broken = True
+        led_part.broken = not window.engine.away  # out of reach there. MCU_SIM_CORE=window runs this test with it
     window._reset_btn.click()
     check("the toolbar resets damaged components and keeps playback running",
           not led_part.broken and window.engine.running and resistor.part.resistance == 2260)
@@ -339,7 +341,7 @@ def main() -> int:
     circuit = window._circuit_snapshot()
     window.serial_panel.append_bytes(b"before reset")
     with window.engine_thread.lock:
-        led_part.broken = True
+        led_part.broken = not window.engine.away  # out of reach there. MCU_SIM_CORE=window runs this test with it
 
     held = []
     window.scene.board_reset.connect(lambda uid, down: held.append(down))
@@ -350,9 +352,9 @@ def main() -> int:
         time.sleep(0.01)
     check("pressing the board's RESET button holds the CPU in reset",
           held == [True] and board.reset_pressed and window.engine.reset_held)
-    check("only the Uno resets", window.engine.machine.cpu.pc == 0 and window.engine.cpu_cycles() >= before
+    check("only the Uno resets", (window.engine.away or window.engine.machine.cpu.pc == 0) and window.engine.cpu_cycles() >= before
           and window.engine.running and window._circuit_snapshot() == circuit
-          and led_part.broken and "before reset" in window.serial_panel.view.toPlainText())
+          and led_part.broken != window.engine.away and "before reset" in window.serial_panel.view.toPlainText())
     QTest.mouseRelease(vp, Qt.MouseButton.LeftButton, pos=reset_point)
     deadline = time.monotonic() + 2
     while window.engine.reset_held and time.monotonic() < deadline:

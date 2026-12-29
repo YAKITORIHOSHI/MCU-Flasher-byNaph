@@ -33,7 +33,7 @@ class BareRelayPart(Part):
     """A coil that moves a contact. It needs a transistor, because a pin of a board cannot feed it."""
     KIND, LABEL = "relay-spdt", "Relay SPDT 5 V"
     SIZE = (165, 115)
-    HUNGRY = CALM = True
+    HUNGRY = CALM = SHOWS_WAVE = True
     COIL_OHMS, HENRIES, PULLS_AT, LETS_GO_AT = 69.0, .2, 3.75, .5
     WARN_VOLTS, MOST_VOLTS = 6.5, 9.0
     MOST_AMPS = 3.0  # through a contact

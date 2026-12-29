@@ -20,12 +20,19 @@ This is a part of `simulator-user-rules`. The same goes here: only the owner can
 - **Guard:** `selftest/test_components.py::test_shifted_display`, `selftest/test_components.py::test_repeated_wave`, `selftest/test_wiring.py::check_drawing_and_engine_take_turns`, `selftest/test_wiring.py::check_kept_picture`, `selftest/test_graphics_card.py::main`, `selftest/test_parts.py::test_solutions_are_kept`, `selftest/test_cpu.py::test_timer0_reads`, `selftest/test_solver.py::check_limits` and `selftest/test_wiring.py::check_dragged_map`.
 - **Ours:** a circuit that is too large for real time runs in slow motion and gets four fifths of the time. Drawing gets the rest, so the map stays usable. The graphics card draws the map where there is a real one, as the next rule says. The emulated chips stay on the processor: one instruction depends on the one before, which a graphics card cannot speed up.
 
+### The running circuit has a processor core of its own
+
+- **Asked:** 2026-12-29, "Yes, add it", to giving the circuit and the chips of the boards a process of their own, because they shared one program and mostly one core with the drawing.
+- **Where:** `sim/own_core.py::OwnCoreEngine`, `sim/circuit_process.py::CircuitProcess` and `sim/mirror.py::Watcher`.
+- **Guard:** `selftest/test_own_core.py`, `selftest/test_wiring.py::check_circuit_lost`, and every other window test, which runs that way too.
+- **Ours:** nobody has to choose anything, and it looks and works as before. Buttons react at once. When that process ends or hangs, the simulation stops, the circuit and the sketches stay as they are, and a notice says so. The process never outlives the window. Where it cannot start, the circuit runs in the window's program.
+
 ### The graphics card draws, and the processor works out the circuit
 
 - **Asked:** 2026-12-29, "Remove the GPU checkbox on top, and just enable it by default because I want you to focus the iGPU/GPU on the visuals itself and let alone CPU process the flow simulation, as for GPU it can be used on the TFT or OLED display and even the charge flow animation, make it work or make a function where the whole simulation visuals runs on the iGPU/GPU." The same day: "make it hardware accelerated and even set the settings on max performance. The util of GPU when simulator was running were only at 9%, why?"
 - **Where:** `gui/map_surface.py::MapSurface`, `gui/card_painter.py::CardPainter`, `gui/windows_cards.py::strongest`, `gui/shaders/`, `gui/canvas_items.py::WireItem.flow_on_card` and `gui/main_window.py::MainWindow._use_graphics_card`.
 - **Guard:** `selftest/test_graphics_card.py`, which compares both ways for every kind of part, the displays, the charges, light and dark.
-- **Ours:** it looks the same as before on both ways. Without a real graphics card, or when it fails, the processor draws the map by itself, and About says why. The Schematic tab and Print stay on the processor, because nothing moves there. A low load on the card is right: the map is little work for it, and what takes time is the circuit, which only the processor can work out. So the way to more pictures is that the circuit keeps the window waiting less, `sim/engine.py::EngineThread.TURN`. Of two cards the strongest draws. The app changes no settings of Windows or of the card's driver.
+- **Ours:** it looks the same as before on both ways. Without a real graphics card, or when it fails, the processor draws the map by itself, and About says why. The Schematic tab and Print stay on the processor, because nothing moves there. A low load on the card is right: the map is little work for it, and what takes time is the circuit, which only the processor can work out. So the way to more pictures is that the circuit keeps the window waiting less: it has a process of its own. Of two cards the strongest draws. The app changes no settings of Windows or of the card's driver.
 
 ### The simulator works on Windows and Linux with AMD64, and refuses ARM
 

@@ -9,6 +9,7 @@ import sys
 import tempfile
 import time
 from pathlib import Path
+from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
@@ -416,7 +417,8 @@ def check_every_pin(key) -> None:
 
     app = QApplication.instance() or QApplication([])
     theme.apply_application_theme(app, "light")
-    window = MainWindow(project=new_project(board_key=key))
+    with patch.dict(os.environ, MCU_SIM_CORE="window"):  # it hears every change in the running circuit
+        window = MainWindow(project=new_project(board_key=key))
     window.show()
     program, board = window._programs[MCU], ESP_BOARDS[key]
     # GPIO 34 to 39 of the first ESP32 only read, and have no pull of their own: a sketch that asks for one gets none.

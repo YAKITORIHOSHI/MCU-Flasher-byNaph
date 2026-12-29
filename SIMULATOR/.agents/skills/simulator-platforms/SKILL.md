@@ -55,6 +55,7 @@ The app reads the MicroPython firmware from these files as it needs it, so there
 | MCU_SIM_ARDUINO_CLI | A certain Arduino CLI |
 | MCU_SIM_BUILD_CACHE | Moves the stored builds, and an empty value turns them off |
 | MCU_SIM_BUILD_JOBS | Parallel jobs when `build-qemu.sh` builds the emulators |
+| MCU_SIM_CORE | `window` runs the circuit in the window's own program, to look for a mistake or to compare |
 | MCU_SIM_EDITOR | `plain` keeps the simple text field instead of Monaco, which saves memory |
 | MCU_SIM_QEMU_XTENSA, MCU_SIM_QEMU_RISCV32 | A certain ESP32 emulator |
 | MCU_SIM_SITE | The folder with Qt, set by setup |
@@ -74,6 +75,7 @@ Many files in `gui/` import from `../main` for the icons, menus, dialogs, wiring
 - Builds that run side by side need a temporary folder each on Windows, or one of them fails now and then without a message. `gui/uno_sketch.py::ArduinoSketchPanel.compile_sketch` sets it.
 - A worker pool must never belong to a window. Deleting the window waits for the worker while it holds Python's lock, and the app freezes. Use the shared pool.
 - On a network share, Windows can miss a file that was added from the other computer. `main.py` refreshes its own folders at start, so add a new package folder to that list.
-- A busy Python thread starves the window far more on Windows than on Linux. See `sim/engine.py::EngineThread`.
-- An emulator must never outlive the app, or it keeps a processor busy for ever. `gui/esp_session.py` ties it to the app: with setpriv on Linux, with a job on Windows.
+- A busy Python thread starves the window far more on Windows than on Linux. See `sim/engine.py::EngineThread`, and `simulator-interface` for the circuit's own process.
+- An emulator must never outlive the app, or it keeps a processor busy for ever. `gui/esp_session.py` ties it to the app: with setpriv on Linux, with a job on Windows, `sim/host.py::leash`. The circuit's process ends by itself when its input closes, and has that job as well.
+- `sim/own_core.py::Link` starts the circuit's process from scratch on every system, with the app's own Python and without its site folder. So `sim/` may import only what comes with Python. Its messages go over standard input and output, so nothing in `sim/` may print there.
 - End the processes that you start, together with their children, as `gui/uno_sketch.py::ArduinoSketchPanel.cancel` does.

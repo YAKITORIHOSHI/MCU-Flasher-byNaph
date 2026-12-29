@@ -23,6 +23,7 @@ if sys.platform == "win32":
     os.environ["QT_QPA_PLATFORM"] = "windows"
 os.environ["MCU_SIM_EDITOR"] = "plain"
 os.environ["MCU_SIM_GPU"] = "any"  # software counts as a graphics card here
+os.environ["MCU_SIM_CORE"] = "window"  # it holds the running circuit still, to draw the same moment in two ways
 sys.path[:0] = [str(Path(__file__).resolve().parent), str(Path(__file__).resolve().parents[1])]
 
 from PySide6.QtCore import QByteArray, QDate, QEventLoop, QPoint, QPointF, QRectF, QSettings, Qt, QTimer
