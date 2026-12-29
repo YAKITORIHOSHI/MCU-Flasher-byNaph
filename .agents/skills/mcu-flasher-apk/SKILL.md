@@ -23,6 +23,8 @@ support for a combination only after its physical milestones pass.
   phone with a chip's pins, on its graphite tile. `tools/make_icon.py` draws every file from one list of shapes: the adaptive
   icon with its one-color form for themed icons, Android 7's pictures and `ic_flasher_mark` (`FlasherMark` in `ui/Glass.kt`).
   Change a shape there and run it; never edit the drawables by hand.
+  Its files are named `ic_flasher*`. The `ic_launcher*` files are the first icon, unused and frozen: their paths are too
+  long for old Windows updaters (see the frozen folders below).
 - **Bootstrap** (`Bootstrap.kt`) opens at every start, as on the desktop, in the desktop's layout:
   header with the timer chip, Setup activity with Technical details, footer progress row. It runs
   `AppUpdater`, then installs whatever `FlashController.boardPackages()` lacks: the compilers from the
@@ -364,7 +366,9 @@ support for a combination only after its physical milestones pass.
   `app/src/main/java`, `app/src/test/java` and `assets/assistant/skills` are frozen copies that nothing compiles or
   reads. Never change or delete a file there, and never add `export-ignore` for this folder: Windows copies of the
   desktop app with an updater from before 2026-12-23 stop updating when an existing file with a path that long
-  changes or goes. The owner decides when they can be deleted.
+  changes or goes. The same goes for every other path of more than 55 characters that commit 2266eb4 already had, such
+  as the first icon under `app/src/main/res`: put new content into a new file. `direct/verify_release_sources.py`
+  checks it. The owner decides when they can be deleted.
 - Automated checks never open an emulator or a window on the user's desktop.
 - Commits carry no AI co-author or "Generated with" lines.
 - This skill has two identical copies, `.agents/skills/mcu-flasher-apk/SKILL.md` and

@@ -2,10 +2,10 @@
 """Draw the phone app's icon and logo: the MCU Flasher family's bolt over a phone with a chip's pins.
 
 One list of shapes, in the adaptive icon's 108-unit square, becomes every picture:
-  drawable/ic_launcher_background.xml, ic_launcher_foreground.xml   the adaptive icon
-  drawable/ic_launcher_monochrome.xml                               its one-color form for themed icons
+  drawable/ic_flasher_background.xml, ic_flasher_foreground.xml   the adaptive icon
+  drawable/ic_flasher_monochrome.xml                               its one-color form for themed icons
   drawable/ic_flasher_mark.xml                                      the logo inside the app
-  mipmap-*/ic_launcher.webp, ic_launcher_round.webp                 Android 7, which has no adaptive icon
+  mipmap-*/ic_flasher.webp, ic_flasher_round.webp                 Android 7, which has no adaptive icon
   tools/icon.svg                                                    the whole drawing, for a look
 
 Run it with Python, PySide6 and Pillow after changing a shape: python3 tools/make_icon.py
@@ -200,9 +200,9 @@ def main():
     front, back = foreground(), [shape("M0,0h108v108h-108z", TILE)]
     drawable = RES / "drawable"
     for name, text in {
-        "ic_launcher_background": android(back, comment="The graphite tile of the MCU Flasher icons."),
-        "ic_launcher_foreground": android(front, comment="A phone with a chip's pins and the MCU Flasher bolt."),
-        "ic_launcher_monochrome": android(monochrome(), comment="The icon in one color, for themed icons."),
+        "ic_flasher_background": android(back, comment="The graphite tile of the MCU Flasher icons."),
+        "ic_flasher_foreground": android(front, comment="A phone with a chip's pins and the MCU Flasher bolt."),
+        "ic_flasher_monochrome": android(monochrome(), comment="The icon in one color, for themed icons."),
         "ic_flasher_mark": android(front, 72, 18.0, 72.0, "The logo inside the app: the icon's drawing without its margin."),
     }.items():
         (drawable / f"{name}.xml").write_text(text, encoding="utf-8", newline="\n")
@@ -211,7 +211,7 @@ def main():
     disc = svg([shape(circle(54, 54, 36), TILE), *front], view)
     (Path(__file__).with_name("icon.svg")).write_text(square, encoding="utf-8", newline="\n")
     for density, size in {"mdpi": 48, "hdpi": 72, "xhdpi": 96, "xxhdpi": 144, "xxxhdpi": 192}.items():
-        for name, source in (("ic_launcher", square), ("ic_launcher_round", disc)):
+        for name, source in (("ic_flasher", square), ("ic_flasher_round", disc)):
             raster(source, size).save(RES / f"mipmap-{density}" / f"{name}.webp", lossless=True)
     del application
 

@@ -154,6 +154,16 @@ class ReleaseSourceChecks(unittest.TestCase):
             with self.subTest(name=name), self.assertRaises(RuntimeError):
                 include_committed_source(name)
 
+    def test_long_paths_that_old_windows_updaters_have_stay_as_they_were(self):
+        # A Windows copy with an updater from before 2026-12-23 stops updating when a file it already has,
+        # with a path this long, changes or goes. New files of any length reach it.
+        first = '2266eb46bd717ebe'
+        run = subprocess.run(['git', 'diff', '--no-renames', '--diff-filter=MDT', '--name-only', '-z', first, '--'],
+                             cwd=ROOT, capture_output=True)
+        if run.returncode:
+            self.skipTest('this checkout has no history')
+        self.assertEqual([name for name in run.stdout.decode().split('\0') if len(name) > 55], [])
+
     def test_accidental_personal_or_protected_state_still_fails(self):
         for name in ('main/tests/unexpected.py', 'temp/user.ino', 'src/__pycache__/app.pyc',
                      '.mcu_flasher_build_cache/project_state.json', 'src/gui_config.json',
