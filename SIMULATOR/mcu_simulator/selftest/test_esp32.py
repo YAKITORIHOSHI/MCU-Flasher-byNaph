@@ -262,6 +262,46 @@ def check_qemu() -> None:
         window.close()
 
 
+def check_nothing_left() -> None:
+    """The emulator ends with the app, also when the app is killed. One that stays behind keeps a processor busy for ever."""
+    import subprocess
+    code = f"""
+import sys, tempfile, time
+from pathlib import Path
+sys.path[:0] = {sys.path!r}
+from PySide6.QtCore import QCoreApplication
+from gui import theme  # it finds MCU Flasher's folders
+from gui.esp_session import EspSession
+from sim import micropython
+from sim.esp32 import ESP_BOARDS
+app, session = QCoreApplication([]), EspSession()
+image = Path(tempfile.mkdtemp()) / "flash.bin"
+image.write_bytes(micropython.build("esp32c3", {{"main.py": b"while True: pass"}}))
+session.load(ESP_BOARDS["esp32c3"], image)
+while not session._process.processId():
+    session.poll()
+    app.processEvents()
+end = time.monotonic() + 1
+while time.monotonic() < end:
+    app.processEvents()
+print(session._process.processId(), flush=True)
+while True:
+    app.processEvents()
+    time.sleep(.01)
+"""
+    parent = subprocess.Popen([sys.executable, "-X", "utf8", "-c", code], stdout=subprocess.PIPE, text=True, cwd=Path(__file__).resolve().parents[1])
+    pid = int(parent.stdout.readline())
+    import psutil
+    assert psutil.pid_exists(pid) and "qemu" in psutil.Process(pid).name()
+    parent.kill()
+    parent.wait()
+    end = time.monotonic() + 10
+    while psutil.pid_exists(pid) and psutil.Process(pid).status() != psutil.STATUS_ZOMBIE:
+        assert time.monotonic() < end, "The emulator stayed behind"
+        time.sleep(.05)
+    print("The emulator ends when the app is killed")
+
+
 def check_linked_sketches(receiver_key) -> None:
     os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
     os.environ.setdefault("MCU_SIM_EDITOR", "plain")
@@ -1071,6 +1111,7 @@ if __name__ == "__main__":
         os.environ["MCU_SIM_BUILD_CACHE"] = str(Path(folder) / "builds")
     print("ESP32 flash image checks passed")
     if "--qemu" in sys.argv:
+        check_nothing_left()
         check_qemu()
     if "--sketches" in sys.argv:
         check_linked_sketches("esp32s3")

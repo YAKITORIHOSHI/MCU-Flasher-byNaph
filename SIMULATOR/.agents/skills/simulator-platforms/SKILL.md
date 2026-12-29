@@ -74,4 +74,5 @@ Many files in `gui/` import from `../main` for the icons, menus, dialogs, wiring
 - A worker pool must never belong to a window. Deleting the window waits for the worker while it holds Python's lock, and the app freezes. Use the shared pool.
 - On a network share, Windows can miss a file that was added from the other computer. `main.py` refreshes its own folders at start, so add a new package folder to that list.
 - A busy Python thread starves the window far more on Windows than on Linux. See `sim/engine.py::EngineThread`.
+- An emulator must never outlive the app, or it keeps a processor busy for ever. `gui/esp_session.py` ties it to the app: with setpriv on Linux, with a job on Windows.
 - End the processes that you start, together with their children, as `gui/uno_sketch.py::ArduinoSketchPanel.cancel` does.

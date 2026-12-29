@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import json
 import re
+import shutil
 import tempfile
 import threading
 import time
@@ -34,6 +35,25 @@ def _prepare(result: SimpleQueue, board: EspBoard, path: Path, _storage=None) ->
         result.put(str(exc))
     else:
         result.put((executable, folder))
+
+
+_windows_job = None
+
+
+def _leash(pid: int) -> None:
+    """On Windows: end the emulator with this app, also when the app crashes or is ended from outside."""
+    global _windows_job
+    try:
+        if _windows_job is None:
+            from src.modules.bootstrap_pip_monitor import _WindowsJob
+            _windows_job = _WindowsJob()
+        kernel, types = _windows_job.kernel, _windows_job.wintypes
+        kernel.OpenProcess.argtypes, kernel.OpenProcess.restype = (types.DWORD, types.BOOL, types.DWORD), types.HANDLE
+        if handle := kernel.OpenProcess(0x0101, False, pid):  # to put it into a job, and to end it
+            _windows_job.assign(handle)
+            kernel.CloseHandle(handle)
+    except (ImportError, OSError) as error:
+        print(f"The emulator could stay behind if this app is ended: {error}", flush=True)
 
 
 class EspSession(QObject):
@@ -89,6 +109,8 @@ class EspSession(QObject):
         self._process.readyRead.connect(self._read_messages)
         self._process.errorOccurred.connect(self._process_error)
         self._process.finished.connect(self._process_finished)
+        if host.WINDOWS:
+            self._process.started.connect(lambda: _leash(self._process.processId()))
 
     @property
     def can_control(self) -> bool:
@@ -262,7 +284,8 @@ class EspSession(QObject):
         self.state = "starting"
         self._deadline = time.monotonic() + 8.0
         self._process.setWorkingDirectory(folder.name)
-        self._process.start(str(executable), args)
+        leash = None if host.WINDOWS else shutil.which("setpriv")  # Linux ends it with this app then, however that ends
+        self._process.start(*(leash, ["--pdeathsig", "KILL", str(executable), *args]) if leash else (str(executable), args))
         self.changed.emit()
 
     def _attach_monitor(self) -> None:
