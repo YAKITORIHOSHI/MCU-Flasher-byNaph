@@ -143,7 +143,7 @@ def check_window() -> None:
     def codes():
         """The findings after the page has followed the last change by itself."""
         QTest.qWait(30)
-        deadline = time.monotonic() + 20
+        deadline = time.monotonic() + 60  # on Windows qWait hardly lets the check's thread in while the computer is busy
         while page.checker.waiting:
             assert time.monotonic() < deadline, "the check does not end"
             QTest.qWait(10)

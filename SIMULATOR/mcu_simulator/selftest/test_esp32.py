@@ -296,7 +296,14 @@ while True:
     parent.kill()
     parent.wait()
     end = time.monotonic() + 10
-    while psutil.pid_exists(pid) and psutil.Process(pid).status() != psutil.STATUS_ZOMBIE:
+
+    def runs():
+        try:
+            return psutil.Process(pid).status() != psutil.STATUS_ZOMBIE
+        except psutil.NoSuchProcess:
+            return False
+
+    while runs():
         assert time.monotonic() < end, "The emulator stayed behind"
         time.sleep(.05)
     print("The emulator ends when the app is killed")
