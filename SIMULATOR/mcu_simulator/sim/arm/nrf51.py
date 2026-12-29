@@ -10,7 +10,7 @@ import os
 from random import randrange
 
 from ..avr.machine import UNO_3V3, UNO_GROUND, BoardPin
-from .core import ARMCPU, FLASH_SIZE, IRQ0, PENDSV, SVCALL, SYSTICK
+from .core import ARMCPU, FLASH_SIZE, IRQ0, PENDSV, RAM_SIZE, RAM_START, SVCALL, SYSTICK
 
 PORT = "P0"
 FREQUENCY = 16_000_000
@@ -807,6 +807,125 @@ class Random(Unit):
         self.raise_event(0x100)
 
 
+class Radio(Unit):
+    """The 2.4 GHz radio with Nordic's own packets, which reaches the other micro:bits on the map. Not its Bluetooth."""
+    TASKS = {0x00: "_to_send", 0x04: "_to_hear", 0x08: "_start", 0x0C: "_stop", 0x10: "_off", 0x14: "_measure", 0x18: "_nothing"}
+    EVENTS = 0x100, 0x104, 0x108, 0x10C, 0x110, 0x114, 0x118, 0x11C, 0x128
+    RISE = FREQUENCY * 140e-6
+    OFF, RX_RISE, RX_READY, RX, TX_RISE, TX_READY, TX = 0, 1, 2, 3, 9, 10, 11
+
+    def __init__(self, machine, address, irq):
+        self.on_send = None  # takes (channel and speed, address, packet)
+        super().__init__(machine, address, irq)
+
+    def reset(self):
+        super().reset()
+        self.registers |= {0x508: 2, 0x548: 55, 0xFFC: 1}
+
+    def read(self, offset):
+        return self.state if offset == 0x550 else super().read(offset)
+
+    @property
+    def state(self) -> int:
+        return self[0x550]
+
+    def _go(self, state, callback=None, cycles=0) -> None:
+        self.registers[0x550] = state
+        for planned in (self._risen, self._sent):
+            self.cpu.clear_clock_event(planned)
+        if callback is not None:
+            self.later(callback, cycles)
+
+    def _short(self, bit, task) -> None:
+        if self[0x200] >> bit & 1:
+            task()
+
+    def _nothing(self):
+        pass
+
+    def _to_send(self):
+        self._go(self.TX_RISE, self._risen, self.RISE)
+
+    def _to_hear(self):
+        self._go(self.RX_RISE, self._risen, self.RISE)
+
+    def _risen(self):
+        self._go(self.state + 1)
+        self.raise_event(0x100)
+        self._short(0, self._start)
+
+    def _start(self):
+        if self.state == self.RX_READY:
+            self._go(self.RX)
+        elif self.state == self.TX_READY:
+            self.packet = self._take()
+            self._go(self.TX, self._sent, (10 + len(self.packet)) * 8 * FREQUENCY / (2_000_000, 1_000_000, 250_000, 1_000_000)[self[0x510] & 3])
+
+    def _stop(self):
+        if self.state in (self.RX, self.TX):
+            self._go(self.state - 1)
+
+    def _off(self):
+        self._go(self.OFF)
+        self.raise_event(0x110)
+        self._short(2, self._to_send)
+        self._short(3, self._to_hear)
+
+    def _measure(self):
+        self.raise_event(0x11C)
+
+    @property
+    def _head(self) -> int:
+        """How many bytes of a packet come before its data: S0, the length and S1, each where it is in use."""
+        layout = self[0x514]
+        return (layout >> 8 & 1) + bool(layout & 15) + bool(layout >> 16 & 15)
+
+    def _length(self, packet) -> int:
+        """The bytes of data: the length that the packet names, up to the most that this radio takes, and the fixed ones."""
+        layout, limits = self[0x514], self[0x518]
+        named = packet[layout >> 8 & 1] & (1 << (layout & 15)) - 1 if layout & 15 else 0
+        return min(named + (limits >> 8 & 0xFF), limits & 0xFF)
+
+    def _memory(self) -> int:
+        return (self[0x504] - RAM_START) & 0xFFFFFFFF
+
+    def _take(self) -> bytes:
+        ram, at = self.cpu.ram, self._memory()
+        if at >= RAM_SIZE:
+            return b"\0" * (self._head or 1)
+        packet = bytes(ram[at:at + 260]).ljust(260, b"\0")
+        return packet[:self._head + self._length(packet)]
+
+    def _address(self, logical) -> tuple:
+        base = self[0x520 if logical else 0x51C]
+        return base, self[0x524 + 4 * (logical // 4)] >> 8 * (logical % 4) & 0xFF
+
+    def _passed(self, state) -> None:
+        for event in 0x104, 0x108, 0x10C:
+            self.raise_event(event)
+        self._short(4, self._measure)
+        self._go(state)
+        self._short(5, self._start)
+        self._short(1, self._off)
+
+    def _sent(self):
+        packet = self.packet
+        self._passed(self.TX_READY)
+        if self.on_send is not None:
+            self.on_send((self[0x508] & 0x7F, self[0x510] & 3), self._address(self[0x52C] & 7), packet)
+
+    def hear(self, tuned, address, packet) -> None:
+        """A packet of another board. A radio that listens to something else, or not at all, misses it."""
+        logical = next((index for index in range(8) if self[0x530] >> index & 1 and self._address(index) == address), None)
+        at = self._memory()
+        if self.state != self.RX or tuned != (self[0x508] & 0x7F, self[0x510] & 3) or logical is None or at >= RAM_SIZE:
+            return
+        packet = packet[:self._head + self._length(packet.ljust(3, b"\0"))]
+        self.cpu.ram[at:at + len(packet)] = packet[:RAM_SIZE - at]
+        self.registers |= {0x400: 1, 0x408: logical}
+        self._passed(self.RX_READY)
+
+
 class Watchdog(Unit):
     TASKS = {0x0: "_start"}
     EVENTS = 0x100,
@@ -868,33 +987,85 @@ class Wires(Unit):
 
 
 class Motion:
-    """The board's own accelerometer and compass, lying flat on a table and pointing north."""
+    """One of the board's own two sensors. It lies flat on a table and points north, and measures as often as it is told."""
+    READY, ACTIVE = 0, 1  # the pin that says there is something new, and its level then
+    DATA, RATES = range(1, 7), (1,)  # its registers with the last measurement, and the seconds between two
+    CONTROL = 0
 
-    def __init__(self, registers):
-        self.registers, self.at, self.first = registers, 0, True
+    def __init__(self, machine, registers):
+        self.machine, self.registers, self.at, self.first = machine, dict(registers), 0, True
+
+    @property
+    def on(self) -> int:
+        return self.registers.get(self.CONTROL, 0) & 1
 
     def begin(self, reading) -> None:
         self.first = not reading
 
     def write(self, byte) -> None:
         if self.first:
-            self.at, self.first = byte, False
-        else:
-            self.registers[self.at] = byte
-            self.at += 1
+            self.at, self.first = byte & 0x7F, False
+            return
+        self.registers[self.at] = byte
+        if self.at == self.CONTROL:
+            self._plan()
+        self.at += 1
 
     def read(self) -> int:
         self.at += 1
-        return self.registers.get(self.at - 1, 0)
+        if self.at - 1 == self.DATA[-1]:
+            self._tell(False)
+        return self._value(self.at - 1)
+
+    def _value(self, register) -> int:
+        return self.registers.get(register, 0)
+
+    def _tell(self, ready) -> None:
+        self.machine.gpio.set_pin(self.READY, ready == bool(self.ACTIVE))
+
+    def _plan(self) -> None:
+        cpu = self.machine.cpu
+        cpu.clear_clock_event(self._measured)
+        self._tell(False)
+        if self.on:
+            cpu.add_clock_event(self._measured, round(self.RATES[self.registers[self.CONTROL] >> 3 & 7] * FREQUENCY))
+
+    def _measured(self) -> None:
+        self._plan()
+        self._tell(True)
+
+
+class Accelerometer(Motion):
+    """MMA8653FC: 1 g downwards."""
+    READY, ACTIVE, CONTROL = 28, 0, 0x2A
+    RATES = 1 / 800, 1 / 400, 1 / 200, 1 / 100, 1 / 50, 1 / 12.5, 1 / 6.25, 1 / 1.56
+
+    def __init__(self, machine):
+        super().__init__(machine, {0x00: 0xFF, 0x05: 0xC0, 0x0D: 0x5A})
+
+    def _value(self, register):
+        value = super()._value(register)
+        return value >> (self.registers.get(0x0E, 0) & 3) if register == 0x05 and value < 0x80 else (
+            (value - 256 >> (self.registers.get(0x0E, 0) & 3)) & 0xFF if register == 0x05 else value)
+
+
+class Compass(Motion):
+    """MAG3110: about 48 µT to the north and down."""
+    READY, ACTIVE, CONTROL = 29, 1, 0x10
+    RATES = 1 / 80, 1 / 40, 1 / 20, 1 / 10, 1 / 5, 1 / 2.5, 1 / 1.25, 1 / .63
+
+    def __init__(self, machine):
+        super().__init__(machine, {0x00: 0xFF, 0x03: 0xFF, 0x04: 0x38, 0x05: 1, 0x06: 90, 0x07: 0xC4})
+
+    def _value(self, register):
+        return 2 * self.on if register == 0x08 else super()._value(register)  # it measures, or stands by
 
 
 class Bus:
     """The I2C bus of the board: its own two chips, and the parts that are wired to its pins."""
 
-    def __init__(self, outside):
-        self.outside = outside
-        # MMA8653FC: data ready, 1 g downwards. MAG3110: data ready, about 48 µT to the north and down.
-        self.own = {0x1D: Motion({0x00: 0xFF, 0x05: 0xC0, 0x0D: 0x5A}), 0x0E: Motion({0x00: 0xFF, 0x01: 0, 0x02: 200, 0x05: 1, 0x06: 90, 0x07: 0xC4, 0x08: 3})}
+    def __init__(self, outside, own):
+        self.outside, self.own = outside, own
         self.chosen = None
 
     def start(self):
@@ -962,13 +1133,14 @@ class MicroBit:
         self.clock, self.usart = Clock(self, 0x40000000, 0), Uart(self, 0x40002000, 2)
         self.serials = Serial(self, 0x40003000, 3), Serial(self, 0x40004000, 4)
         self.gpiote, self.adc = Gpiote(self, 0x40006000, 6), Adc(self, 0x40007000, 7)
-        self.wires = Wires(self, 0x4001F000, 31)
-        units = (self.clock, self.usart, *self.serials, self.gpiote, self.adc, self.wires,
+        self.wires, self.radio = Wires(self, 0x4001F000, 31), Radio(self, 0x40001000, 1)
+        units = (self.clock, self.usart, self.radio, *self.serials, self.gpiote, self.adc, self.wires,
                  *(Timer(self, 0x40008000 + 0x1000 * index, 8 + index) for index in range(3)),
                  Rtc(self, 0x4000B000, 11), Rtc(self, 0x40011000, 17), Temperature(self, 0x4000C000, 12), Random(self, 0x4000D000, 13),
                  Watchdog(self, 0x40010000, 16), Flash(self, 0x4001E000, 30))
         self.units = {unit.address: unit for unit in units}
         self.system = {}  # the registers of the processor itself
+        self.sensors = {0x1D: Accelerometer(self), 0x0E: Compass(self)}  # by their address on the board's I2C lines
         self._own_bus = self._last_lookup = None
 
     # ── what the engine asks for ─────────────────────────────────────────────
@@ -984,10 +1156,7 @@ class MicroBit:
     def bus(self) -> Bus:
         outside = self.bus_lookup() if self.bus_lookup is not None else None
         if self._own_bus is None or outside is not self._own_bus.outside:
-            own = self._own_bus
-            self._own_bus = Bus(outside)
-            if own is not None:
-                self._own_bus.own = own.own
+            self._own_bus = Bus(outside, self.sensors)
         return self._own_bus
 
     def attach_volts(self, volts, supply) -> None:

@@ -612,6 +612,8 @@ class SimulatorEngine:
         if machine.usart is not None:
             machine.usart.on_byte_tx = lambda byte: self._to_usb(uno, byte)
             machine.usart.on_config = lambda baud: baud and self.emit("baud", baud=baud, board_id=uno.uid)
+        if (radio := getattr(machine, "radio", None)) is not None:
+            radio.on_send = lambda *packet: self._on_air(uno, packet)
         machine.attach_volts(lambda pin: self.hub.pin_voltage(board_pin(uno.uid, pin)), lambda: self._uno_volts(uno.uid))
         for timer in machine.timers:
             timer.on_output = lambda timer, channel: self._on_timer_output(uno, timer, channel)
@@ -620,6 +622,12 @@ class SimulatorEngine:
             port.listeners.append(self._make_port_listener(uno, cfg, port))
         self._read_pins(uno)
         self._rewire_i2c()
+
+    def _on_air(self, sender, packet) -> None:
+        """A micro:bit sent a packet by radio, which reaches every other one that runs."""
+        for other in self._loaded():
+            if other is not sender and self._executes(other) and (radio := getattr(other.machine, "radio", None)) is not None:
+                radio.hear(*packet)
 
     def _on_watchdog_reset(self, uid, reason: str) -> None:
         def reset_board():

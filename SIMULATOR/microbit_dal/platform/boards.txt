@@ -1,0 +1,7 @@
+microbit.name=BBC micro:bit, its own runtime
+microbit.build.core=dal
+microbit.build.mcu=cortex-m0
+microbit.build.f_cpu=16000000L
+microbit.build.board=MICROBIT_DAL
+microbit.upload.maximum_size=244736
+microbit.upload.maximum_data_size=8192

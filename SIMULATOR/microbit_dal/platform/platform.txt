@@ -1,0 +1,21 @@
+# The micro:bit's own runtime (Lancaster University's DAL) as a board core for Arduino CLI. build-microbit.sh puts the
+# compiled runtime, its headers and the linker script beside this file. The Simulator names the compiler's folder.
+name=micro:bit runtime
+version=2.2.0
+compiler.path=
+compiler.common.flags=-mcpu=cortex-m0 -mthumb -c -g -Os -w -ffunction-sections -fdata-sections -MMD "@{runtime.platform.path}/dal/flags"
+compiler.cpp.flags={compiler.common.flags} -std=c++11 -fwrapv -fno-rtti -fno-exceptions -fno-unwind-tables -fno-threadsafe-statics
+compiler.c.flags={compiler.common.flags} -std=gnu99
+compiler.cpp.extra_flags=
+compiler.c.extra_flags=
+dal.include="-I{runtime.platform.path}/dal/include" "-include" "{runtime.platform.path}/dal/include/simulator_dal.h"
+
+recipe.cpp.o.pattern="{compiler.path}arm-none-eabi-g++" {compiler.cpp.flags} {compiler.cpp.extra_flags} {dal.include} {includes} "{source_file}" -o "{object_file}"
+recipe.c.o.pattern="{compiler.path}arm-none-eabi-gcc" {compiler.c.flags} {compiler.c.extra_flags} {dal.include} {includes} "{source_file}" -o "{object_file}"
+recipe.S.o.pattern="{compiler.path}arm-none-eabi-gcc" -mcpu=cortex-m0 -mthumb -c -x assembler-with-cpp {includes} "{source_file}" -o "{object_file}"
+recipe.ar.pattern="{compiler.path}arm-none-eabi-ar" rcs "{archive_file_path}" "{object_file}"
+recipe.c.combine.pattern="{compiler.path}arm-none-eabi-g++" -mcpu=cortex-m0 -mthumb -Os -fno-rtti -fno-exceptions --specs=nano.specs --specs=nosys.specs -Wl,--gc-sections -Wl,--wrap,main "-T{runtime.platform.path}/dal/microbit.ld" -o "{build.path}/{build.project_name}.elf" "{runtime.platform.path}/dal/startup.o" "{runtime.platform.path}/dal/settings.o" {object_files} -Wl,--start-group "{build.path}/{archive_file}" "{runtime.platform.path}/dal/libdal.a" -lm -Wl,--end-group
+recipe.objcopy.hex.pattern="{compiler.path}arm-none-eabi-objcopy" -O ihex "{build.path}/{build.project_name}.elf" "{build.path}/{build.project_name}.hex"
+recipe.size.pattern="{compiler.path}arm-none-eabi-size" -A "{build.path}/{build.project_name}.elf"
+recipe.size.regex=^(?:\.text|\.data|\.ARM\.exidx)\s+([0-9]+).*
+recipe.size.regex.data=^(?:\.data|\.bss)\s+([0-9]+).*

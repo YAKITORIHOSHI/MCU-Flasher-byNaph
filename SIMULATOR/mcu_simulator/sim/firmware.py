@@ -45,6 +45,8 @@ def load_ihex(text: str, flash_size: int) -> bytearray:
         addr = (addr_hi << 8) | addr_lo
         if rectype == 0x00:  # data
             base = upper + addr
+            if base >> 28 == 1:
+                continue  # settings of a micro:bit's chip beside its flash
             if base + count > flash_size:
                 raise FirmwareError(f"line {lineno}: data outside flash")
             image[base : base + count] = payload
