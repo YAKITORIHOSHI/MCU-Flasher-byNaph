@@ -3348,7 +3348,8 @@ MCU Flasher by Naph/
   ask, Dec 16), and `_finish_saved_cleanup` reloads the editor from the saved folder
   unless the window is closing. Deletion goes only through
   `discard_ghost_project_path`, which refuses anything but a marked Ghost session
-  in the Ghost store. Verify the isolated
+  in the Ghost store. `discard_ghost_project` first lets the review journal's writer finish: a late write
+  made the deletion fail or brought the folder back. Verify the isolated
   `direct/verify_ghost_sketch.py`, `direct/verify_ghost_ui.py` and
   `direct/verify_ghost_renderer.py`; these do not qualify hardware operations.
 - Accepted workspace closes must destroy owned WebEngine views/pages while Qt

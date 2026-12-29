@@ -3822,6 +3822,10 @@ class MCUWebBackendAPI:
             target = Path(project_path) if project_path else self.sketch_dir_path
             if not target:
                 return {"success": False, "error": "No Ghost Sketch is available to discard."}
+            # An AI edit's review is written in the background, into the folder that goes away.
+            from main.core.ai_review import flush_review_journals
+            if not flush_review_journals():
+                return {"success": False, "error": f"Temporary sketch retained at {target} while its AI review is being saved."}
             discard_ghost_project_path(target)
             if self.sketch_dir_path == target:
                 self.sketch_dir_path = None

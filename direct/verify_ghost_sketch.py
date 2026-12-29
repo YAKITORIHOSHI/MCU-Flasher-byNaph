@@ -11,6 +11,7 @@ import shutil
 import sys
 import tempfile
 import threading
+import time
 from types import SimpleNamespace
 import unittest
 from contextlib import ExitStack
@@ -433,6 +434,24 @@ class GhostSketchChecks(unittest.TestCase):
         result = api.release_saved_ghost(str(original))
         self.assertTrue(result.get("success"), result)
         self.assertFalse(original.exists())
+
+    def test_a_ghost_is_deleted_only_after_its_last_review_is_written(self):
+        from main.core.ai_review import _JOURNAL
+        api = self.backend()
+        self.assertTrue(api.create_ghost_project()["success"])
+        original = Path(api.sketch_dir_path or "")
+        journal = original / ".mcu_flasher_build_cache" / ".mcu_ai_edits" / ".state" / "pending_reviews.json"
+
+        def slow_write(path, _data):
+            time.sleep(.2)
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text("{}", encoding="utf-8")
+
+        written = _JOURNAL.submit(str(journal), slow_write, [journal], {}, lambda _error: None)
+        result = api.discard_ghost_project(str(original))
+        self.assertEqual(written.wait(5), "")
+        self.assertTrue(result.get("success"), result)
+        self.assertFalse(original.exists(), "The review's late write brought the deleted Ghost back")
 
 
 if __name__ == "__main__":
