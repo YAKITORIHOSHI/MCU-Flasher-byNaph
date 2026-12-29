@@ -436,6 +436,10 @@ class L7806Part(Lm7805Part):
     KIND, LABEL, ART, VOLTS = "l7806", "L7806 regulator 6 V", "REGULATOR_L7806", 6.0
 
 
+class L7809Part(Lm7805Part):
+    KIND, LABEL, ART, VOLTS = "l7809", "L7809 regulator 9 V", "REGULATOR_L7809", 9.0
+
+
 class L7812Part(Lm7805Part):
     KIND, LABEL, ART, VOLTS = "l7812", "L7812 regulator 12 V", "REGULATOR_L7812", 12.0
 
@@ -456,5 +460,5 @@ class Ld1117Part(Regulator):
     VOLTS, DROPOUT, MOST_AMPS, KELVIN_PER_WATT, SUPPLY_MAX = 3.3, 1.1, .8, 50.0, 15.0
 
 
-REGULATORS = Lm7805Part, L7806Part, L7812Part, L7815Part, L7824Part, Ld1117Part
+REGULATORS = Lm7805Part, L7806Part, L7809Part, L7812Part, L7815Part, L7824Part, Ld1117Part
 CATALOG.update({part.KIND: part for part in REGULATORS})

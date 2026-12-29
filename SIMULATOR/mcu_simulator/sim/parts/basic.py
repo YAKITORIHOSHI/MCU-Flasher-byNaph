@@ -236,14 +236,14 @@ class ButtonPart(Part):
     def internal_connections(self):
         return *self.fixed_connections(), *((("P", "C"),) if self.is_down and not self.grounded else ())
 
-    def press(self, down: bool) -> None:
+    def press(self, down: bool, _key: str = "") -> None:
         """A finger pushes it or lets go. Pushing one that is held takes it over, so letting go releases it."""
         if down:
             self.held = False
         if not self.held:
             self.set_pressed(down)
 
-    def hold(self, held: bool) -> None:
+    def hold(self, held: bool, _key: str = "") -> None:
         """Keep it down, or let it come up again."""
         self.held = held
         self.set_pressed(held)

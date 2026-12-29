@@ -17,6 +17,7 @@ from sim.parts.batteries import BATTERIES, UsbCablePart
 from sim.parts.capacitors import CAPACITORS
 from sim.parts.coils import BARE_RELAYS, STEPPERS, VibrationMotorPart
 from sim.parts.diodes import DIODES
+from sim.parts.keypads import KEYPADS
 from sim.parts.meter import MultimeterPart
 from sim.parts.instruments import INSTRUMENTS
 from sim.parts.integrated import MODELS
@@ -43,7 +44,7 @@ def _chips() -> dict:
 
 CATEGORIES = {
     "Boards": ("board:uno", *(f"board:{key}" for key in (*ESP_BOARDS, *MICROBITS, *reversed(ATTINYS)))),
-    "Basic": ("led", "rgbled", "resistor", "button", "slide-switch", "pot", *(part.KIND for part in DIP_SWITCHES), "inductor", "buzzer", "buzzer-active", "header-8", "text"),
+    "Basic": ("led", "rgbled", "resistor", "button", "slide-switch", "pot", *(part.KIND for part in KEYPADS), *(part.KIND for part in DIP_SWITCHES), "inductor", "buzzer", "buzzer-active", "header-8", "text"),
     "Capacitors": tuple(capacitor.KIND for capacitor in CAPACITORS),
     "Diodes": tuple(diode.KIND for diode in DIODES),
     "Transistors": tuple(part.KIND for part in TRANSISTORS),

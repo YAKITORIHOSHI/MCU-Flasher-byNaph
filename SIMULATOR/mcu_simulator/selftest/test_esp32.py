@@ -843,6 +843,106 @@ void loop() {
         window.close()
 
 
+def check_keypad(key: str, library: bool = False) -> None:
+    """A scan sets a column and reads the rows a microsecond later. It finds each key, two at once and no other, on every chip.
+
+    ``library`` takes the one named Keypad, if it is installed. Without it the sketch does the same steps by itself."""
+    app, window = esp_window(key)
+    from PySide6.QtCore import QPointF
+
+    from sim.pinhub import MCU
+    rows, columns = ((0, 1, 3, 4), (5, 6, 7, 10)) if key == "esp32c3" else ((4, 5, 6, 7), (15, 16, 17, 18)) if key == "esp32s3" else ((13, 14, 27, 26), (25, 33, 32, 23))
+    pad = window._add_part("keypad-4x4", QPointF(300, 0))
+    for side, pins in ("R", rows), ("C", columns):
+        for number, pin in enumerate(pins, 1):
+            assert window.scene.wire((MCU, str(pin)), (pad, f"{side}{number}")), pin
+    program = window._programs[MCU]
+    pins = f"byte rowPins[4] = {{{', '.join(map(str, rows))}}}, colPins[4] = {{{', '.join(map(str, columns))}}};\n"
+    program.sketch.editor.setPlainText("#include <Keypad.h>\n" * library + pins + r'''
+char keys[4][4] = {{'1', '2', '3', 'A'}, {'4', '5', '6', 'B'}, {'7', '8', '9', 'C'}, {'*', '0', '#', 'D'}};
+void report(const String &down) {
+  static String before;
+  if (down != before) Serial.println("down " + down + ".");
+  before = down;
+}
+''' + (r'''
+Keypad keypad(makeKeymap(keys), rowPins, colPins, 4, 4);
+void setup() { Serial.begin(115200); Serial.println("ready"); }
+void loop() {
+  static bool now[16];
+  if (keypad.getKeys())
+    for (byte i = 0; i < LIST_MAX; i++)
+      if (keypad.key[i].stateChanged && keypad.key[i].kchar)
+        now[keypad.key[i].kcode] = keypad.key[i].kstate == PRESSED || keypad.key[i].kstate == HOLD;
+  String down;
+  for (byte i = 0; i < 16; i++) if (now[i]) down += keys[i / 4][i % 4];
+  report(down);
+  delay(1);
+}
+''' if library else r'''
+void setup() {
+  Serial.begin(115200);
+  for (byte row : rowPins) pinMode(row, INPUT_PULLUP);
+  Serial.println("ready");
+}
+void loop() {
+  String down;
+  for (byte row = 0; row < 4; row++)
+    for (byte col = 0; col < 4; col++) {
+      pinMode(colPins[col], OUTPUT);
+      digitalWrite(colPins[col], LOW);
+      if (digitalRead(rowPins[row]) == LOW) down += keys[row][col];
+      digitalWrite(colPins[col], HIGH);
+      pinMode(colPins[col], INPUT);
+    }
+  report(down);
+  delay(1);
+}
+'''))
+    shown = lambda: program.serial.view.toPlainText()
+    part = window.engine.parts[pad]
+
+    def until(condition, seconds=20):
+        deadline = time.monotonic() + seconds
+        while not condition():
+            assert time.monotonic() < deadline, (shown()[-300:], part.state(), program.sketch.console.toPlainText()[-3000:])
+            app.processEvents()
+            time.sleep(.005)
+
+    def wait(seconds):
+        end = time.monotonic() + seconds
+        until(lambda: time.monotonic() > end, seconds + 5)
+
+    try:
+        window._play_btn.click()
+        until(lambda: "ready" in shown(), 900)
+        wait(1)
+        assert "down" not in shown(), shown()[-300:]
+        names = [name for line in part.KEYS for name in line]
+        for name in names:
+            window.engine.press(pad, True, name)
+            until(lambda: f"down {name}." in shown())
+            wait(.15)
+            window.engine.press(pad, False, name)
+            until(lambda: shown().rstrip().endswith("down ."))
+            wait(.15)
+        said = [line for line in shown().splitlines() if line.startswith("down")]
+        assert said == [line for name in names for line in (f"down {name}.", "down .")], said
+        for name in "13":
+            window.engine.hold(pad, True, name)
+            wait(.3)
+        until(lambda: shown().rstrip().endswith("down 13."))
+        window.engine.hold(pad, True, "4")  # three corners of a rectangle join the fourth
+        until(lambda: shown().rstrip().endswith("down 1346."))
+        window._stop_btn.click()
+        until(lambda: program.esp.state == "stopped")
+        assert not part.down, "A stop lets every key up"
+        print(f"{ESP_BOARDS[key].label}: 16 keys of a keypad, two at once and a ghost" + ", with the library Keypad" * library)
+    finally:
+        window._saved_schematic = window._circuit_snapshot()
+        window.close()
+
+
 if __name__ == "__main__":
     with tempfile.TemporaryDirectory() as folder:
         check_flash_images(Path(folder))
@@ -862,5 +962,7 @@ if __name__ == "__main__":
         check_card_and_touch(key)
     for key in (name for name in ESP_BOARDS if "--pixels" in sys.argv or f"--pixels={name}" in sys.argv):
         check_pixels(key)
+    for key in (name for name in ESP_BOARDS if "--keypad" in sys.argv or f"--keypad={name}" in sys.argv):
+        check_keypad(key, "--library" in sys.argv)
     for key in (name for name in ("esp32", "esp32s3") if "--web" in sys.argv or f"--web={name}" in sys.argv):
         check_web_page(key)

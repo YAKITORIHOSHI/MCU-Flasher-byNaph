@@ -41,6 +41,10 @@ built, tell them first.
 - `header-8`: eight sockets in a row for a breadboard. Its pins connect to nothing else.
 - `dip-spst-4`, `dip-spst-6`, `dip-dpst`: switches that a click on a lever sets, or `s1=true` and so on. `A1` and `B1` are the two pins of switch 1. Wire
   each like a slide switch: one side to GND, the other to the pin with 10 kΩ to the supply. ON then reads LOW.
+- `keypad-4x3`, `keypad-4x4`: a membrane keypad. `R1` to `R4` and `C1` to `C4` (`C3` on the 4x3) each go to a pin of their own, without resistors: the
+  library Keypad sets the pull-ups itself. Rows need pins with a pull-up, so not 34 to 39 of an ESP32. `press KEYPAD.5` pushes a key and `hold KEYPAD.A` keeps
+  one down. Three keys at the corners of a rectangle read as four, so use at most two at once.
+- `button-matrix`: sixteen pushbuttons S1 to S16 on a board, row by row, wired and read like a keypad. `press MATRIX.S7` pushes one.
 - `inductor`: `inductance`, `unit` (pH, nH, uH, mH, H, kH, MH, GH) and `rating` in amperes. Whatever switches its current off needs a `diode-schottky` across
   it, `K` to the plus side, or it makes some hundred volts.
 - `light-bulb`: `volts` and `watts` are its rating. It takes ten times its current at first, so it needs a supply or a transistor, never a pin.
@@ -161,7 +165,7 @@ built, tell them first.
   becomes heat: 9 V to 5 V at 0.5 A is 2 W, which needs a heat sink, and without one it rests when it gets too hot.
 - `ic-txs0108e`: 3.3 V on `VCC` (VCCA), 5 V on `VCCB`, and OE (10) to VCCA. It works in both directions.
 
-- `l7806`, `l7812`, `l7815`, `l7824`: like the LM7805, for 6, 12, 15 and 24 V. The input is at least 2 V higher, and at most 35 V, or 40 V for the L7824.
+- `l7806`, `l7809`, `l7812`, `l7815`, `l7824`: like the LM7805, for 6, 9, 12, 15 and 24 V. The input is at least 2 V higher, and at most 35 V, or 40 V for the L7824.
 - `lm317`: 240 Ω from `OUT` to `ADJ`, and R from `ADJ` to GND, for 1.25 × (1 + R / 240) V: 720 Ω gives 5 V. The input is 3 V higher, up to 40 V.
 
 ## Supplies and meters

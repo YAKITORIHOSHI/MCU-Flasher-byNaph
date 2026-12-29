@@ -152,10 +152,11 @@ def check_live_parts(window) -> None:
                        "cursor": (0, 2), "cursor_on": True}),
               ("led", {"display_brightness": .5}), ("servo", {"angle": 33}), ("dc-motor", {"angle": 77, "rpm": 5000}), ("stepper", {"angle": 50}),
               ("neopixel-ring-12", {"colors": glass[:36]}), ("light-bulb", {"light": .7}), ("buzzer", {"active": True, "frequency": 1200}),
-              ("vibration-motor", {"shake": .7}), ("seven-segment", {"segments": (1, .5, 1, 0, .2, 1, 1, 1)})]
+              ("vibration-motor", {"shake": .7}), ("seven-segment", {"segments": (1, .5, 1, 0, .2, 1, 1, 1)}),
+              ("keypad-4x4", {"down": ("5", "A"), "held": ("A",)}), ("button-matrix", {"down": ("S6",), "held": ()})]
     items = []
     for number, (kind, state) in enumerate(2 * states):
-        item = scene.part_items[window._add_part(kind, QPointF(320 * (number % 7), 500 + 480 * (number // 7)))]
+        item = scene.part_items[window._add_part(kind, QPointF(320 * (number % 8), 500 + 480 * (number // 8)))]
         real = item.part.state()
         item.part.state = lambda real=real, state=state: {**real, **state}
         item.part.picture = lambda item=item: glass[:2 * item.part.COLUMNS * item.part.GLASS]

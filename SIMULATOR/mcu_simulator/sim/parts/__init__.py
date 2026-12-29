@@ -26,6 +26,7 @@ from .motors import MOTORS, RELAYS
 from .segments import SEGMENT_DISPLAYS
 from .optical import OPTICAL
 from .switches import DIP_SWITCHES
+from .keypads import KEYPADS
 from .probes import PROBES
 from .coils import STEPPERS
 from .neopixels import NEOPIXELS

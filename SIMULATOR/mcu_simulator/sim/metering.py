@@ -14,6 +14,7 @@ from .circuit import LEAK_SIEMENS, invert
 from .parts.base import PoweredPart
 from .parts.analog import OptocouplerIC, Regulator
 from .parts.basic import ButtonPart, BuzzerPart, SlideSwitchPart
+from .parts.keypads import KeypadPart
 from .parts.integrated import SUPPLIES, ACSupply, LogicIC
 from .parts.transistors import Transistor
 from .parts.meter import MultimeterPart, amount
@@ -72,7 +73,7 @@ class Currents:
     def __init__(self, engine):
         self.engine, self.hub = engine, engine.hub
         parts = engine.parts.values()
-        contacts = ButtonPart, MultimeterPart, SlideSwitchPart, RelayPart
+        contacts = ButtonPart, MultimeterPart, SlideSwitchPart, RelayPart, KeypadPart
         open_links = {(part.id, link) for part in parts if isinstance(part, contacts) for link in part.internal_connections()}
         # The nets again, with every ammeter, button, switch and relay contact taken out.
         links = (((part.id, a), (part.id, b)) for part in parts for a, b in (
@@ -86,7 +87,9 @@ class Currents:
         for uid, (a, b) in open_links:
             fixed = {pair for pair in engine.parts[uid].fixed_connections()}
             if (a, b) not in fixed:
-                self._edges[(uid, a) if isinstance(engine.parts[uid], RelayPart) else uid] = self._row((uid, a)), self._row((uid, b))
+                part = engine.parts[uid]
+                key = (uid, a, b) if isinstance(part, KeypadPart) else (uid, a) if isinstance(part, RelayPart) else uid
+                self._edges[key] = self._row((uid, a)), self._row((uid, b))
         self._add_parts()
         self._add_boards()
         self._solve()

@@ -26,6 +26,7 @@ from sim.parts.analog import Regulator
 from sim.parts.inductors import InductorPart
 from sim.parts.instruments import FunctionGeneratorPart
 from sim.parts.integrated import SUPPLIES, ACSupply, DCSupply, LogicIC
+from sim.parts.keypads import KEYPADS
 from sim.parts.motors import MOTORS, RELAYS
 from sim.parts.neopixels import NEOPIXELS
 from sim.parts.segments import SevenSegmentPart
@@ -101,7 +102,7 @@ _REFERENCES = {"resistor": "R", "ldr": "R", "pot": "R", "led": "D", "rgbled": "D
                "button": "SW", "slide-switch": "SW", "servo": "M", "servo-360": "M", "buzzer": "BZ", "buzzer-active": "BZ", "header-8": "J",
                **{part.KIND: "R" for part in RESISTIVE_SENSORS}, **{part.KIND: "Q" for part in TRANSISTORS},
                "inductor": "L", "light-bulb": "LA", "photodiode": "D", "phototransistor": "Q", "usb-cable": "JP",
-               **{part.KIND: "SW" for part in DIP_SWITCHES}, "tilt": "SW", **{part.KIND: "D" for part in NEOPIXELS},
+               **{part.KIND: "SW" for part in (*DIP_SWITCHES, *KEYPADS)}, "tilt": "SW", **{part.KIND: "D" for part in NEOPIXELS},
                **{part.KIND: "M" for part in (*MOTORS, VibrationMotorPart, StepperPart, StepperSetPart)}, **{part.KIND: "K" for part in (*RELAYS, *BARE_RELAYS)},
                **{part.KIND: "BT" for part in BATTERIES}, FunctionGeneratorPart.KIND: "V",
                **{supply.KIND: "V" for supply in SUPPLIES}}
@@ -324,9 +325,9 @@ def _device_symbol(part, reference):
                 for key, direction in zip(keys, (QPointF(-1, 0), QPointF(1, 0), QPointF(0, 1)))]
         return _Symbol(title, kind, QRectF(-half, -half, SYMBOL_SIZE, SYMBOL_SIZE), pins,
                        rotation=90 if kind == "button" else 0, base_rotation=90 if kind == "button" else 0)
-    if isinstance(part, (*RELAYS, *BARE_RELAYS, SevenSegmentPart, StepperDriverPart, *DIP_SWITCHES)):  # its contacts are on the other side
+    if isinstance(part, (*RELAYS, *BARE_RELAYS, SevenSegmentPart, StepperDriverPart, *DIP_SWITCHES, *KEYPADS)):  # its contacts are on the other side
         sides = [], []
-        contacts = ("B",) if isinstance(part, DIP_SWITCHES) else ("NO", "COM", "NC") if kind != "uln2003" else ("A", "B", "C", "D")
+        contacts = ("B",) if isinstance(part, DIP_SWITCHES) else ("C",) if isinstance(part, KEYPADS) else ("NO", "COM", "NC") if kind != "uln2003" else ("A", "B", "C", "D")
         for key in part.terminals():
             sides[key.startswith(contacts)].append(((part.id, key), key, ""))
         return _boxed_symbol(title, kind, *sides, max(138, 20 + QFontMetricsF(QFont()).horizontalAdvance(title)))

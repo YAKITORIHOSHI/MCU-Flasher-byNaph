@@ -78,6 +78,8 @@ description: How MCU Simulator builds and runs Arduino code. Covers Play, Pause,
 - The link carries digital pins, LEDC PWM, single ADC readings and the colors that the chip's RMT sends to NeoPixels.
 - Colors come whole: `esp32-gpio.patch` reads the bits of a transmission as a WS2812 would, for each pin, and tells them once with the next sample. `gui/esp_session.py::EspSession.pixels` holds them until `sim/engine.py::SimulatorEngine.esp_pixels` gives them to the part on that pin, and `gui/esp_session.py::EspSession.rgb` keeps the first one for the LED on the board. The transmitter waits for memory that the sketch has not refilled yet, because a computer can be slower than the chip. Without that, a long strip shows the same colors twice.
 
+- A sketch that scans a keypad sets a column and reads the rows a microsecond later, which no sample can follow. So the board answers itself: `sim/engine.py::SimulatorEngine.esp_contacts` finds the pins of a board that a key or a switch joins now, `sim/esp_link.py::Air.join` tells link.c, and that answers `gpio_get_level` from the chip's own outputs. `sim/engine.py::SimulatorEngine.esp_inputs` then leaves the board's own levels out of what it sends back, or an old one would count as another key. `sim/esp32.py::EspBoard.contacts_pin` tells the sketch whether it needs the link for that. With a resistor in a line of the matrix, or a library that reads the registers itself, the old way with its delay stays.
+
 Not possible with this emulator today. Say so plainly instead of faking it:
 
 - `analogRead` on GPIO5 of an ESP32-C3, which Espressif's own library refuses.

@@ -5,6 +5,7 @@ from __future__ import annotations
 import re
 
 from sim.parts.coils import BARE_RELAYS
+from sim.parts.keypads import KEYPADS
 from sim.parts.meter import amount
 from sim.parts.neopixels import NEOPIXELS
 from sim.parts.switches import DIP_SWITCHES
@@ -108,9 +109,17 @@ def _dip(part):
     return f"On: {', '.join(on) or 'none'}. A click on a lever moves it."
 
 
+def _keypad(part):
+    if not part.live:
+        return IDLE
+    pins = {key: f"{key} joins {row} and {column}" for row, column, key in part.contacts}
+    return ", ".join(pins[key] for key in part.down) or "Press a key on the map. A right click keeps it down."
+
+
 READOUTS = {
     "sd-card": _card_module, "tft-touch": _touch_tft,
     "light-bulb": _bulb, "inductor": _inductor, "vibration-motor": _vibration, "stepper": _stepper,
     "uln2003": _driver, "stepper-set": _driver, "usb-cable": _cable,
     **{part.KIND: _relay for part in BARE_RELAYS}, **{part.KIND: _pixels for part in NEOPIXELS}, **{part.KIND: _dip for part in DIP_SWITCHES},
+    **{part.KIND: _keypad for part in KEYPADS},
 }

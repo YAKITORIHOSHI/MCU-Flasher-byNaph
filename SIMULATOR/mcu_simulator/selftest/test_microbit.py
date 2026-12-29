@@ -162,6 +162,22 @@ def check_bus() -> None:
     print("SPI, I2C and NeoPixel parts work with their own libraries")
 
 
+def check_keypad() -> None:
+    """The library Keypad finds every key of a 4x4 keypad."""
+    pins = {**dict(zip(("R1", "R2", "R3", "R4"), (0, 1, 2, 8))), **dict(zip(("C1", "C2", "C3", "C4"), (12, 13, 14, 16)))}
+    engine, text = circuit("microbit-breakout", "microbit_keypad", [("k", "keypad-4x4", {})], [(end, ("k", pin)) for pin, end in pins.items()])
+    until(engine, text, b"ready")
+    wanted = "ready\r\n"
+    for keys in engine.parts["k"].KEYS:
+        for key in keys:
+            for down in key, "":
+                engine.parts["k"].set_key(down)
+                engine.run_slice(100 * MS)
+            wanted += f"+{key}\r\n-{key}\r\n"
+    assert text.decode() == wanted, text
+    print("The library Keypad finds all 16 keys of a keypad")
+
+
 def check_supply() -> None:
     """It also runs from 3 V at its 3V pin, where its pins then reach 3 V. 5 V there breaks it."""
     engine, text = circuit("microbit-breakout", "microbit", [("s", "dc-supply", {"voltage": 3.0})],
@@ -207,5 +223,5 @@ def check_compile() -> None:
 
 if __name__ == "__main__":
     assert set(MICROBITS) < set(CHIP_BOARDS)
-    for check in (check_processor, check_boards, check_bus, check_supply, *([check_compile] if "--compile" in sys.argv else [])):
+    for check in (check_processor, check_boards, check_bus, check_keypad, check_supply, *([check_compile] if "--compile" in sys.argv else [])):
         check()
