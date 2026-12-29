@@ -22,6 +22,10 @@ them, see the [README](README.md).
   address are prepared like the built-in ones. Each chip in a package's menu, such
   as ATtiny25, 45 and 85, is a board of its own, and a board that PlatformIO lacks
   compiles with Arduino CLI and the package's own core.
+- **A tidy Cloud folder.** Downloaded sketches are in `Cloud/MCU` and MCU Simulator's
+  projects in `Cloud/SIMULATOR`. The first start after the update moves what was there
+  before, each folder as a whole, and recent projects follow. A project that is open
+  at that moment moves at a later start.
 - **Its own windows.** MCU Flasher, MCU Lite and MCU Simulator draw their own title
   bars in their own look, for their windows and dialogs. Drag a bar to move the
   window, double-click it to maximize; snapping works as before.
