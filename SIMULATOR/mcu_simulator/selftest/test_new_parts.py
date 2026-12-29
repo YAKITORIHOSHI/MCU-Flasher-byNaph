@@ -144,7 +144,7 @@ def test_transistors():
 
 def test_regulators():
     """The 78xx row from a supply 5 V above them, and an LM317 with its two resistors."""
-    for kind, volts in (("lm7805", 5), ("l7806", 6), ("l7812", 12), ("l7815", 15), ("l7824", 24)):
+    for kind, volts in (("lm7805", 5), ("l7806", 6), ("l7809", 9), ("l7812", 12), ("l7815", 15), ("l7824", 24)):
         engine = bench({"s": ("dc-supply", {"voltage": volts + 5}), "u": (kind, {}), "l": ("resistor", {"ohms": 1000, "watts": 1})},
                        [(("s", "V+"), ("u", "VCC")), (("s", "GND"), ("u", "GND")), (("u", "V+"), ("l", "1")), (("l", "2"), ("u", "GND"))])
         assert near(engine.hub.volts(("u", "V+")), volts) and near(engine.measure().part("l").amps, volts / 1000), (kind, engine.parts["u"].state())

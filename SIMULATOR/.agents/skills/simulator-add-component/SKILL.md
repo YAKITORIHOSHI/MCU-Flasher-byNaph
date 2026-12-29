@@ -14,6 +14,7 @@ Start from the part that is most like the new one:
 | Lights up | `sim/parts/basic.py::LedPart` |
 | Gives an analog voltage | `sim/parts/basic.py::PotPart` |
 | Is pressed or switched | `sim/parts/basic.py::ButtonPart` |
+| Has several keys | `sim/parts/keypads.py::KeypadPart` |
 | Moves with a pulse | `sim/parts/sensors.py::ServoPart` |
 | Answers with timed pulses | `sim/parts/sensors.py::Hcsr04Part` |
 | Speaks I2C | `sim/parts/displays.py::Ssd1306Part` |

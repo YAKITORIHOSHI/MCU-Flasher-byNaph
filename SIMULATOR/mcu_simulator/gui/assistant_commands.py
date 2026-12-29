@@ -36,6 +36,7 @@ from sim.parts import create_part
 from sim.parts.base import NOTE_LIMIT, TEXT_LIMIT, choice_text
 from sim.parts.basic import BreadboardPart
 from sim.parts.integrated import SUPPLIES
+from sim.parts.keypads import KeypadPart
 from sim.pinhub import JUNCTION, MCU, board_pin
 
 PRACTICE = Path(__file__).resolve().parents[1] / "assistant" / "skills" / "simulator-parts" / "SKILL.md"
@@ -918,19 +919,27 @@ class Commands:
         return self.do_status()
 
     def _button(self, name, push):
-        """What moves a button of the map, with ``push``, or one on a board, such as mcu.A on a micro:bit."""
+        """What moves a button of the map, with ``push``, a key of a keypad, or a button on a board, such as mcu.A on a micro:bit."""
         uid, _, own = name.partition(".")
         if own and own in getattr(board := self._item(uid), "buttons", ()):
             if self.scene.editable:
                 raise Refused("The buttons on a board work while the circuit runs. Use `sim play` first.")
             return lambda down: self.scene.hold_board_button(board, own, down)
+        if own and isinstance(part := self._part(uid), KeypadPart):
+            keys = [key for keys in part.KEYS for key in keys]
+            if own not in keys:
+                raise Refused(f"{uid} has no key {own}. Its keys are {' '.join(keys)}.")
+            if self.scene.editable:
+                raise Refused("The keys of a keypad work while the circuit runs. Use `sim play` first.")
+            return lambda down: push(uid, down, own)
         if (part := self._part(name)).KIND != "button":
-            raise Refused(f"{name} is a {part.LABEL}, not a button.")
+            raise Refused(f"Name a key of it too, such as {name}.{part.KEYS[0][0]}." if isinstance(part, KeypadPart) else
+                          f"{name} is a {part.LABEL}, not a button.")
         return lambda down: push(name, down)
 
     def do_press(self, button, seconds="0.2"):
         """press ID [SECONDS]
-        Push a button and let it go. The buttons of a micro:bit are BOARD.A and BOARD.B."""
+        Push a button and let it go. The buttons of a micro:bit are BOARD.A and BOARD.B, and a key of a keypad is KEYPAD.5."""
         push = self._button(button, self.window._interact)
         length = _number(seconds, .02, LONGEST, "time")
         push(True)

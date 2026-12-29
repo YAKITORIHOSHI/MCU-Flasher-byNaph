@@ -35,7 +35,7 @@ On Windows the Python is `python.exe` in the local runtime named by `sim/host.py
 | `selftest/test_components.py` | Every part, driven by a real Uno program | Python only, slow without the fast core |
 | `selftest/test_chips.py` | Timers, flip-flops, counters, op-amp, comparators, optocoupler, L293D, PCF8574 and regulators in the circuits of their datasheets | Python only |
 | `selftest/test_new_parts.py` | Transistors, regulators, batteries, motors, relays, sensors, segments, infrared, generator and oscilloscope, and a sketch with IRremote and Adafruit's LED Backpack | Python only |
-| `selftest/test_more_parts.py` | Inductor, bulb, light sensors, DIP and tilt switches, TMP36, soil and gas sensors, TIP120, small MOSFETs, bare relays, vibration and stepper motors, USB cable, NeoPixels, distance sensors, SD card, touch TFT, and sketches with Adafruit_NeoPixel, Stepper, VL53L1X, SD, Adafruit_ILI9341 and XPT2046_Touchscreen | Python only |
+| `selftest/test_more_parts.py` | Inductor, bulb, light sensors, DIP and tilt switches, keypads, TMP36, soil and gas sensors, TIP120, small MOSFETs, bare relays, vibration and stepper motors, USB cable, NeoPixels, distance sensors, SD card, touch TFT, and sketches with Adafruit_NeoPixel, Stepper, VL53L1X, SD, Adafruit_ILI9341 and XPT2046_Touchscreen | Python only |
 | `selftest/test_solver.py` | The circuit solver against the answers of spice-lite in `selftest/spice_reference.json`, diodes in series, and how many tries a supply's limit takes | Python only |
 | `selftest/test_diagnostics.py` | What Diagnostics finds, and that it is silent about circuits that work, then its tab | Python, and PySide6 for the tab |
 | `selftest/test_graphics_card.py` | The map drawn by the graphics card against the one drawn by the processor | PySide6. On Linux `xvfb-run`, which gives it a hidden screen. On Windows it opens a window |
@@ -49,7 +49,7 @@ On Windows the Python is `python.exe` in the local runtime named by `sim/host.py
 | `selftest/test_builds.py` | Play, uploads, stored builds, Secret Keys, with a stand-in compiler | PySide6 |
 | `selftest/test_uno_sketch.py` | Board and part pictures, editor, Properties | PySide6. `--compile`, `--pwm`, `--fade`, `--servo` and `--servo-360` also need Arduino CLI |
 | `selftest/test_editor.py` | Sketch editor: typing, brackets, indents, suggestions, undo, saving, several boards, font and width | PySide6. Monaco is skipped where Qt WebEngine is missing, and `--monaco` makes that a failure |
-| `selftest/test_esp32.py` | Flash images | `--qemu` needs the emulator, `--sketches`, `--radio`, `--card`, `--pixels` and `--web` also the ESP32 compiler. `--web` is the Web page with its Web Bundle. `--card` is the touch TFT with its SD card, and `--pixels` are NeoPixels. `--radio=esp32`, `--card=esp32` and `--pixels=esp32` run one chip |
+| `selftest/test_esp32.py` | Flash images | `--qemu` needs the emulator, `--sketches`, `--radio`, `--card`, `--pixels`, `--keypad` and `--web` also the ESP32 compiler. `--web` is the Web page with its Web Bundle. `--card` is the touch TFT with its SD card, `--pixels` are NeoPixels, and `--keypad` presses the keys of a keypad, with `--library` through the library Keypad. `--radio=esp32`, `--card=esp32` and `--pixels=esp32` run one chip |
 | `selftest/screenshot.py` | Makes pictures of the window to look at | PySide6 |
 
 ## What to run
@@ -61,7 +61,7 @@ On Windows the Python is `python.exe` in the local runtime named by `sim/host.py
 | `sim/avr/` | `selftest/test_cpu.py`, `selftest/test_attiny.py`, `selftest/test_alu_flags.py`, `selftest/test_parts.py`, once with the plain core and once with the fast one |
 | `sim/arm/`, `sim/boards.py`, `sim/native.py` | `selftest/test_microbit.py`, once with the plain core and once with the fast one |
 | `sim/engine.py`, `gui/main_window.py` | All of them |
-| `sim/esp32.py`, `gui/esp_session.py`, `esp32-gpio.patch` | `selftest/test_esp32.py` with `--qemu` and `--pixels` |
+| `sim/esp32.py`, `gui/esp_session.py`, `esp32-gpio.patch` | `selftest/test_esp32.py` with `--qemu`, `--pixels` and `--keypad` |
 | `esp32_link/link.c`, `sim/esp_link.py`, `sim/network.py`, `sim/bluetooth.py` | `selftest/test_radio.py`, and `selftest/test_esp32.py` with `--radio` and `--card` |
 | Compiling or stored builds | `selftest/test_builds.py`, and `selftest/test_uno_sketch.py` with `--compile` |
 | `gui/code_editor.py`, `gui/code_editor.html`, `gui/arduino_syntax.py` | `selftest/test_editor.py --monaco`, `selftest/test_uno_sketch.py` |

@@ -45,6 +45,11 @@ class EspBoard:
         """The GPIO of the RGB LED on the board, Arduino's LED_BUILTIN."""
         return {"esp32s3": 48, "esp32c3": 8}.get(self.machine)
 
+    @property
+    def contacts_pin(self) -> int:
+        """A GPIO that no board has. It reads HIGH where pins of the board can meet, and link.c looks at it."""
+        return 16 if self.machine == "esp32c3" else 24
+
 
 ESP_BOARDS = {
     "esp32": EspBoard("esp32", "ESP32-DevKit-V1", "xtensa", 0, 0x1000,

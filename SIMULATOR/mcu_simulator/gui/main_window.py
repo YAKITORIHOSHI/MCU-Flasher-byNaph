@@ -1942,7 +1942,7 @@ class MainWindow(FramedWindow, QMainWindow):
         for program in self._programs.values():
             program.active = program.paused = False
         for part in self.engine.parts.values():
-            if part.KIND == "button" and part.held:
+            if getattr(part, "held", False):
                 self.engine.hold(part.id, False)
         self.scene.release_board_buttons(all=True)
         with self.engine_thread.lock:
@@ -2186,12 +2186,12 @@ class MainWindow(FramedWindow, QMainWindow):
                     "parts. Hold the middle or right button to move around, scroll to zoom.")
         self.palette.hint.setText(hint)
 
-    def _interact(self, part_id: str, pressed: bool) -> None:
-        self.engine.press(part_id, pressed)
+    def _interact(self, part_id: str, pressed: bool, key: str = "") -> None:
+        self.engine.press(part_id, pressed, key)
 
-    def _hold_button(self, part_id: str) -> None:
+    def _hold_button(self, part_id: str, key: str = "") -> None:
         if (part := self.engine.part(part_id)) is not None:
-            self.engine.hold(part_id, not part.held)
+            self.engine.hold(part_id, key not in part.held if key else not part.held, key)
 
     def _prop_changed(self, part_id: str, prop: str, value) -> None:
         self.engine.set_slider(part_id, prop, value)

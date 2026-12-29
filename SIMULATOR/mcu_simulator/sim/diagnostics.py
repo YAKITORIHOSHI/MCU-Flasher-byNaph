@@ -23,6 +23,7 @@ from .parts.coils import StepperPart
 from .parts.integrated import ACSupply, DCSupply, LogicIC
 from .parts.instruments import OscilloscopePart
 from .parts.meter import MultimeterPart
+from .parts.keypads import KeypadPart
 from .parts.motors import MotorPart, RelayPart
 from .parts.transistors import Transistor
 from .pinhub import MCU, board_pin, native_pin, net_roots
@@ -199,6 +200,9 @@ class _Survey:
             elif isinstance(part, SlideSwitchPart):
                 for pin, side in (("1", "left"), ("2", "right")):
                     yield part, "C", pin, f"{name} on the {side}"
+            elif isinstance(part, KeypadPart):
+                for a, b, key in part.contacts:
+                    yield part, a, b, f"pressing {key} on {name}"
             elif hasattr(part, "contacts") and isinstance(part.contacts, tuple):
                 for a, b, lever in part.contacts:
                     yield part, a, b, f"{name} with lever {lever[1:]} on"
@@ -406,6 +410,8 @@ class _Survey:
             return []  # with one side wired it still pulls an input to ground here
         if isinstance(part, SlideSwitchPart):
             return ["C"] if "C" not in alive else [] if alive & {"1", "2"} else ["1"]
+        if isinstance(part, KeypadPart):  # a sketch may use some of its keys, but each one needs a row and a column
+            return [side + "1" for side in "RC" if not any(pin[0] == side for pin in alive)]
         if part.KIND in ("rgbled", "seven-segment"):
             commons = [pin for pin in pins if pin.startswith("COM")]
             return [] if alive & set(commons) and alive - set(commons) else commons[:1] if alive - set(commons) else [next(iter(pins))]
