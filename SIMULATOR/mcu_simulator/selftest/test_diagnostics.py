@@ -43,6 +43,10 @@ def check_good_circuits() -> None:
                                                (("d1", "K"), pin("GND"))])
     # No notice for loose inputs or a button without a resistor: the owner does not want one.
     assert not found([("button", "b1")], [(pin(2), ("b1", "P")), (("b1", "C"), pin("GND"))])
+    # Every key of a keypad joins two pins of the board, and a sketch may use a part of them.
+    lines = {name: number for number, name in enumerate(("R1", "R2", "R3", "R4", "C1", "C2", "C3", "C4"), 2)}
+    assert not found([("keypad-4x4", "k1")], [(pin(number), ("k1", name)) for name, number in lines.items()])
+    assert not found([("button-matrix", "k1")], [(pin(2), ("k1", "R2")), (pin(3), ("k1", "C1"))])
     # A servo on a supply of its own, with one ground
     assert not found([("servo", "s1"), ("dc-supply", "ps", {"voltage": 5.0})],
                      [(pin(9), ("s1", "SIG")), (("ps", "V+"), ("s1", "VCC")), (("ps", "GND"), ("s1", "GND")), (("ps", "GND"), pin("GND"))])
@@ -69,6 +73,8 @@ def check_shorts() -> None:
     assert supply.owner == "ps" and supply.remove
     pressed = found([("button", "b1")], [(pin("5V"), ("b1", "P")), (("b1", "C"), pin("GND"))])
     assert pressed.keys() == {"E_SHORT_WHEN_CLOSED"} and pressed["E_SHORT_WHEN_CLOSED"].text.startswith("Pressing B1")
+    pressed = found([("keypad-4x3", "k1")], [(pin("5V"), ("k1", "R2")), (("k1", "C3"), pin("GND"))])
+    assert pressed.keys() == {"E_SHORT_WHEN_CLOSED"} and pressed["E_SHORT_WHEN_CLOSED"].text.startswith("Pressing 6 on K1")
     assert "E_SUPPLIES_JOINED" in found([], [(pin("5V"), pin("3V3"))])
     assert "E_SUPPLIES_JOINED" in found([("battery-9v", "bt")], [(("bt", "V+"), pin("5V")), (("bt", "GND"), pin("GND"))])
     assert "W_PIN_ON_RAIL" in found([], [(pin(7), pin("GND"))])
@@ -98,6 +104,8 @@ def check_idle() -> None:
     assert no_ground.wires == ((("s1", "GND"), pin("GND")),) and "GND" in no_ground.text
     alone = found([("servo", "s1")], [])["W_UNCONNECTED"]
     assert alone.drop and alone.owner == "s1"
+    rows = found([("keypad-4x4", "k1")], [(pin(2), ("k1", "R1")), (pin(3), ("k1", "R2"))])["W_UNCONNECTED_PIN"]
+    assert "C1" in rows.text and rows.owner == "k1", "A key needs a column too"
     half = found(LED, [(pin(13), ("r1", "1")), (("r1", "2"), ("d1", "A"))])["W_UNCONNECTED_PIN"]
     assert half.owner == "d1" and half.wires == ((("d1", "K"), pin("GND")),)
     backward = found(LED, [(pin("5V"), ("r1", "1")), (("r1", "2"), ("d1", "K")), (("d1", "A"), pin("GND"))])

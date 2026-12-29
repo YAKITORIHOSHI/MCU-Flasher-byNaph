@@ -169,7 +169,19 @@ def check_session(app, folder) -> None:
         sim("release", f"{micro}.A")
         assert not window.scene.boards[micro].held_buttons
         window.scene.set_editable(True)
-        sim("delete", micro)
+        keys = sim("add", "keypad-4x4", "900", "900").split()[0]
+        assert f"{keys}.1" in sim("press", keys, ok=False) and "has no key E" in sim("press", f"{keys}.E", ok=False)
+        assert "sim play" in sim("press", f"{keys}.5", ok=False)
+        window.scene.set_editable(False)
+        window.engine.set_live(True)
+        sim("hold", f"{keys}.5"), sim("hold", f"{keys}.#")
+        assert window.engine.part(keys).held == ("5", "#")
+        sim("release", f"{keys}.5"), sim("press", f"{keys}.A", "0.05")
+        assert window.engine.part(keys).down == ("#",)
+        window.engine.set_live(False)
+        window.engine.part(keys).hold(False)
+        window.scene.set_editable(True)
+        sim("delete", micro, keys)
         assert f"sketches/Lamp runs on {board}" in sim("sketch", board, "new", "Lamp")
         source = root / "sketches/Lamp/Lamp.ino"
 

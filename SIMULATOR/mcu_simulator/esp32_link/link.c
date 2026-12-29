@@ -1,4 +1,4 @@
-/* MCU Simulator's radio, I2C and SPI for an emulated ESP32, ESP32-S3 or ESP32-C3.
+/* MCU Simulator's radio, I2C, SPI and keypads for an emulated ESP32, ESP32-S3 or ESP32-C3.
  *
  * The emulator has the processor, but no radio and nothing on its buses. This file goes into each sketch that MCU
  * Simulator compiles for one, and the linker (--wrap, see sim/esp_link.py) sends the calls to those drivers here.
@@ -25,6 +25,7 @@
 #include "freertos/idf_additions.h"
 #include "freertos/semphr.h"
 #include "freertos/task.h"
+#include "driver/gpio.h"
 #include "soc/gpio_reg.h"
 #include "soc/soc_caps.h"
 #ifdef ARDUINO
@@ -51,7 +52,7 @@
 #define BUFFER_SIZE 1600
 #define HEADER 22 /* Ethernet's 14 bytes, then type, argument, length (2), frames taken, start (2), number */
 
-enum { ACK, HELLO, FRAME, SCAN, JOIN, LEAVE, AP, STATION, SIGNAL, HCI, BLUETOOTH, I2C, SPI };
+enum { ACK, HELLO, FRAME, SCAN, JOIN, LEAVE, AP, STATION, SIGNAL, HCI, BLUETOOTH, I2C, SPI, CONTACTS };
 
 static SemaphoreHandle_t sending, receiving, i2c_turn;
 static uint8_t *out, *in[BUFFERS];
@@ -133,6 +134,72 @@ static esp_err_t link_start(void)
     send_frame(HELLO, 0, &buffers, 1);
     return xTaskCreatePinnedToCore(link_task, "sim_link", 4096, NULL, configMAX_PRIORITIES - 4, NULL, 0) == pdPASS
         ? ESP_OK : ESP_ERR_NO_MEM;
+}
+
+/* ---- Pins that a key joins ----
+ * The simulator hears of a pin some milliseconds after the sketch has set it. That is too late for a keypad, whose rows a
+ * sketch reads a microsecond after it has set a column. So it tells which pins of this board a key or a switch joins
+ * now, and a read of one that another one drives is answered here. */
+
+/* No board has this pin. It reads HIGH where pins can meet, so that no other sketch pays for the link. */
+#if CONFIG_IDF_TARGET_ESP32C3
+#define CONTACTS_PIN 16
+#else
+#define CONTACTS_PIN 24
+#endif
+#define GROUP 9 /* the pins as bits, and the level that they rest at while none of them drives: 0, 1, or 2 for neither */
+
+static uint8_t groups[2][24 * GROUP]; /* the ones to use, and room for the next message */
+static volatile uint8_t group_count[2], group_set;
+static volatile bool contacts_told;
+
+static void contacts_received(const uint8_t *data, size_t length)
+{
+    int next = !group_set;
+    if (length > sizeof groups[0]) length = sizeof groups[0];
+    memcpy(groups[next], data, length);
+    group_count[next] = length / GROUP;
+    group_set = next;
+    contacts_told = true;
+}
+
+static uint64_t IRAM_ATTR pin_bits(uint32_t low, uint32_t high) { return (uint64_t)high << 32 | low; }
+
+/* What the pins of a group make of each other: 0 or 1, or -1 when none of them drives the others. */
+static int IRAM_ATTR group_level(uint64_t pins)
+{
+#ifdef GPIO_ENABLE1_REG
+    uint64_t driving = pins & pin_bits(REG_READ(GPIO_ENABLE_REG), REG_READ(GPIO_ENABLE1_REG));
+    uint64_t high = driving ? driving & pin_bits(REG_READ(GPIO_OUT_REG), REG_READ(GPIO_OUT1_REG)) : 0;
+#else
+    uint64_t driving = pins & REG_READ(GPIO_ENABLE_REG);
+    uint64_t high = driving ? driving & REG_READ(GPIO_OUT_REG) : 0;
+#endif
+    if (driving & ~high) return 0;
+    for (int pin = 0; high; pin++, high >>= 1) /* an open drain lets go when it is HIGH */
+        if ((high & 1) && !(REG_READ(GPIO_PIN0_REG + 4 * pin) & GPIO_PIN0_PAD_DRIVER)) return 1;
+    return -1;
+}
+
+int __real_gpio_get_level(gpio_num_t pin);
+int IRAM_ATTR __wrap_gpio_get_level(gpio_num_t pin)
+{
+    if (!out && (REG_READ(GPIO_IN_REG) >> CONTACTS_PIN & 1) && xPortCanYield() && link_start() == ESP_OK)
+        for (TickType_t start_tick = xTaskGetTickCount(); !contacts_told && xTaskGetTickCount() - start_tick < pdMS_TO_TICKS(1000);) {
+            receive();
+            taskYIELD();
+        }
+    int set = group_set;
+    for (int i = 0; i < group_count[set]; i++) {
+        uint64_t pins;
+        for (int byte = 0; byte < 8; byte++) ((uint8_t *)&pins)[byte] = groups[set][i * GROUP + byte];
+        if (!(pins >> pin & 1)) continue;
+        int level = group_level(pins), rest = groups[set][i * GROUP + 8];
+        if (level < 0 && rest < 2) level = rest;
+        if (level >= 0) return level;
+        break;
+    }
+    return __real_gpio_get_level(pin);
 }
 
 /* ---- Addresses. The simulator gives each board its own, in the network device. ---- */
@@ -1062,6 +1129,10 @@ static bool received(uint8_t type, uint8_t argument, uint8_t *data, size_t lengt
             spi_ahead_end = more;
             spi_waits = false;
         }
+        return true;
+    }
+    if (type == CONTACTS) {
+        contacts_received(data, length);
         return true;
     }
     if (type != HCI) return wifi_received(type, argument, data, length);

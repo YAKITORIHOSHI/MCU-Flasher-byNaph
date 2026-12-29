@@ -36,6 +36,7 @@ from sim.parts.diodes import DiodePart
 from sim.parts.analog import Regulator
 from sim.parts.basic import RESISTIVE_SENSORS
 from sim.parts.integrated import ACSupply, LogicIC
+from sim.parts.keypads import KeypadPart
 from sim.parts.motors import MOTORS
 from sim.parts.transistors import Transistor
 
@@ -141,7 +142,7 @@ class CircuitScene(QGraphicsScene):
     part_deleted = Signal(str)                  # part_id
     part_properties = Signal(str)               # part_id
     part_interact = Signal(str, bool)           # part_id, pressed (button)
-    part_hold = Signal(str)                     # part_id of a button to keep down, or to let go
+    part_hold = Signal(str, str)                # part_id of a button, and its key on a keypad, to keep down or to let go
     supply_changed = Signal(str, str, object)
     supply_properties = Signal(str, str)
     part_placed = Signal(str, QPointF, int, bool)
@@ -657,7 +658,7 @@ class CircuitScene(QGraphicsScene):
         self._flow_outputs = tuple(
             (item.part, pin) for item in self.part_items.values() for pin in item.part.terminals()
             if (item.part.id, pin) in neighbors and (isinstance(item.part, LogicIC) or pin in item.part.READINGS)
-            and item.part.KIND not in ("button", "dht11", "dht22"))  # these only pull their wire down
+            and item.part.KIND not in ("button", "dht11", "dht22") and not isinstance(item.part, KeypadPart))  # these only pull their wire down
         self._flow_repeats = {(part.id, out): (part.id, pin) for part, _ in self._flow_outputs if isinstance(part, LogicIC)
                               for pin in part.terminals() if (out := part.repeats(pin)) is not None}
         self._flow_readings = self._reading_paths()
@@ -1743,8 +1744,9 @@ class CircuitScene(QGraphicsScene):
         super().mouseDoubleClickEvent(event)
 
     def contextMenuEvent(self, event):
-        if not self.editable and (item := self.item_at_part(event.scenePos())) is not None and item.part.KIND == "button":
-            self.part_hold.emit(item.part.id)
+        if (not self.editable and (item := self.item_at_part(event.scenePos())) is not None
+                and (key := item.hold_at(item.mapFromScene(event.scenePos()))) is not None):
+            self.part_hold.emit(item.part.id, key)
         board, control = self.board_control_at(event.scenePos())
         if control in getattr(board, "buttons", ()):
             self.hold_board_button(board, control, control not in board.held_buttons)

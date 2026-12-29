@@ -20,7 +20,7 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 os.environ.setdefault("MCU_SIM_EDITOR", "plain")  # test_editor.py checks Monaco
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from PySide6.QtCore import QRect, QEvent, QPoint, QPointF, QRectF, QSettings, Qt, QTimer
+from PySide6.QtCore import QRect, QEvent, QPoint, QPointF, QRectF, QSettings, QSizeF, Qt, QTimer
 from PySide6.QtGui import QColor, QContextMenuEvent, QIcon, QImage, QMouseEvent, QPainter, QPainterPath, QTransform, QWheelEvent
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import (
@@ -32,10 +32,12 @@ from gui import parts_table, schematic, schematic_view, theme
 from gui.canvas_items import (BOARD_ART, BitTrain, BoardItem, ICItem, POWER_WIRE_COLOR, WireItem, _flow_badge, _resolution, make_part_item, on_pitch,
                               supply_reading)
 from gui.circuit_canvas import CircuitScene, TracePoint
+from gui.keypad_items import key_areas
 from gui.main_window import MainWindow
 from gui.map_layout import Arranger, Tangle, advice
 from gui.projects import SaveProject, new_project
 from gui.panels import IDLE, FolderField, PropertyDialog
+from gui.readouts import READOUTS
 from gui.schematic_view import _symbol_svg
 from gui.wire_routes import GRID, PITCH, move_segment, route_wire, segment_at, wire_paths
 from main.core import config
@@ -3765,6 +3767,78 @@ def check_buzzers() -> None:
     assert [item.part.KIND for item in loaded.part_items.values()] == ["buzzer", "buzzer-active"]
 
 
+def check_keypads(app) -> None:
+    """The keys of a keypad work with the mouse in a run, a right click keeps one down, and a pressed one looks like it, as the pushbutton does."""
+    def lightness(item, area) -> float:
+        picture = QImage(160, 160, QImage.Format.Format_RGB32)
+        picture.fill(QColor("white"))
+        painter = QPainter(picture)
+        painter.scale(160 / area.width(), 160 / area.height())
+        painter.translate(-area.topLeft())
+        item.draw_body(painter, item.wire_body())
+        painter.end()
+        spots = [picture.pixelColor(x, y) for x in range(45, 116, 5) for y in range(45, 116, 5)]
+        return sum(spot.red() + spot.green() + spot.blue() for spot in spots) / len(spots)
+
+    window = ghost_window()
+    window._replace_project(new_project())  # without a board there is nothing to compile
+    scene, viewport, left = window.scene, window.view.viewport(), Qt.MouseButton.LeftButton
+    try:
+        for place, (kind, count, pins) in enumerate((("keypad-4x4", 16, "R1 R2 R3 R4 C1 C2 C3 C4"), ("keypad-4x3", 12, "R1 R2 R3 R4 C1 C2 C3"),
+                                                     ("button-matrix", 16, "C4 C3 C2 C1 R1 R2 R3 R4"))):
+            uid = window._add_part(kind, QPointF(320 * place, 0))
+            item, areas = scene.part_items[uid], key_areas(CATALOG[kind])
+            assert len(areas) == count and [pad.name for pad in sorted(item.pads(), key=lambda pad: (pad.pos.x(), pad.pos.y()))] == pins.split()
+            assert all(item.wire_body().contains(area) for area in areas.values()) and item.handle_at(areas[next(iter(areas))].center()) is None
+            assert schematic_view.references(scene)[uid].startswith("SW")
+        pad = scene.part_items[next(iter(scene.part_items))]
+        psu, load = window._add_part("dc-supply", QPointF(0, 500)), window._add_part("resistor", QPointF(400, 500))
+        out = scene.wire((pad.part.id, "C2"), (load, "1"))
+        assert out and scene.wire((psu, "V+"), (pad.part.id, "R1")) and scene.wire((load, "2"), (psu, "GND"))
+        window.view.fitInView(scene.itemsBoundingRect(), Qt.AspectRatioMode.KeepAspectRatio)
+        saved = window._circuit_snapshot()
+        areas = key_areas(type(pad.part))
+        at = lambda key: window.view.mapFromScene(pad.mapToScene(areas[key].center()))
+
+        def right_click(key):
+            QApplication.sendEvent(viewport, QContextMenuEvent(QContextMenuEvent.Reason.Mouse, at(key), viewport.mapToGlobal(at(key))))
+            settle(window)
+
+        QTest.mouseClick(viewport, left, pos=at("2"))
+        assert not pad.part.down and pad.isSelected(), "Before Play a press only takes the keypad"
+        window._play()
+        settle(window)
+        up = {key: lightness(pad, area) for key, area in areas.items()}
+        for key, sign in ("2", "+"), ("5", "−"):  # only the 2 joins the supply to the resistor
+            QTest.mousePress(viewport, left, pos=at(key))
+            settle(window)
+            assert pad.part.down == (key,) and scene._power_flows[out][0] == sign, (key, pad.part.state(), scene._power_flows)
+            assert f"{key} joins " in READOUTS[pad.part.KIND](pad.part)
+            QTest.mouseRelease(viewport, left, pos=at(key))
+            settle(window)
+            assert not pad.part.down, key
+        for key in "2A":
+            right_click(key)
+        assert pad.part.down == ("2", "A") and scene._power_flows[out][0] == "+"
+        down = {key: lightness(pad, area) for key, area in areas.items()}
+        assert all(down[key] < .7 * up[key] if key in "2A" else down[key] == up[key] for key in areas), (up, down)
+        right_click("A")
+        QTest.mouseClick(viewport, left, pos=at("2"))
+        settle(window)
+        assert not pad.part.down, "Another right click, or a press, lets a held key up"
+        right_click("7")
+        window._stop_simulation()
+        settle(window)
+        assert not pad.part.down and window._circuit_snapshot() == saved, "Stop leaves a key down"
+        button = make_part_item(create_part("button", "b"))
+        cap = QRectF(button.wire_body().center() - QPointF(10, 10), QSizeF(20, 20))
+        before = lightness(button, cap)
+        button.part.is_down = True
+        assert lightness(button, cap) < .7 * before, "A pressed button looks like one that is up"
+    finally:
+        close_fixture(window)
+
+
 def check_text(app) -> None:
     """Words on the map: typed right after they are placed, saved and undone like a part, and no part of the circuit."""
     window = ghost_window()
@@ -4296,7 +4370,7 @@ CHECKS = (
     check_supply_controls,
     check_sensor_controls,
     check_new_instruments,
-    check_added_parts, check_buzzers, check_text,
+    check_added_parts, check_buzzers, check_keypads, check_text,
     check_trimmers,
     check_map_layout,
     check_own_current,

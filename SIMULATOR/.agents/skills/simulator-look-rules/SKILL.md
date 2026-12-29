@@ -34,6 +34,13 @@ This is a part of `simulator-user-rules`. What a part does is in `simulator-part
 - **Guard:** `selftest/test_wiring.py::check_led_legs`.
 - **Ours:** the anode is one hole longer. Upright in a breadboard its legs reach two rows of holes, one below the other.
 
+### A pressed button looks pushed in
+
+- **Asked:** 2026-12-29, "please rework on push button design - make it look like it was pushed because it was hardly noticeable when pressed."
+- **Where:** `../src/assets/simulator_models/COMPONENTS/BASIC`, one picture for each state, and `gui/canvas_items.py::ButtonItem`. The keys of `gui/keypad_items.py::KeypadItem` do the same, from a second picture that has all of them down.
+- **Guard:** `selftest/test_wiring.py::check_keypads`, which compares how light the cap is. Look at it too, because it is about looks.
+- **Ours:** up, the cap is bright, shines and throws a shadow. Down, it is smaller and dark in the well of its collar, without a shine, and the plate is darker. That also shows on a map that is zoomed out.
+
 ### Servos look like the real ones
 
 - **Asked:** 2026-12-27, with a picture of the two servos drawn flat in thick black lines beside newer parts: "Servo visuals are too left behind, optimize it too."

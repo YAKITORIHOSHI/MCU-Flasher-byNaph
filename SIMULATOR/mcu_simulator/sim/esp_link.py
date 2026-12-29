@@ -21,7 +21,7 @@ from sim.bluetooth import Ether, Phone
 from sim.lan import OPEN, Gate, Lan
 from sim.network import Host, Loop
 
-ACK, HELLO, FRAME, SCAN, JOIN, LEAVE, AP, STATION, SIGNAL, HCI, BLUETOOTH, I2C, SPI = range(13)
+ACK, HELLO, FRAME, SCAN, JOIN, LEAVE, AP, STATION, SIGNAL, HCI, BLUETOOTH, I2C, SPI, CONTACTS = range(14)
 HEADER = b"\2SIM\0\2\2SIM\0\1\x88\xb5"
 SOURCE = Path(__file__).resolve().parents[1] / "esp32_link" / "link.c"
 NOT_FOUND, REFUSED, LOST, LEFT = 201, 202, 200, 8  # the reasons of ESP-IDF for a WiFi network that is gone
@@ -163,6 +163,7 @@ class Radio:
         self.network = self.access_point = self.device = None
         self.queue, self.flying, self.buffers, self.sent, self._start = deque(), 0, 0, 0, 0
         self._text = b""  # the start of a long text for an I2C part
+        self.joined = b""  # which pins of the board a key joins
         self._arrived, self._leaving, self._sock = bytearray(), bytearray(), None
         self._server = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
         self._server.bind(("127.0.0.1", 0))
@@ -236,6 +237,7 @@ class Radio:
                     self.forget()
                     self.buffers, self._start = frame[22], start
                     self.send(SPI, 1, struct.pack("<QB", *self.air.spi_readers(self.uid)))
+                    self.send(CONTACTS, 0, self.joined)
                     self.air.publish()
                 self.flying = (self.sent - taken) & 0xFF
                 self._message(kind, argument, frame[22:22 + length])
@@ -388,6 +390,16 @@ class Air:
         for network in self.networks:
             if network.owner is None:
                 network.host.prepare(radio.mac)  # so that it is there when the board asks
+
+    def join(self, uid, groups) -> bool:
+        """Tell a board which of its pins a key or a switch joins now, each as (their bits, the level they rest at). Its answer
+        is whether the sketch listens, because an image that this app did not build knows nothing of it."""
+        if (radio := self.radios.get(uid)) is None:
+            return False
+        if (joined := b"".join(struct.pack("<QB", *group) for group in groups)) != radio.joined:
+            radio.joined = joined
+            self.loop.call(radio.send, CONTACTS, 0, joined)
+        return radio.buffers > 0
 
     def sync(self, parts, boards) -> None:
         """Take the routers, the phones and the boards of the circuit. It costs nothing when none of them changed."""

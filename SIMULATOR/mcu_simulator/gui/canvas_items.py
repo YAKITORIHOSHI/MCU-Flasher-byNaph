@@ -400,6 +400,10 @@ class PartItem(StressMarks, QGraphicsObject):
         """What a click here changes."""
         return {}
 
+    def hold_at(self, local) -> str | None:
+        """The key that a right click here keeps down in a run. A button has only one, without a name."""
+        return None
+
     def refresh(self) -> None:
         state, live = self.part.state(), self.part.live
         if state != self._last_state or live != self._last_live:
@@ -684,6 +688,9 @@ class RgbLedItem(PartItem):
 
 
 class ButtonItem(PartItem):
+    def hold_at(self, local):
+        return ""
+
     def draw_body(self, painter, rect):
         state = self.part.state()
         key = "button-pressed" if state["pressed"] else "button"
@@ -2459,4 +2466,4 @@ class BridgeLayer(QGraphicsItem):
                 wire.paint_bridges(painter)
 
 
-from gui import coil_items, light_items, note_items, part_items, probe_items, storage_items  # noqa: E402,F401  they add their parts to PART_ITEM_CLASSES
+from gui import coil_items, keypad_items, light_items, note_items, part_items, probe_items, storage_items  # noqa: E402,F401  they add their parts to PART_ITEM_CLASSES

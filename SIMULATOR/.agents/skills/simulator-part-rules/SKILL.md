@@ -47,6 +47,13 @@ This is a part of `simulator-user-rules`. How parts look is in `simulator-look-r
 - **Guard:** `selftest/test_wiring.py::check_button_flow` and `selftest/test_parts.py::test_button_hold`.
 - **Ours:** a ring shows that it is held. Another right click, a normal press or Stop lets it up.
 
+### Keypads and a matrix of sixteen buttons
+
+- **Asked:** 2026-12-29, with pictures of a 4x3 and a 4x4 membrane keypad and of sixteen buttons S1 to S16 on a green board, all with their pins named: "You forgot to add these component".
+- **Where:** `sim/parts/keypads.py::KEYPADS` and `gui/keypad_items.py::KeypadItem`.
+- **Guard:** `selftest/test_more_parts.py::test_keypads`, `selftest/test_wiring.py::check_keypads`, and `selftest/test_esp32.py::check_keypad` for the ESP32 boards.
+- **Ours:** the pins have the order of the pictures. There are no diodes in them, so three keys held at the corners of a rectangle also press the fourth, as on a real one. A right click keeps a key down, as with the pushbutton, so several can be down at once. Setup brings the library Keypad 3.1.1, 32 kB, because nearly every sketch for a keypad includes it: `bootstrap.py::KEYPAD`.
+
 ### Parts stand in the holes of a breadboard
 
 - **Asked:** 2026-12-24, with a picture of an IC whose legs missed the holes, "We need to rework the alignment for each considering that we have breadboard so that the measurement were balance when it comes to wiring and connector attachements or so." With a picture of a circuit on a breadboard, that it "does not do anything on schematic part even though it should be connected via breadboard." On 2026-12-25, with a picture of a 74HC4050 on a breadboard, "maybe it's time to rework the pin of the IC to shoot and place the pin exactly on the Breadboard Sockets/Holes. Please clean those dots, it was messy to look at too."
@@ -76,10 +83,10 @@ This is a part of `simulator-user-rules`. How parts look is in `simulator-look-r
 
 ### Voltage regulators from 5 to 24 V, and an adjustable one
 
-- **Asked:** 2026-12-26, with a table of the L7805, L7806, L7812, L7815 and L7824 in a TO-220 case for 1.5 A, 35 V at the input and 40 V for the L7824: "and please do find the adjustable one".
+- **Asked:** 2026-12-26, with a table of the L7805, L7806, L7812, L7815 and L7824 in a TO-220 case for 1.5 A, 35 V at the input and 40 V for the L7824: "and please do find the adjustable one". On 2026-12-29: "does the 9v regulator has been added?"
 - **Where:** `sim/parts/analog.py::REGULATORS` and `sim/parts/transistors.py::Lm317Part`.
 - **Guard:** `selftest/test_new_parts.py::test_regulators`.
-- **Ours:** the adjustable one is the LM317. The LD1117V33 stays for 3.3 V.
+- **Ours:** the adjustable one is the LM317. The LD1117V33 stays for 3.3 V. The one for 9 V is the L7809 of the same row, for up to 35 V.
 
 ### NPN, PNP and MOSFET
 

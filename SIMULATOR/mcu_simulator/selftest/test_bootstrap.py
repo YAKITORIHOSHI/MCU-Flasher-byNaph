@@ -209,6 +209,8 @@ def test_compilers_without_arduinos_clock() -> None:
         servo = Path(folder) / "Servo-1.3.0.zip"
         with zipfile.ZipFile(servo, "w") as archive:
             archive.writestr("Servo-1.3.0/library.properties", "name=Servo")
+        with zipfile.ZipFile(Path(folder) / "3.1.1.zip", "w") as archive:
+            archive.writestr("Keypad-3.1.1/library.properties", "name=Keypad")
         (attiny := Path(folder) / "source/ATTinyCore-1.5.2").mkdir(parents=True)
         (attiny / "platform.txt").write_text("name=ATTinyCore")
         with tarfile.open(Path(folder) / "ATTinyCore-1.5.2.tar.bz2", "w:bz2") as archive:
@@ -227,9 +229,12 @@ def test_compilers_without_arduinos_clock() -> None:
                     bootstrap, "download", side_effect=lambda assets, *_: [Path(folder) / Path(assets[0][0]).name]) as fetched:
             bootstrap.prepare_avr(Quiet())
             bootstrap.prepare_avr(Quiet())
-        assert asked == [("core", "install")] and fetched.call_count == 2, asked
-        assert (Path(folder) / "arduino-cli/user/libraries/Servo/library.properties").is_file()
+        assert asked == [("core", "install")] and fetched.call_count == 3, asked
+        assert all((Path(folder) / f"arduino-cli/user/libraries/{name}/library.properties").is_file() for name in ("Servo", "Keypad"))
         assert (data / "packages/ATTinyCore/hardware/avr/1.5.2/platform.txt").is_file(), "The ATtiny compiler comes with it"
+        shutil.rmtree(Path(folder) / "arduino-cli/user/libraries/Keypad")
+        with patch.object(host, "avr_data", installed), patch.object(bootstrap, "download", side_effect=bootstrap.SetupError("offline")):
+            bootstrap.prepare_avr(Quiet())  # the app starts without that library
 
 
 def test_microbit_compiler() -> None:

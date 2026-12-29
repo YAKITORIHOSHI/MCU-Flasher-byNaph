@@ -8,7 +8,7 @@ via `post()`, which are drained between execution chunks).
 from __future__ import annotations
 
 import os
-from collections import deque
+from collections import defaultdict, deque
 from dataclasses import replace
 from heapq import heappop
 from operator import and_
@@ -23,10 +23,13 @@ from .light import LightOutput
 from .metering import Currents
 from .parts import Part
 from .parts.analog import Regulator
+from .parts.basic import ButtonPart, ResistorPart, SlideSwitchPart
 from .parts.integrated import SUPPLIES, DCSupply, LogicIC
+from .parts.keypads import KeypadPart
 from .part_files import PartFiles
 from .parts.neopixels import NeoPixelPart
-from .pinhub import IDLE_SIEMENS, PinHub, I2CBus, MCU, board_pin, native_pin
+from .parts.switches import DipSwitchPart
+from .pinhub import IDLE_SIEMENS, INPUT_HIGH_VOLTS, PinHub, I2CBus, MCU, board_pin, native_pin
 from .isp import BAUD, MISO, MOSI, SCK, ChipLoader, Upload
 from .power import (ATTINYS, BOARD_AMPS, KEEPS_RUNNING, MICROBITS, SERVO_KINDS, BoardPower, input_limits, logic_high,
                     resolve_power, supply_loads)
@@ -41,6 +44,15 @@ ESP_AHEAD = 1300  # bytes that an ESP32 gets in one answer from its SPI
 CALM_STEP = .001  # seconds between two ticks of what moves or warms up slowly
 DRIFT_STEP = 16_000  # cycles between two looks at loose wires, 1 ms
 TIMER_OUTPUT_PINS = {chip: {(pin.port, pin.bit): (num,) for num, pin in chip.PINS.items()} for chip in CHIP_BOARDS.values()}
+
+
+def closing(part) -> tuple:
+    """The pairs of pins that a person can join on this part."""
+    if isinstance(part, ButtonPart):
+        return ("P", "C"),
+    if isinstance(part, SlideSwitchPart):
+        return ("C", "1"), ("C", "2")
+    return tuple(contact[:2] for contact in part.contacts) if isinstance(part, (DipSwitchPart, KeypadPart)) else ()
 
 
 class _PartClockEvent:
@@ -1218,14 +1230,54 @@ class SimulatorEngine:
                                 duty=duty, freq=frequency, pwm_value=round(duty * 255) if duty is not None else None)
         self._tick_parts(previous)
 
+    def esp_contacts(self, board_id=MCU) -> tuple[bool, dict]:
+        """Whether pins of an ESP32 can meet through a key or a switch, and {net: (its pins as bits, the level that it rests
+        at without them, or 2 for none)} for each net on which some do now.
+
+        A sketch sets a column of a keypad and reads the rows a microsecond later, long before the next sample. So the board
+        answers such a read itself, see link.c."""
+        hub, pins, meet, joined = self.hub, defaultdict(int), False, {}
+        for pin in self.esp_boards[board_id].gpio_pins:
+            if (nid := hub.term_net.get((MCU, board_pin(board_id, pin)))) is not None:
+                net = hub.nets[nid]
+                if net.rail_voltage is None and not net.grounded:
+                    pins[nid] |= 1 << pin
+        for part in self.parts.values():
+            for a, b in closing(part):
+                first, second = hub.term_net[part.id, a], hub.term_net[part.id, b]
+                meet = meet or first in pins and second in pins
+                if first == second and (bits := pins.get(first, 0)) & bits - 1 and first not in joined:
+                    joined[first] = bits, self._rests_at(first)
+        return meet, joined
+
+    def _rests_at(self, nid) -> int:
+        """The level that resistors to a supply and to ground give a net that nothing drives, or 2 without any."""
+        pulls = [0.0, 0.0]
+        for part in self.parts.values():
+            if isinstance(part, ResistorPart) and not part.broken:
+                ends = [self.hub.term_net[part.id, pin] for pin in part.terminals()]
+                if nid in ends and (other := self.hub.nets[ends[ends[0] == nid]]).nid != nid:
+                    if other.grounded:
+                        pulls[0] += 1 / part.props["ohms"]
+                    elif (other.rail_voltage or 0.0) > INPUT_HIGH_VOLTS:
+                        pulls[1] += 1 / part.props["ohms"]
+        return 2 if pulls[0] == pulls[1] else int(pulls[1] > pulls[0])
+
     def esp_inputs(self, board_id=MCU) -> tuple[int, int, tuple]:
-        high = low = 0
-        analog = []
+        low, analog, mcu = 0, [], self.hub.mcu
+        meet, joined = self.esp_contacts(board_id)
+        high = int(meet) << self.esp_boards[board_id].contacts_pin
+        listens = self.air is not None and self.air.join(board_id, joined.values())
+        # What the board does to its own pins it knows better. It would come back too late, and count as another key.
+        own = {nid: rest for nid, (bits, rest) in joined.items() if listens and any(
+            bits >> pin & 1 and mcu[board_pin(board_id, pin)]["mode"] == "out" for pin in self.esp_boards[board_id].gpio_pins)}
         for pin in self.esp_boards[board_id].gpio_pins:
             key = board_pin(board_id, pin)
             net = self.hub.nets.get(self.hub.term_net.get((MCU, key)))
             if net is not None and not net.shorted and (len(net.members) > 1 or net.loose is not None):
-                if self.hub.mcu[key]["mode"] != "out" and net.pwm is None:
+                if net.nid in own:
+                    high, low = high | (own[net.nid] == 1) << pin, low | (own[net.nid] == 0) << pin
+                elif mcu[key]["mode"] != "out" and net.pwm is None:
                     level = self.hub.input_level(net)
                     if level:
                         high |= 1 << pin
@@ -1249,19 +1301,20 @@ class SimulatorEngine:
         self.hub.recompute_all()
 
     # ── interaction API (thread-safe via post) ───────────────────────────────
-    def press(self, part_id: str, down: bool) -> None:
+    def press(self, part_id: str, down: bool, key: str = "") -> None:
+        """Push a button, or the key of a keypad, or let go."""
         def apply():
             part = self.parts.get(part_id)
             if part is not None:
-                part.press(down)
+                part.press(down, key)
         self.post(apply)
 
-    def hold(self, part_id: str, held: bool) -> None:
-        """Keep a button down without a finger on it, or let it come up."""
+    def hold(self, part_id: str, held: bool, key: str = "") -> None:
+        """Keep a button or a key down without a finger on it, or let it come up."""
         def apply():
             part = self.parts.get(part_id)
             if part is not None:
-                part.hold(held)
+                part.hold(held, key)
         self.post(apply)
 
     def hold_reset_button(self, down: bool, board_id=None) -> None:

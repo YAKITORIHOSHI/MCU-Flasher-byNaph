@@ -149,6 +149,93 @@ def test_switches():
     assert volts(engine, "r", "1") < .1
 
 
+KEYPAD_PINS = {**{f"R{n}": 10 - n for n in range(1, 5)}, **{f"C{n}": 6 - n for n in range(1, 5)}}  # as in sketches/keypad.ino
+MATRIX_PINS = {**{f"R{n}": 13 + n for n in range(1, 5)}, **{f"C{n}": 9 + n for n in range(1, 5)}}
+
+
+def test_keypads():
+    """A key joins its row and column while it is down. The library Keypad and a plain scan find it, also through resistors,
+    several at once and a ghost with them. A held key stays down, and a stop lets all of them up."""
+    def said(engine, text, *moves, wait=.12):
+        """What the sketch prints after each move of a finger, as (part, key, held)."""
+        lines = []
+        for uid, key, *held in moves:
+            before = len(text)
+            engine.hold(uid, held[0], key) if held else engine.press(uid, bool(key), key)
+            seconds(engine, wait)
+            lines.append(text[before:].decode().split("\r\n")[:-1])
+        return lines
+
+    for kind, resistors in ("keypad-4x4", False), ("keypad-4x4", True), ("keypad-4x3", False):
+        parts, wires = {"k": (kind, {}), "m": ("button-matrix", {})}, [(pin, ("m", name)) for name, pin in MATRIX_PINS.items()]
+        for name in create_part(kind, "k").terminals():
+            if resistors and name[0] == "C":
+                parts["r" + name] = "resistor", {"ohms": 220}
+                wires += (KEYPAD_PINS[name], ("r" + name, "1")), (("r" + name, "2"), ("k", name))
+            else:
+                wires.append((KEYPAD_PINS[name], ("k", name)))
+        engine, text = bench(parts, wires), bytearray()
+        engine.on("serial_tx", lambda byte, text=text, **_: text.append(byte))
+        loaded(engine, "keypad")
+        seconds(engine, .3)
+        assert text.decode() == "ready\r\n", "Nobody pressed a key"
+        for keys in engine.parts["k"].KEYS:
+            for key in keys:
+                assert said(engine, text, ("k", key), ("k", "")) == [["+" + key], ["-" + key]], (kind, key, text[-40:])
+        for number in range(1, 17):
+            assert said(engine, text, ("m", f"S{number}"), ("m", "")) == [[f"S {number}"], ["S"]], (number, text[-40:])
+        # Three corners of a rectangle join the fourth, as there are no diodes: with 1, 2 and 4 the 5 seems to be down.
+        assert said(engine, text, ("k", "1", True), ("k", "2", True), ("k", "4", True)) == [["+1"], ["+2"], ["+4", "+5"]], text[-60:]
+        assert engine.parts["k"].state() == {"down": ("1", "2", "4"), "held": ("1", "2", "4")}
+        assert said(engine, text, ("k", "2"), ("k", "")) == [[], ["-2", "-5"]], "A press takes a held key over"
+        assert said(engine, text, ("m", "S1", True), ("m", "S16", True), ("m", "S6")) == [["S 1"], ["S 1 16"], ["S 1 6 16"]]
+        assert not engine.stress_alerts and not any(part.broken for part in engine.parts.values())
+        engine.set_live(False)
+        engine.reset()
+        assert not any(engine.parts[uid].down for uid in "km"), "A stop lets every key up"
+        engine.parts["k"].press(True, "5")
+        assert not engine.parts["k"].down, "Keys only work while the circuit runs"
+
+    # An ESP32 answers a read between its own pins by itself, so it hears which ones a key joins, and never its own level.
+    class Link:
+        def join(self, _uid, groups):
+            self.groups = list(groups)
+            return True
+
+    row, column, flag = 1 << 14, 1 << 33, 1 << 24
+    for resistor, rest in (None, 2), ("3V3", 1), ("GND", 0):
+        pull = {"r": ("resistor", {"ohms": 10_000})} if resistor else {}
+        engine = bench({"k": ("keypad-4x4", {}), **pull}, [(14, ("k", "R2")), (33, ("k", "C2")), *([(14, ("r", "1")), (("r", "2"), (MCU, resistor))] if pull else [])],
+                       {MCU: "esp32"})
+        engine.air = Link()
+        settle(engine, .1)
+        clock = iter(range(engine.test_clock, 10 ** 12, 2_000_000))
+        next(clock)
+        for key, joins in ("", False), ("4", False), ("5", True), ("", False):
+            engine.parts["k"].set_key(key)
+            engine.apply_esp_gpio(next(clock), column, 0, row, 0, {})  # the column is LOW and the row has its pull-up
+            high, low, _ = engine.esp_inputs()
+            assert high & flag and engine.air.groups == ([(row | column, rest)] if joins else []), (key, engine.air.groups)
+            seen = 2 if high & row and low & row or not (high | low) & row else int(bool(high & row))
+            assert seen == (rest if joins else 1 if rest == 2 else seen), (resistor, key, seen)
+    engine = bench({"b": ("button", {})}, [(14, ("b", "P")), (("b", "C"), G)], {MCU: "esp32"})
+    assert not engine.esp_inputs()[0] & flag, "A button to ground needs none of this"
+
+    # A key carries what flows through it, and stands no more than its foil.
+    for ohms, broken in (330, False), (47, True):
+        engine = bench({"k": ("keypad-4x4", {}), "r": ("resistor", {"ohms": ohms, "watts": 2.0}), "p": ("dc-supply", {"voltage": 5.0, "current": 2.0})},
+                       [(("p", "V+"), ("k", "R1")), (("k", "C1"), ("r", "1")), (("r", "2"), ("p", "GND"))])
+        engine.parts["k"].press(True, "2")
+        settle(engine, .01)
+        assert volts(engine, "r", "1") < .1, "Another key joins other pins"
+        engine.parts["k"].press(True, "1")
+        settle(engine, .01)
+        assert near(engine.measure().edge(("k", "R1", "C1")).mean(), 5 / ohms, .02) and volts(engine, "r", "1") > 4.9
+        settle(engine, 6)
+        assert engine.parts["k"].broken == broken, (ohms, engine.stress_alerts)
+        assert volts(engine, "r", "1") > 4.9 or broken
+
+
 def test_probes():
     engine = bench({"t": ("tmp36", {"celsius": 25.0}), "s": ("soil", {"moisture": 0.0})}, [*powered("t"), *powered("s"), (18, ("t", "OUT")), (19, ("s", "SIG"))])
     assert near(engine.hub.pin_voltage(18), .75)

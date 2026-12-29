@@ -18,7 +18,7 @@ CROSSING, OVER_PART, BACKWARDS, TURNED = 260, 220, 160, 60
 VARIANTS = (3, 45), (3, 75), (1.5, 45), (1.5, 75), (6, 60)  # how much more a signal counts than power, and the room between two parts
 TRIED = 70  # places whose crossings are counted, the best ones by the length of their wires
 UPRIGHT = LcdItem, DialItem, MultimeterItem  # a turned display cannot be read
-SCREENS = "oled", "tft-gmt130", "seven-segment-clock", "ir-remote", "keypad"
+SCREENS = "oled", "tft-gmt130", "seven-segment-clock", "ir-remote", "keypad-4x3", "keypad-4x4", "button-matrix"
 
 
 def _cross(first, second) -> bool:
