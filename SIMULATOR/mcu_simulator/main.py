@@ -100,10 +100,10 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--board", choices=(*CHIP_BOARDS, *ESP_BOARDS, *ESP_BOARD_ALIASES), default="uno",
                         help="board to place at launch (default: uno)")
     parser.add_argument("file", nargs="?",
-                        help="sketch folder, .ino or .mcusim to open, or built firmware or an ESP32 flash image")
+                        help="sketch folder, .ino, .c, main.py or .mcusim to open, or built firmware or an ESP32 flash image")
     options = parser.parse_args(argv[1:])
     path = Path(options.file).resolve() if options.file else None
-    sketch = path is not None and (path.is_dir() or path.suffix.lower() in (".ino", ".pde", ".mcusim"))
+    sketch = path is not None and (path.is_dir() or path.suffix.lower() in (".ino", ".pde", ".c", ".py", ".mcusim"))
     firmware = None if sketch else options.file
     board = ESP_BOARD_ALIASES.get(options.board, options.board)
 

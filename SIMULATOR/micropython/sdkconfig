@@ -1,0 +1,2 @@
+# With four data lines, the emulator loses the first byte of everything that a program reads from flash.
+CONFIG_ESPTOOLPY_FLASHMODE_DIO=y

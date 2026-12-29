@@ -15,10 +15,11 @@ from main.core.cloud_sketch_service import LINK_NAME
 from main.core.constants import PROJECT_BUILD_CACHE_DIR, is_application_codebase_dir
 from main.core.ghost_sketch import sketch_name_problem
 from main.core.simulator_link import find_simulator, note_saves
-from main.core.sketch_project import arduino_entrypoints, defines_asm_main, defines_c_main
+from main.core.sketch_project import arduino_entrypoints, defines_asm_main, defines_c_main, read_entry
 from src.modules.platform_runtime import app_cache_dir
 
 ENTRY_EXTENSIONS = (".ino", ".pde")
+C_MAIN, PYTHON, PYTHON_MAIN = ".c", ".py", "main.py"  # the main file of a sketch in plain C, and of one in MicroPython
 SOURCE_EXTENSIONS = (".c", ".cpp", ".S", ".h", ".hpp", ".hh", ".tpp", ".ipp", ".inc")
 NOTE_EXTENSIONS = (".md", ".txt", ".html", ".css", ".js")
 WEB_BUNDLE_EXTENSIONS = (*WEB_EXTENSIONS, ".htm")
@@ -33,21 +34,31 @@ WINDOWS_DEVICES = {"CON", "PRN", "AUX", "NUL", "CONIN$", "CONOUT$",
 @dataclass(frozen=True)
 class Sketch:
     text: str
-    name: str = "Blink.ino"
+    name: str = "Blink.ino"  # the main file, called as the sketch itself, or main.py
     files: dict[str, str] = field(default_factory=dict)
+    title: str = ""  # the name of a MicroPython sketch, which its main file cannot tell
 
     def __post_init__(self):
-        if (not isinstance(self.text, str) or not isinstance(self.name, str)
-                or Path(self.name).suffix not in ENTRY_EXTENSIONS or sketch_name_problem(Path(self.name).stem)
-                or not _file_name(self.name) or not isinstance(self.files, dict)):
-            raise ValueError("Invalid Arduino sketch entry point.")
+        if (not isinstance(self.text, str) or not isinstance(self.name, str) or not isinstance(self.title, str)
+                or not (Path(self.name).suffix in (*ENTRY_EXTENSIONS, C_MAIN) or self.name == PYTHON_MAIN)
+                or sketch_name_problem(self.label) or not _file_name(self.name) or not isinstance(self.files, dict)):
+            raise ValueError("Invalid sketch entry point.")
         seen = {self.name.casefold()}
         for name, source in self.files.items():
             if not isinstance(name, str) or not isinstance(source, str):
-                raise ValueError("Invalid Arduino companion source.")
-            if not belongs(name) or name.casefold() in seen:
-                raise ValueError(f"Invalid or duplicate Arduino companion source: {name}")
+                raise ValueError("Invalid companion source.")
+            if not belongs(name, self.is_python) or name.casefold() in seen:
+                raise ValueError(f"Invalid or duplicate companion source: {name}")
             seen.add(name.casefold())
+
+    @property
+    def is_python(self) -> bool:
+        return self.name == PYTHON_MAIN
+
+    @property
+    def label(self) -> str:
+        """The name of the sketch and of its folder."""
+        return self.title if self.is_python and self.title else Path(self.name).stem
 
     def all(self) -> dict[str, str]:
         return {self.name: self.text, **self.files}
@@ -76,7 +87,7 @@ class Sketch:
         return found
 
     def stage(self, root: Path) -> Path:
-        folder = root / Path(self.name).stem
+        folder = root / self.label
         folder.mkdir()
         for name, text in self.all().items():
             path = folder / name
@@ -85,11 +96,14 @@ class Sketch:
         return folder
 
 
-def belongs(name: str) -> bool:
-    """Whether a sketch keeps a file at this path: MCU Flasher's root files, code under src and web files in data."""
+def belongs(name: str, python: bool = False) -> bool:
+    """Whether a sketch keeps a file at this path: MCU Flasher's root files, code under src and web files in data.
+    A MicroPython sketch has its modules beside main.py, and no C or C++."""
     parts, suffix = name.split("/"), Path(name).suffix
     if not all(map(_file_name, parts)):
         return False
+    if python:
+        return is_web_bundle_file(name) or len(parts) == 1 and (suffix == PYTHON or suffix.lower() in NOTE_EXTENSIONS)
     if len(parts) == 1:
         return suffix in (*ENTRY_EXTENSIONS, *SOURCE_EXTENSIONS) or suffix.lower() in NOTE_EXTENSIONS
     return parts[0] == "src" and suffix in SOURCE_EXTENSIONS or is_web_bundle_file(name)
@@ -110,6 +124,20 @@ def _text(payload: bytes) -> str:
     return payload.decode("utf-8-sig").replace("\r\n", "\n").replace("\r", "\n")
 
 
+def find_entry(root: Path) -> str | None:
+    """The main file of a sketch folder, in the order that MCU Flasher looks for it."""
+    for suffix in ENTRY_EXTENSIONS:
+        if (root / (root.name + suffix)).is_file():
+            return root.name + suffix
+    named = root / (root.name + C_MAIN)
+    try:
+        if named.is_file() and defines_c_main(read_entry(named)):
+            return named.name
+        return PYTHON_MAIN if (root / PYTHON_MAIN).is_file() and not any(root.glob("*.ino")) else None
+    except (OSError, ValueError):
+        return None
+
+
 class SketchFolder:
     """A sketch folder, with the content every file had when it was last read or written here."""
 
@@ -123,9 +151,9 @@ class SketchFolder:
     def open(cls, path: Path) -> "SketchFolder":
         path = path.resolve(strict=True)
         root = path if path.is_dir() else path.parent
-        entry = next((root.name + suffix for suffix in ENTRY_EXTENSIONS if (root / (root.name + suffix)).is_file()), None)
-        if entry is None or path.is_file() and path.suffix not in (*ENTRY_EXTENSIONS, CIRCUIT):
-            raise ValueError("Choose an Arduino .ino file or a folder containing its matching sketch.")
+        entry = find_entry(root)
+        if entry is None or path.is_file() and path.suffix not in (*ENTRY_EXTENSIONS, C_MAIN, PYTHON, CIRCUIT):
+            raise ValueError("Choose a sketch folder, or the main file in it: a .ino or .c with the folder's name, or main.py.")
         folder = cls(root, entry)
         folder.read()
         return folder
@@ -134,14 +162,20 @@ class SketchFolder:
     def create(cls, parent: Path, name: str, sketch: Sketch) -> "SketchFolder":
         """Give a sketch its own folder. A taken name becomes "name (1)", "name (2)" and so on, as in MCU Flasher."""
         root = _free_folder(parent, name)
-        folder = cls(root, f"{root.name}.ino")
-        folder.write(replace(sketch, name=folder.entry))
+        folder = cls(root, PYTHON_MAIN if sketch.is_python else
+                     root.name + (C_MAIN if Path(sketch.name).suffix == C_MAIN else ".ino"))
+        folder.write(replace(sketch, name=folder.entry, title=folder.title))
         return folder
+
+    @property
+    def title(self) -> str:
+        """The name that a MicroPython sketch has from its folder. Any other has it from its main file."""
+        return self.root.name if self.entry == PYTHON_MAIN else ""
 
     @property
     def circuit(self) -> Path:
         """A circuit beside the sketch, as the cloud keeps it and older versions saved it."""
-        return self.root / f"{Path(self.entry).stem}{CIRCUIT}"
+        return self.root / f"{self.title or Path(self.entry).stem}{CIRCUIT}"
 
     def _paths(self) -> dict[str, Path]:
         src, web = self.root / "src", self.root / WEB_FOLDER
@@ -149,7 +183,7 @@ class SketchFolder:
                  *(src.rglob("*") if src.is_dir() and not src.is_symlink() else ())]
         named = {path.relative_to(self.root).as_posix(): path for path in sorted(found)}
         return {name: path for name, path in named.items()
-                if not path.name.startswith(".") and belongs(name) and path.is_file() and not path.is_symlink()
+                if not path.name.startswith(".") and belongs(name, self.entry == PYTHON_MAIN) and path.is_file() and not path.is_symlink()
                 and not is_app_instruction_note(path)}
 
     def _signature(self, paths) -> dict:
@@ -166,7 +200,7 @@ class SketchFolder:
             if len(payload) > remaining:
                 if name in optional:
                     continue  # A note or page too large for the editor stays on disk as it is.
-                raise ValueError("The Arduino sketch sources exceed the 2 MiB project limit.")
+                raise ValueError("The sketch sources exceed the 2 MiB project limit.")
             try:
                 payload.decode("utf-8-sig")
             except UnicodeDecodeError:
@@ -184,8 +218,8 @@ class SketchFolder:
     def sketch(self) -> Sketch:
         texts = self.texts()
         if self.entry not in texts:
-            raise ValueError("The Arduino sketch entry point could not be read.")
-        return Sketch(texts.pop(self.entry), self.entry, texts)
+            raise ValueError("The sketch entry point could not be read.")
+        return Sketch(texts.pop(self.entry), self.entry, texts, self.title)
 
     def unsaved(self, sketch: Sketch) -> bool:
         return self.texts() != sketch.all()
@@ -221,7 +255,7 @@ class SketchFolder:
         for files in (keep, take):
             files = {name: text for name, text in files.items() if text is not None}
             text = files.pop(mine.name, mine.text)  # The main sketch never closes under the person editing it.
-            results.append(Sketch(text, mine.name, files))
+            results.append(Sketch(text, mine.name, files, mine.title))
         return *results, both
 
     def write(self, sketch: Sketch) -> None:
@@ -270,11 +304,21 @@ class SketchFolder:
         self.disk.pop(name, None)
         self._stamp = self._signature(self._paths())
 
+    def become(self, sketch: Sketch) -> None:
+        """Take an empty sketch in another language, whose main file is another one."""
+        old, self.entry = self.entry, PYTHON_MAIN if sketch.is_python else self.root.name + Path(sketch.name).suffix
+        if self.entry != old:
+            note_saves(self.root, {old: None})
+            (self.root / old).unlink(missing_ok=True)
+            self.disk.pop(old, None)
+        self.write(replace(sketch, name=self.entry, title=self.title))
+
     def rename_folder(self, name: str) -> None:
         """Give the sketch another name: its folder and its main file."""
         if problem := sketch_name_problem(name):
             raise ValueError(problem)
-        target, entry = self.root.with_name(name), name + Path(self.entry).suffix
+        target = self.root.with_name(name)
+        entry = self.entry if self.entry == PYTHON_MAIN else name + Path(self.entry).suffix
         if target.exists() and not target.samefile(self.root):
             raise ValueError(f"{name} already exists. Choose another name.")
         if entry.casefold() != self.entry.casefold() and (self.root / entry).exists():
@@ -327,8 +371,8 @@ class ProjectFolder:
     def names(self) -> list[str]:
         """The sketches in the project, whether a board runs them or not."""
         places = (self.root / SKETCHES).iterdir() if (self.root / SKETCHES).is_dir() else ()
-        return sorted((place.name for place in places if not place.is_symlink() and any(
-            (place / (place.name + suffix)).is_file() for suffix in ENTRY_EXTENSIONS)), key=str.casefold)
+        return sorted((place.name for place in places if not place.is_symlink() and place.is_dir() and find_entry(place)),
+                      key=str.casefold)
 
     def sketch_folder(self, name: str) -> SketchFolder:
         if not isinstance(name, str) or not _file_name(name) or (self.root / SKETCHES / name).is_symlink():
@@ -338,7 +382,7 @@ class ProjectFolder:
     def add(self, sketch: Sketch, origin: SketchFolder | None = None) -> SketchFolder:
         """Give a sketch its own folder here. One that was copied from ``origin`` keeps that folder's other files."""
         (self.root / SKETCHES).mkdir(exist_ok=True)
-        folder = SketchFolder.create(self.root / SKETCHES, Path(sketch.name).stem, sketch)
+        folder = SketchFolder.create(self.root / SKETCHES, sketch.label, sketch)
         if origin is not None and origin.root.is_dir():
             for place, folders, files in os.walk(origin.root):
                 here = Path(place).relative_to(origin.root)
@@ -356,7 +400,7 @@ class ProjectFolder:
             if keys.is_file():  # still sealed for this computer
                 secret_keys.local_path(folder.root).parent.mkdir(parents=True, exist_ok=True)
                 shutil.copy2(keys, secret_keys.local_path(folder.root))
-            if folder.entry == origin.entry and (origin.root / LINK_NAME).is_file():
+            if (folder.root.name, folder.entry) == (origin.root.name, origin.entry) and (origin.root / LINK_NAME).is_file():
                 shutil.copy2(origin.root / LINK_NAME, folder.root / LINK_NAME)  # it pushes and pulls from here too
         return folder
 

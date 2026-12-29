@@ -27,6 +27,10 @@ SERVERS = re.compile(r"\b(?:AsyncWebServer|WebServer(?:Secure)?|PsychicHttpServe
 DECLARED = re.compile(r"\b\w*Server(?:Secure)?\s+(\w+\s*[({][^;]*);")
 PORT = re.compile(r"\b\w+\s*[({]\s*(\d{1,5})\b")
 RAW_SERVER = re.compile(r"\b(?:WiFi|Network)Server\b")
+# A server in MicroPython: a socket that listens, asyncio's own, or one of the usual libraries.
+PYTHON_SERVER = re.compile(r"\.listen\s*\(|\bstart_server\s*\(|^\s*(?:from|import)\s+(?:microdot|picoweb|tinyweb|MicroWebSrv2?)\b", re.M)
+PYTHON_PORT = re.compile(r"(?:\bbind\s*\(\s*\(|\bgetaddrinfo\s*\(|\bstart_server\s*\([^,]+,)\s*[^,()]*,\s*(\d{1,5})\b|\bport\s*=\s*(\d{1,5})\b")
+_PYTHON_COMMENT = re.compile(r"^\s*#.*$", re.M)
 
 
 @lru_cache(maxsize=64)
@@ -55,15 +59,24 @@ def html_pages(sketch) -> tuple:
     return (*found, *((Path(name), page) for name, text in files.items() if not is_web_bundle_file(name) for page in _pages_of(name, text)))
 
 
+def _python(sketch) -> list[str]:
+    return [_PYTHON_COMMENT.sub("", text) for name, text in sketch.all().items() if name.endswith(".py")]
+
+
 def server_ports(sketch) -> tuple[int, ...]:
     """The ports that a sketch names for its servers."""
-    found = (int(port) for name, text in sketch.all().items() if not is_web_bundle_file(name)
-             for line in DECLARED.findall(_code(text)) for port in PORT.findall(line))
+    if sketch.is_python:
+        found = (int(port) for text in _python(sketch) for ports in PYTHON_PORT.findall(text) for port in ports if port)
+    else:
+        found = (int(port) for name, text in sketch.all().items() if not is_web_bundle_file(name)
+                 for line in DECLARED.findall(_code(text)) for port in PORT.findall(line))
     return tuple(dict.fromkeys(port for port in found if 0 < port < 65536))
 
 
 def is_web_app(sketch) -> bool:
     """Whether somebody works on a page that the board shows: it has a web server, or HTML of its own."""
+    if sketch.is_python:
+        return any(map(PYTHON_SERVER.search, _python(sketch))) and bool(html_pages(sketch) or server_ports(sketch))
     code = [_code(text) for name, text in sketch.all().items() if not is_web_bundle_file(name)]
     pages = html_pages(sketch)
     return any(map(SERVERS.search, code)) or any(is_web_bundle_file(path.as_posix()) for path, _ in pages) or (

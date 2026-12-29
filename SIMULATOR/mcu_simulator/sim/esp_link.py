@@ -28,9 +28,12 @@ NOT_FOUND, REFUSED, LOST, LEFT = 201, 202, 200, 8  # the reasons of ESP-IDF for 
 
 
 @cache
-def linker_options() -> str:
-    """The linker options that send each radio function to its __wrap_ version in link.c."""
+def linker_options(micropython: bool = False) -> str:
+    """The linker options that send each radio function to its __wrap_ version in link.c, and those that MicroPython's
+    firmware calls to the ones in micropython.c."""
     text = SOURCE.read_text(encoding="utf-8")
+    if micropython:
+        text += SOURCE.with_name("micropython.c").read_text(encoding="utf-8")
     names = set(re.findall(r"\b__wrap_([a-z]\w*)\s*\(", text)) - {"esp_wifi_get_", "esp_wifi_set_", "esp_wifi_"}
     names |= {f"esp_wifi_{name}" for name in re.findall(r"^ACCEPT\((\w+)", text, re.M)}
     names |= {name for pair in re.findall(r"^SPI_NUMBER\((\w+), (\w+)", text, re.M) for name in pair}
@@ -159,6 +162,7 @@ class Radio:
         self.ap_mac, self.bluetooth_mac = (self.mac[:5] + bytes([self.mac[5] + more]) for more in (1, 2))
         self.network = self.access_point = self.device = None
         self.queue, self.flying, self.buffers, self.sent, self._start = deque(), 0, 0, 0, 0
+        self._text = b""  # the start of a long text for an I2C part
         self._arrived, self._leaving, self._sock = bytearray(), bytearray(), None
         self._server = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
         self._server.bind(("127.0.0.1", 0))
@@ -196,6 +200,7 @@ class Radio:
         """The board starts from the beginning, so everything it took part in ends."""
         self.queue.clear()
         self.flying = self.buffers = self.sent = 0
+        self._text = b""
         self._joining += 1
         if self.network:
             self.network.leave(self)
@@ -263,9 +268,12 @@ class Radio:
         elif kind == HCI:
             if self.device:
                 self.device.command(data)
+        elif kind == I2C and argument:  # more of the same follows
+            self._text += data[6:]
         elif kind == I2C:
             sda, scl, address, wanted = struct.unpack("<bbHH", data[:6])
-            answer = self.air.i2c(self.uid, sda, scl, address, data[6:], wanted)
+            text, self._text = self._text + data[6:], b""
+            answer = self.air.i2c(self.uid, sda, scl, address, text, wanted)
             self.send(I2C, answer is None, answer or b"")
         elif kind == SPI:
             miso, runs, at = None, [], 0

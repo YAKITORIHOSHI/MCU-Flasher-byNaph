@@ -20,6 +20,18 @@ def _tool() -> Path | None:
     return next(iter(found), None)
 
 
+def web_files(texts: dict[str, str], folder: Path | None) -> dict[str, bytes]:
+    """The sketch's data folder for a board with MicroPython, by the paths there: the open files and those on disk."""
+    found = {}
+    if folder is not None and (folder / WEB_FOLDER).is_dir():
+        for path in sorted((folder / WEB_FOLDER).rglob("*")):
+            name = path.relative_to(folder)
+            if path.is_file() and not any(part.startswith(".") for part in name.parts):
+                found[name.as_posix()] = path.read_bytes()
+    found.update({name: text.encode("utf-8") for name, text in texts.items() if name.startswith(WEB_FOLDER + "/")})
+    return found
+
+
 def add_web_bundle(firmware: Path, texts: dict[str, str], folder: Path | None) -> str:
     """Write the pages into a merged firmware file, and say in words how that went, or nothing without any pages.
 

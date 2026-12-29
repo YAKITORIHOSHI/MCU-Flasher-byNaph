@@ -31,7 +31,7 @@ except ImportError:  # e.g. a Windows runtime from before the simulator needed i
 
 MONACO = Path(__file__).resolve().parents[3] / "src" / "editor"
 LANGUAGES = {".md": "markdown", ".html": "html", ".htm": "html", ".css": "css", ".js": "javascript",
-             ".json": "json", ".txt": "plaintext"}
+             ".json": "json", ".txt": "plaintext", ".py": "python"}
 PAIRS = {"(": ")", "[": "]", "{": "}", '"': '"', "'": "'"}
 _ids = count(1)
 

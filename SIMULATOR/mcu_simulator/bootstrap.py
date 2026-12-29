@@ -15,10 +15,13 @@ Arduino CLI         Private copy, MCU Flasher's copy, or on PATH. On Linux with
                     pyserial for the ESP32 compiler's own scripts
 Uno compiler        Arduino AVR Boards from the bundled index, and a pinned Servo zip
 ATtiny compiler     A pinned ATTinyCore archive. It uses the Uno compiler's avr-gcc
-micro:bit compiler  A pinned archive of Arduino's nRF5 core and one of the xPack ARM compiler
+micro:bit compiler  A pinned archive of Arduino's nRF5 core and one of the xPack ARM compiler, and
+                    the micro:bit's own runtime from ``prebuilt/microbit.zip``
 ESP32 compiler      Espressif's core from the bundled index. The window asks first
 Menu entries        the applications menu, or the Start menu
 ==================  ===============================================================
+
+MicroPython needs no setup: the app reads it from ``prebuilt/micropython.zip`` and ``prebuilt/microbit.zip``.
 
 Setup verifies the checksums of the tool archives it downloads directly. The start has two steps,
 because the setup window itself needs Qt.
@@ -158,6 +161,7 @@ AVR_CORE, ESP32_CORE = "arduino:avr@1.8.8", "esp32:esp32@3.0.7"
 ESP32_INDEX = "https://espressif.github.io/arduino-esp32/package_esp32_index.json"
 QEMU = SIMULATOR / "prebuilt" / f"qemu-{host.TAG}.zip"
 NATIVE_CORES = SIMULATOR / "prebuilt"
+MICROBIT_RUNTIME = SIMULATOR / "prebuilt" / "microbit.zip"
 # Everything the simulator imports from its Python packages.
 PROBE = ("from PySide6 import QtNetwork, QtSvg, QtSvgWidgets, QtWebChannel, QtWebEngineCore, QtWebEngineWidgets, QtWidgets; "
          "import psutil, requests, serial, PySide6; "  # serial and AESGCM: MCU Flasher's code for projects and Secret Keys
@@ -866,6 +870,16 @@ def prepare_microbit(report: Report) -> None:
         if host.microbit_core() is None:
             report.log("micro:bit compiler: it does not start on this computer", "warn")
             return
+    folder = host.avr_data() / "packages" / "dal"
+    note = folder / "archive.sha256"
+    if not MICROBIT_RUNTIME.is_file():
+        raise SetupError(f"{MICROBIT_RUNTIME} is missing. Keep the complete application folder together.")
+    digest = hashlib.sha256(MICROBIT_RUNTIME.read_bytes()).hexdigest()
+    if not (note.is_file() and note.read_text("utf-8") == digest and host.microbit_runtime()):
+        with TemporaryDirectory(prefix="microbit-", dir=RUNTIME) as work:
+            unpack(MICROBIT_RUNTIME, Path(work))
+            (Path(work) / "dal" / note.name).write_text(digest, encoding="utf-8")
+            publish(Path(work) / "dal", folder)
     report.log("micro:bit compiler: ready", "ok")
 
 

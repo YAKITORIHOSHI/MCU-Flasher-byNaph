@@ -56,6 +56,7 @@
 <script>window.MonacoEnvironment = { globalAPI: true };</script>
 <script src="qwebchannel.js"></script>
 <script src="bundle.js"></script>
+<script src="python_language.js"></script>
 <script src="web_languages.js"></script>
 <script>
 "use strict";
@@ -246,7 +247,11 @@
         "": "text", "identifier": "text", "delimiter": "text", "comment": "comment", "string": "literal", "number": "literal", "number.hex": "literal",
         "keyword.directive": "directive", "string.include.identifier": "literal", "keyword": "type",
         "tag": "type", "attribute.name": "function", "attribute.value": "literal", "metatag": "directive",
-        "sim.type": "type", "sim.control": "control", "sim.literal": "literal", "sim.function": "function"
+        "sim.type": "type", "sim.control": "control", "sim.literal": "literal", "sim.function": "function",
+        "keyword.control.python": "control", "constant.language.python": "literal", "variable.language.python": "type",
+        "support.function.python": "function", "entity.name.function.python": "function", "function.call.python": "function",
+        "entity.name.class.python": "type", "type.python": "type", "constant.python": "literal", "namespace.python": "type",
+        "decorator.python": "directive", "magic.python": "literal", "string.escape.python": "literal"
       }).map(([token, ink]) => ({token, foreground: inks[ink].slice(1)}));
       monaco.editor.defineTheme("simulator", {base: dark ? "vs-dark" : "vs", inherit: true, rules, colors});
       monaco.editor.setTheme("simulator");

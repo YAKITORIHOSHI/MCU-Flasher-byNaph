@@ -1,4 +1,4 @@
-"""Edit and compile an Arduino sketch for a simulated board."""
+"""Edit and compile the sketch of a simulated board, in the languages that the board takes."""
 
 from __future__ import annotations
 
@@ -23,19 +23,28 @@ from gui import theme
 from gui.board_tabs import BoardTabs
 from gui.build_cache import Firmware, Workspace
 from gui.code_editor import CodeEditor
-from gui.sketch_project import ENTRY_EXTENSIONS, BoardSketch, Sketch, is_web_bundle_file
-from gui.web_bundle import add_web_bundle
+from gui.languages import ARDUINO, C, MICROBIT_CPP, Language, language_of, languages, names
+from gui.sketch_project import C_MAIN, ENTRY_EXTENSIONS, PYTHON, PYTHON_MAIN, BoardSketch, Sketch, is_web_bundle_file
+from gui.web_bundle import add_web_bundle, web_files
 from main.core import secret_keys
 from main.core.file_utils import ORGANIZED_FOLDERS, WEB_FOLDER, get_sketch_files_fast, is_app_instruction_note
-from main.core.sketch_project import duplicate_main_message
+from main.core.sketch_project import duplicate_main_message, python_source_tree
 from main.qt.combo_popup import GlassMenu
 from main.qt.icons import icon
-from sim import esp_link, host
+from sim import esp_link, host, micropython
 from sim.boards import CHIP_BOARDS
 from sim.esp32 import ESP_BOARDS
+from sim.firmware import FirmwareError
 from sim.power import ATTINYS, MICROBITS
 
-EMPTY_SKETCH = "void setup() {\n}\n\nvoid loop() {\n}\n"
+EMPTY_SKETCH = ARDUINO.empty
+
+
+def new_sketch(language: Language, name: str) -> Sketch:
+    """An empty sketch called ``name``."""
+    if language.main == PYTHON_MAIN:
+        return Sketch(language.empty, PYTHON_MAIN, title=name)
+    return Sketch(language.empty, name + language.main)
 
 
 def empty_sketch(board_key, taken=()) -> Sketch:
@@ -56,6 +65,11 @@ MICROBIT_LINK = "-mcpu={build.mcu} -mthumb -Wl,--cref -Wl,--check-sections -Wl,-
 @dataclass(frozen=True)
 class _CompileSource(Sketch):
     key_digest: str | None = ""
+
+
+    @classmethod
+    def of(cls, sketch: Sketch, key_digest) -> "_CompileSource":
+        return cls(sketch.text, sketch.name, sketch.files, sketch.title, key_digest)
 
 
 @dataclass(frozen=True)
@@ -95,9 +109,12 @@ ICON_NAMES = {".ino": "ino", ".pde": "ino", ".c": "cpp", ".cpp": "cpp", ".h": "h
 NEW_FILE_TYPES = (".h", ".cpp", ".ino", ".hpp", ".c", ".S", ".txt", ".md", ".html", ".css", ".js")
 
 
-def _file_home(name: str) -> str:
-    """Where a new file goes: each kind of source in its own folder, as MCU Flasher keeps them."""
+def _file_home(name: str, python: bool = False) -> str:
+    """Where a new file goes: each kind of source in its own folder, as MCU Flasher keeps them. Python modules stay
+    beside main.py."""
     suffix = Path(name).suffix.lower()
+    if python and suffix == PYTHON:
+        return name
     folder = WEB_FOLDER if suffix in (".html", ".css", ".js") else ORGANIZED_FOLDERS.get(suffix)
     return f"{folder}/{name}" if folder else name
 
@@ -107,7 +124,6 @@ class SketchFiles(QWidget):
 
     edited = Signal()
     secret_keys_requested = Signal(object)
-    is_micropython = False  # for MCU Flasher's New file window
 
     def __init__(self, label, parent=None):
         super().__init__(parent)
@@ -115,7 +131,7 @@ class SketchFiles(QWidget):
         self.label = label
         self.folder = None      # the SketchFolder these files are saved in, if there is one
         self.origin = None      # the SketchFolder outside the project that they were copied from
-        self._name = "Blink.ino"
+        self._name, self._title = "Blink.ino", ""
         self._current = self._name
         self._texts = {self._name: ""}   # each file as it was opened
         self._editors = {}      # file -> (its editor, the text it showed when it was opened)
@@ -167,6 +183,11 @@ class SketchFiles(QWidget):
         return self._editors[self._current][0]
 
     @property
+    def is_micropython(self) -> bool:
+        """For MCU Flasher's New file window."""
+        return self._name == PYTHON_MAIN
+
+    @property
     def sketch_dir_path(self) -> Path | None:
         place = self.folder or self.origin
         return place.root if place is not None else None
@@ -180,7 +201,7 @@ class SketchFiles(QWidget):
 
     def sketch(self) -> Sketch:
         files = {name: self._file(name) for name in self._texts}
-        return Sketch(files.pop(self._name), self._name, files)
+        return Sketch(files.pop(self._name), self._name, files, self._title)
 
     def board_sketch(self) -> BoardSketch:
         return BoardSketch(self.sketch(), self.folder, self.origin)
@@ -188,6 +209,7 @@ class SketchFiles(QWidget):
     def open(self, sketch: Sketch, folder=None, origin=None) -> None:
         self.folder, self.origin = folder, origin
         self._name = self._current = sketch.name
+        self._title = sketch.title
         for name in tuple(self._editors):
             self._close(name)
         self._texts = sketch.all()
@@ -214,7 +236,7 @@ class SketchFiles(QWidget):
         new = lambda name: folder.entry if name == self._name else name
         self._texts = {new(name): text for name, text in self._texts.items()}
         self._editors = {new(name): row for name, row in self._editors.items()}
-        self._current, self._name, self.folder = new(self._current), folder.entry, folder
+        self._current, self._name, self._title, self.folder = new(self._current), folder.entry, folder.title, folder
         self._list_files()
 
     def _close(self, name) -> None:
@@ -325,7 +347,8 @@ class SketchFiles(QWidget):
     def _new_file(self) -> None:
         from main.qt.new_file_dialog import NewFileDialog
 
-        dialog = NewFileDialog(self, self.window(), extensions=NEW_FILE_TYPES)
+        dialog = NewFileDialog(self, self.window(), extensions=tuple(
+            kind for kind in NEW_FILE_TYPES if not (kind == ".ino" and self._name.endswith(C_MAIN))))
         dialog.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
         dialog.open()
 
@@ -336,7 +359,7 @@ class SketchFiles(QWidget):
         """The New file window's request. A sketch in a folder gets the file on disk at once, as in MCU Flasher."""
         if "/" in filename:
             return {"success": False, "error": "Enter a file name, not a folder."}
-        name = _file_home(filename.strip())
+        name = _file_home(filename.strip(), self.is_micropython)
         suffix = Path(name).suffix.lower()
         text = "#pragma once\n" if suffix in (".h", ".hpp") else f"# {Path(name).stem}\n" if suffix == ".md" else ""
         if self._taken(name):
@@ -361,7 +384,7 @@ class SketchFiles(QWidget):
             return "Enter a file name, not a folder."
         new = Path(old).with_name(filename).as_posix()
         if Path(new).suffix.lower() != Path(old).suffix.lower():
-            new = _file_home(filename)
+            new = _file_home(filename, self.is_micropython)
         if new == old:
             return ""
         if self._taken(new, but=old):
@@ -453,9 +476,11 @@ class ArduinoSketchPanel(QWidget):
     firmware_ready = Signal(str)
     compiling = Signal(bool)
     upload_requested = Signal()
+    named = Signal()  # the board has another sketch, or its sketch another name
 
     def __init__(self, parent=None, *, board_key="uno"):
         super().__init__(parent)
+        self.board_key = board_key
         self.board = ESP_BOARDS.get(board_key)
         self.attiny = board_key if board_key in ATTINYS else None
         self.microbit = board_key in MICROBITS
@@ -466,9 +491,18 @@ class ArduinoSketchPanel(QWidget):
         layout.setSpacing(8)
         self.sketch_button = SketchChoice()
         self.sketch_button.setToolTip("The sketch this board runs. Choose another, start a new one, or add a sketch project.")
-        layout.addWidget(self.sketch_button)
+        self.language_button = SketchChoice()
+        self.language_button.setToolTip("The language of this sketch. Another one starts a new sketch, and this one stays in "
+                                        "the project. An empty sketch simply changes to it.")
+        choices = QHBoxLayout()
+        choices.setSpacing(6)
+        choices.addWidget(self.sketch_button, 3)
+        choices.addWidget(self.language_button, 2)
+        layout.addLayout(choices)
         self.files = SketchFiles(self.board_name, self)
         self.files.refresh_theme()
+        if self.microbit:
+            self.files.edited.connect(self.show_language)
         layout.addWidget(self.files, 1)
 
         self.compile_button = QPushButton("Compile && Upload")
@@ -541,7 +575,7 @@ class ArduinoSketchPanel(QWidget):
     def current_code(self) -> _CompileSource:
         """The part of the sketch a build depends on."""
         source = self.files.sketch().code()
-        return _CompileSource(source.text, source.name, source.files, self._key_digest)
+        return _CompileSource.of(source, self._key_digest)
 
     def _read_build_keys(self, source: Sketch) -> tuple[dict, str]:
         try:
@@ -576,9 +610,18 @@ class ArduinoSketchPanel(QWidget):
         self.show_name()
 
     def show_name(self) -> None:
-        name = Path(self.files.sketch().name).stem
-        self.sketch_button.setText(name)
-        self.sketch_button.setAccessibleName(f"Sketch of the {self.board_name}: {name}")
+        sketch = self.files.sketch()
+        self.sketch_button.setText(sketch.label)
+        self.sketch_button.setAccessibleName(f"Sketch of the {self.board_name}: {sketch.label}")
+        self.show_language()
+        self.named.emit()
+
+    def show_language(self) -> None:
+        """A sketch for the micro:bit is in its own C++ as soon as it includes MicroBit.h."""
+        label = language_of(self.files.sketch(), self.board_key).label
+        if self.language_button.text() != label:
+            self.language_button.setText(label)
+            self.language_button.setAccessibleName(f"Language of the sketch on the {self.board_name}: {label}")
 
     def keep_build(self, path: str) -> BuiltSketch:
         storage, self._scratch = self._scratch, None
@@ -598,8 +641,17 @@ class ArduinoSketchPanel(QWidget):
         mains = source.mains()
         if not source.text.strip() or len(mains) > 1:
             self.console.setPlainText(duplicate_main_message(mains) if len(mains) > 1
-                                      else "Enter an Arduino sketch before compiling.")
+                                      else "Enter a sketch before compiling.")
             self._release()
+            return
+        language = language_of(source, self.board_key)
+        if language not in languages(self.board_key):
+            self.console.setPlainText(f"This sketch is written in {language.label}. The {self.board_name} takes "
+                                      f"{names(self.board_key)}.")
+            self._release()
+            return
+        if source.is_python:
+            self._build_python(source)
             return
         override = os.environ.get("MCU_SIM_ARDUINO_CLI")
         program = shutil.which(override) if override else host.arduino_cli()
@@ -619,7 +671,7 @@ class ArduinoSketchPanel(QWidget):
             self._release()
             return
         tiny = host.attiny_core() if self.attiny else None
-        nordic = host.microbit_core() if self.microbit else None
+        nordic = (host.microbit_runtime() if language is MICROBIT_CPP else host.microbit_core()) if self.microbit else None
         if self.attiny and tiny is None or self.microbit and nordic is None:
             self._append(f"The {'ATtiny' if self.attiny else 'micro:bit'} compiler is missing. {host.SETUP_HINT}\n")
             self._release()
@@ -653,7 +705,7 @@ class ArduinoSketchPanel(QWidget):
                 fqbn = f"ATTinyCore:avr:attinyx5:chip={self.attiny[-2:]},clock=16pll"
                 core, core_source, platforms = None, str(tiny), [tiny]
             elif nordic:
-                fqbn = "sandeepmistry:nRF5:BBCmicrobit:softdevice=none"
+                fqbn = "dal:dal:microbit" if language is MICROBIT_CPP else "sandeepmistry:nRF5:BBCmicrobit:softdevice=none"
                 core, core_source, platforms = None, str(nordic), [nordic]
             else:
                 fqbn = "arduino:avr:uno"
@@ -667,6 +719,9 @@ class ArduinoSketchPanel(QWidget):
             self._compile_source = source
             if self.board:  # the simulated radio is a part of the program
                 source = replace(source, files={**source.files, RADIO_FILE: esp_link.SOURCE.read_text(encoding="utf-8")})
+            elif language is C:  # Arduino CLI wants a .ino, and the main() of the .c takes the place of Arduino's own
+                source = replace(source, name=f"{source.label}.ino", text=f"// {source.name} has the main() of this sketch.\n",
+                                 files={**source.files, source.name: source.text})
             # Windows keeps a file while a stopped compiler still ends, so a leftover must not be an error.
             self._scratch = tempfile.TemporaryDirectory(prefix="mcu-sim-sketch-", ignore_cleanup_errors=True)
             root = Path(self._scratch.name)
@@ -729,8 +784,9 @@ class ArduinoSketchPanel(QWidget):
         if self.board:
             arguments.extend(("--build-property", f"build.extra_libs={esp_link.linker_options()}"))
         if nordic:
-            arguments.extend(("--build-property", f"compiler.path={host.arm_gcc().parent.as_posix()}/",
-                              "--build-property", f"compiler.ldflags={MICROBIT_LINK}"))
+            arguments.extend(("--build-property", f"compiler.path={host.arm_gcc().parent.as_posix()}/"))
+            if language is not MICROBIT_CPP:
+                arguments.extend(("--build-property", f"compiler.ldflags={MICROBIT_LINK}"))
         # Arduino CLI prefers an installed Servo to the one that ATTinyCore has for its own timers.
         own = [("--library", folder) for folder in sorted(tiny.glob("libraries/*"))
                if any((collection / folder.name).is_dir() for collection in collections)] if tiny else []
@@ -747,13 +803,54 @@ class ArduinoSketchPanel(QWidget):
             program = sys.executable
         self._process.start(program, arguments)
 
+    def _build_python(self, source: _CompileSource) -> None:
+        """Check a MicroPython sketch and put its files beside the board's firmware. The board compiles them itself."""
+        self._append(f"Checking the MicroPython sketch for {self.board_name}…\n")
+        try:
+            values, self._key_digest = self._read_build_keys(source)
+            self._compile_source = source = replace(source, key_digest=self._key_digest)
+            files = {name: text.encode("utf-8") for name, text in source.all().items() if name.endswith(PYTHON)}
+            for name, code in files.items():
+                python_source_tree(code, name)
+            if values and f"{secret_keys.MODULE}{PYTHON}" in files:
+                self._append(f"This sketch has its own {secret_keys.MODULE}.py, so Secret Keys were not added.\n")
+            elif values:
+                files[f"{secret_keys.MODULE}{PYTHON}"] = secret_keys.python_module(values).encode("utf-8")
+            pages = web_files(source.all(), self.files.sketch_dir_path)
+            if pages and self.microbit:
+                self._append("The micro:bit has no folders, so the files in data/ stay off it.\n")
+            elif pages:
+                files.update(pages)
+            chip = "microbit" if self.microbit else self.board.machine
+            image = micropython.build(chip, files)
+            # Windows keeps a file while a stopped program still ends, so a leftover must not be an error.
+            self._scratch = tempfile.TemporaryDirectory(prefix="mcu-sim-sketch-", ignore_cleanup_errors=True)
+            firmware = Path(self._scratch.name) / self._firmware_name()
+            firmware.write_bytes(image)
+        except (OSError, ValueError, RecursionError, secret_keys.SecretKeyError) as exc:
+            if isinstance(exc, ValueError) and self._key_digest == "":
+                self._key_digest = None
+            self._append(f"\n{exc}\n\nThe sketch did not get onto the board.\n")
+            self._release()
+            return
+        listed = ", ".join(f"{name} ({len(data)} bytes)" for name, data in sorted(files.items()) if "/" not in name)
+        self._append(f"\nMicroPython {micropython.VERSIONS.get(chip, micropython.ESP_VERSION)} runs on the board, with {listed}"
+                     f"{f' and {len(pages)} files in data/' if pages and not self.microbit else ''}.\n"
+                     "The Serial tab has its >>> prompt. Stop there ends main.py, and Restart starts it again.\n")
+        self.firmware_ready.emit(str(firmware))
+        self._release()
+
     def _add_web_bundle(self, firmware: Path) -> None:
         if self.board:
             folder = self.files.folder or self.files.origin
             self._append(add_web_bundle(firmware, self._compile_source.all(), folder.root if folder is not None else None))
 
     def _firmware_name(self) -> str:
-        return f"{self._compile_source.name}.{'merged.bin' if self.board else 'hex'}"
+        source = self._compile_source
+        if source.is_python:
+            return f"{source.label}.bin"
+        main = f"{source.label}.ino" if source.name.endswith(C_MAIN) else source.name
+        return f"{main}.{'merged.bin' if self.board else 'hex'}"
 
     def _append(self, text: str) -> None:
         cursor = self.console.textCursor()

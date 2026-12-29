@@ -41,7 +41,8 @@ def snapshot(scene: CircuitScene, sketches, chips=None) -> dict:
         sketch = sketches[MCU]
         data.update(sketch=sketch.text, sketch_name=sketch.name, sketch_files=sketch.files)
     else:
-        data["sketches"] = {uid: {"text": sketch.text, "name": sketch.name, "files": sketch.files}
+        data["sketches"] = {uid: {"text": sketch.text, "name": sketch.name, "files": sketch.files,
+                                  **({"title": sketch.title} if sketch.title else {})}
                             for uid, sketch in sketches.items() if uid in scene.boards}
     return data
 
@@ -264,7 +265,8 @@ def restore(data: dict) -> tuple[CircuitScene, Sketch | dict[str, Sketch | str |
         named = {uid: row["folder"] for uid, row in rows.items()
                  if data["version"] == PROJECT_VERSION and isinstance(row.get("folder"), str)}
         return scene, {uid: None if uid in linked else named[uid] if uid in named
-                       else Sketch(row.get("text"), row.get("name"), row.get("files", {})) for uid, row in rows.items()}
+                       else Sketch(row.get("text"), row.get("name"), row.get("files", {}), row.get("title", ""))
+                       for uid, row in rows.items()}
     if not isinstance(data.get("sketch"), str):
         raise ValueError("The project is missing its sketch.")
     sketch = Sketch(data["sketch"], data.get("sketch_name", "Blink.ino"), data.get("sketch_files", {}))

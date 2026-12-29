@@ -3,6 +3,7 @@
  * The emulator has the processor, but no radio and nothing on its buses. This file goes into each sketch that MCU
  * Simulator compiles for one, and the linker (--wrap, see sim/esp_link.py) sends the calls to those drivers here.
  * Everything above them is the real thing: the sketch, the Arduino libraries, lwIP, TLS and the Bluetooth host.
+ * The firmware of MicroPython has it too, through micropython.c beside it.
  *
  * Messages travel as frames of the emulator's network device to sim/esp_link.py, which must agree on every number
  * here. Its registers are those of Espressif's esp_eth driver for the same device (openeth). It never runs on a real chip.
@@ -21,11 +22,15 @@
 #include "esp_private/wifi.h"
 #include "esp_bt.h"
 #include "freertos/FreeRTOS.h"
+#include "freertos/idf_additions.h"
 #include "freertos/semphr.h"
 #include "freertos/task.h"
+#include "soc/gpio_reg.h"
+#include "soc/soc_caps.h"
+#ifdef ARDUINO
 #include "esp32-hal-i2c.h"
 #include "esp32-hal-spi.h"
-#include "soc/gpio_reg.h"
+#endif
 
 #if CONFIG_IDF_TARGET_ESP32
 #define BASE 0x3ff69000
@@ -48,7 +53,7 @@
 
 enum { ACK, HELLO, FRAME, SCAN, JOIN, LEAVE, AP, STATION, SIGNAL, HCI, BLUETOOTH, I2C, SPI };
 
-static SemaphoreHandle_t sending, receiving;
+static SemaphoreHandle_t sending, receiving, i2c_turn;
 static uint8_t *out, *in[BUFFERS];
 static int next_in;
 static uint8_t taken, told; /* frames received, and how many of them the simulator knows about */
@@ -109,7 +114,8 @@ static esp_err_t link_start(void)
     uint8_t *memory = heap_caps_calloc(BUFFERS + 1, BUFFER_SIZE, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
     sending = xSemaphoreCreateRecursiveMutex();
     receiving = xSemaphoreCreateRecursiveMutex();
-    if (!memory || !sending || !receiving) return ESP_ERR_NO_MEM;
+    i2c_turn = xSemaphoreCreateMutex();
+    if (!memory || !sending || !receiving || !i2c_turn) return ESP_ERR_NO_MEM;
     MODER = 0;
     PACKETLEN = BUFFER_SIZE;
     TX_BD_NUM = 1;
@@ -647,41 +653,32 @@ esp_power_level_t __wrap_esp_ble_tx_power_get(esp_ble_power_type_t type) { retur
 
 /* ---- I2C. A transfer waits for the answer of the part. ---- */
 
-static int8_t i2c_pins[SOC_I2C_NUM][2];
-static SemaphoreHandle_t i2c_turn;
+#define I2C_ROOM 1400 /* what one message carries */
 static volatile bool i2c_waits;
 static uint8_t i2c_status, *i2c_into;
 static size_t i2c_count;
 
-esp_err_t __real_i2cInit(uint8_t bus, int8_t sda, int8_t scl, uint32_t frequency);
-esp_err_t __wrap_i2cInit(uint8_t bus, int8_t sda, int8_t scl, uint32_t frequency)
-{
-    esp_err_t error = link_start();
-    if (error == ESP_OK) error = __real_i2cInit(bus, sda, scl, frequency);
-    if (error == ESP_OK) {
-        i2c_pins[bus][0] = sda;
-        i2c_pins[bus][1] = scl;
-        if (!i2c_turn) i2c_turn = xSemaphoreCreateMutex();
-    }
-    return error;
-}
-
-esp_err_t __wrap_i2cWriteReadNonStop(uint8_t bus, uint16_t address, const uint8_t *data, size_t size, uint8_t *into,
-                                     size_t wanted, uint32_t unused, size_t *count)
+/* Send bytes to an address and then read some. ``count`` tells how many came. A long text goes in several messages. */
+static esp_err_t i2c_talk(int8_t sda, int8_t scl, uint16_t address, const uint8_t *data, size_t size, uint8_t *into,
+                          size_t wanted, size_t *count)
 {
     if (count) *count = 0;
-    if (!i2cIsInit(bus) || !i2c_turn) return ESP_ERR_INVALID_STATE;
-    if (size > 1400 || wanted > 1400) return ESP_ERR_INVALID_SIZE;
-    uint8_t *message = malloc(6 + size);
+    if (!out) return ESP_ERR_INVALID_STATE;
+    if (wanted > I2C_ROOM) return ESP_ERR_INVALID_SIZE;
+    uint8_t *message = malloc(6 + (size < I2C_ROOM ? size : I2C_ROOM));
     if (!message) return ESP_ERR_NO_MEM;
-    message[0] = i2c_pins[bus][0];
-    message[1] = i2c_pins[bus][1];
+    message[0] = sda;
+    message[1] = scl;
     message[2] = address;
     message[3] = address >> 8;
     message[4] = wanted;
     message[5] = wanted >> 8;
-    if (size) memcpy(message + 6, data, size);
     xSemaphoreTake(i2c_turn, portMAX_DELAY);
+    for (; size > I2C_ROOM; data += I2C_ROOM, size -= I2C_ROOM) {
+        memcpy(message + 6, data, I2C_ROOM);
+        send_frame(I2C, 1, message, 6 + I2C_ROOM); /* 1: more of it follows */
+    }
+    if (size) memcpy(message + 6, data, size);
     i2c_status = 1;
     i2c_into = into;
     i2c_count = wanted;
@@ -701,6 +698,29 @@ esp_err_t __wrap_i2cWriteReadNonStop(uint8_t bus, uint16_t address, const uint8_
     return error;
 }
 
+#ifdef ARDUINO
+static int8_t i2c_pins[SOC_I2C_NUM][2];
+
+esp_err_t __real_i2cInit(uint8_t bus, int8_t sda, int8_t scl, uint32_t frequency);
+esp_err_t __wrap_i2cInit(uint8_t bus, int8_t sda, int8_t scl, uint32_t frequency)
+{
+    esp_err_t error = link_start();
+    if (error == ESP_OK) error = __real_i2cInit(bus, sda, scl, frequency);
+    if (error == ESP_OK) {
+        i2c_pins[bus][0] = sda;
+        i2c_pins[bus][1] = scl;
+    }
+    return error;
+}
+
+esp_err_t __wrap_i2cWriteReadNonStop(uint8_t bus, uint16_t address, const uint8_t *data, size_t size, uint8_t *into,
+                                     size_t wanted, uint32_t unused, size_t *count)
+{
+    if (count) *count = 0;
+    if (!i2cIsInit(bus)) return ESP_ERR_INVALID_STATE;
+    return i2c_talk(i2c_pins[bus][0], i2c_pins[bus][1], address, data, size, into, wanted, count);
+}
+
 esp_err_t __wrap_i2cWrite(uint8_t bus, uint16_t address, const uint8_t *data, size_t size, uint32_t timeout)
 {
     return __wrap_i2cWriteReadNonStop(bus, address, data, size, NULL, 0, timeout, NULL);
@@ -710,6 +730,7 @@ esp_err_t __wrap_i2cRead(uint8_t bus, uint16_t address, uint8_t *into, size_t si
 {
     return __wrap_i2cWriteReadNonStop(bus, address, NULL, 0, into, size, timeout, count);
 }
+#endif
 
 /* ---- SPI. The bytes collect here in runs, each with the levels that the output pins had meanwhile. A display gets
    tens of thousands of them for one picture, often one by one, so nothing here may cost much for each.
@@ -718,7 +739,7 @@ esp_err_t __wrap_i2cRead(uint8_t bus, uint16_t address, uint8_t *into, size_t si
    While such a pin is LOW, a sketch that reads gets the real answer, and with it what follows as long as it only sends
    ones. So a whole block of a card costs one question. ---- */
 
-static struct { spi_t *spi; int8_t sck, mosi, miso, mode; } spi_buses[4]; /* the mode is -1 until it is read again */
+static struct { const void *spi; int8_t sck, mosi, miso, mode; } spi_buses[4]; /* the mode is -1 until it is read again */
 static struct { int8_t sck, mosi; uint16_t length; uint32_t levels[2]; } spi_run; /* the head of the last run */
 static uint8_t spi_frame[BUFFER_SIZE - 200]; /* a head and its bytes, for each run */
 static size_t spi_used; /* what the runs before the last one take */
@@ -764,7 +785,7 @@ static void send_spi(void)
     spi_give();
 }
 
-static void spi_pin(spi_t *spi, int8_t sck, int8_t mosi, int8_t miso)
+static void spi_pin(const void *spi, int8_t sck, int8_t mosi, int8_t miso)
 {
     for (int i = 0; i < 4; i++)
         if (spi_buses[i].spi == spi || !spi_buses[i].spi) {
@@ -777,17 +798,27 @@ static void spi_pin(spi_t *spi, int8_t sck, int8_t mosi, int8_t miso)
         }
 }
 
+/* The link has to be there before the first byte, with the pins that select a chip with an answer. */
+static esp_err_t spi_starts(void)
+{
+    esp_err_t error = link_start();
+    if (error != ESP_OK) return error;
+    for (TickType_t start_tick = xTaskGetTickCount(); !spi_told && xTaskGetTickCount() - start_tick < pdMS_TO_TICKS(1000);) {
+        receive();
+        taskYIELD();
+    }
+    return ESP_OK;
+}
+
+#ifdef ARDUINO
+#define SPI_MODE_OF(spi) spiGetDataMode((spi_t *)(spi))
+
 bool __real_spiAttachSCK(spi_t *spi, int8_t pin);
 bool __wrap_spiAttachSCK(spi_t *spi, int8_t pin)
 {
     if (!spi || !__real_spiAttachSCK(spi, pin)) return false;
     spi_pin(spi, pin, -1, -1);
-    if (link_start() != ESP_OK) return false;
-    for (TickType_t start_tick = xTaskGetTickCount(); !spi_told && xTaskGetTickCount() - start_tick < pdMS_TO_TICKS(1000);) {
-        receive();
-        taskYIELD();
-    }
-    return true;
+    return spi_starts() == ESP_OK;
 }
 
 bool __real_spiAttachMISO(spi_t *spi, int8_t pin);
@@ -826,7 +857,11 @@ void __wrap_spiTransaction(spi_t *spi, uint32_t divider, uint8_t mode, uint8_t o
     spi_mode_changes(spi);
 }
 
-static int spi_bus(spi_t *spi)
+#else
+#define SPI_MODE_OF(spi) 0 /* the drivers of ESP-IDF tell it with each transfer */
+#endif
+
+static int spi_bus(const void *spi)
 {
     int bus = 0;
     while (bus < 4 && spi_buses[bus].spi != spi) bus++;
@@ -847,7 +882,7 @@ static void spi_levels(uint32_t *levels)
 }
 
 /* Send bytes, or 0xff for each when there are none. ``swap`` turns the bytes of each pixel, high byte first. */
-static void spi_out(spi_t *spi, const void *from, size_t length, bool swap)
+static void spi_out(const void *spi, const void *from, size_t length, bool swap)
 {
     const uint8_t *data = from;
     int bus = spi_bus(spi);
@@ -855,7 +890,7 @@ static void spi_out(spi_t *spi, const void *from, size_t length, bool swap)
     uint32_t levels[2];
     spi_levels(levels);
     spi_take(true);
-    if (spi_buses[bus].mode < 0) spi_buses[bus].mode = spiGetDataMode(spi);
+    if (spi_buses[bus].mode < 0) spi_buses[bus].mode = SPI_MODE_OF(spi);
     if (spi_buses[bus].mode != spi_mode) flush_spi();
     spi_mode = spi_buses[bus].mode;
     if (spi_run.levels[0] != levels[0] || spi_run.levels[1] != levels[1] || spi_run.sck != spi_buses[bus].sck ||
@@ -889,7 +924,7 @@ static void spi_out(spi_t *spi, const void *from, size_t length, bool swap)
 static void spi_ask(int bus, const uint8_t *data, uint8_t *into, size_t length, const uint32_t *levels)
 {
     spi_take(true);
-    if (spi_buses[bus].mode < 0) spi_buses[bus].mode = spiGetDataMode(spi_buses[bus].spi);
+    if (spi_buses[bus].mode < 0) spi_buses[bus].mode = SPI_MODE_OF(spi_buses[bus].spi);
     end_run();
     if (spi_buses[bus].mode != spi_mode || spi_used + sizeof spi_run + length + 1 > sizeof spi_frame) flush_spi();
     spi_mode = spi_buses[bus].mode;
@@ -920,7 +955,7 @@ static void spi_ask(int bus, const uint8_t *data, uint8_t *into, size_t length, 
 }
 
 /* Send bytes, or ones when there are none, and read as many. */
-static void spi_both(spi_t *spi, const uint8_t *data, uint8_t *into, size_t length)
+static void spi_both(const void *spi, const uint8_t *data, uint8_t *into, size_t length)
 {
     int bus = spi_bus(spi);
     if (!into || bus == 4 || spi_buses[bus].miso < 0) {
@@ -955,6 +990,7 @@ static void spi_both(spi_t *spi, const uint8_t *data, uint8_t *into, size_t leng
     }
 }
 
+#ifdef ARDUINO
 static void spi_number(spi_t *spi, uint32_t value, int bytes)
 {
     uint8_t data[4];
@@ -1000,6 +1036,7 @@ SPI_NUMBER(spiWriteShortNL, spiTransferShortNL, uint16_t)
 SPI_NUMBER(spiWriteWord, spiTransferWord, uint16_t)
 SPI_NUMBER(spiWriteLongNL, spiTransferLongNL, uint32_t)
 SPI_NUMBER(spiWriteLong, spiTransferLong, uint32_t)
+#endif
 
 static bool received(uint8_t type, uint8_t argument, uint8_t *data, size_t length)
 {

@@ -635,10 +635,11 @@ class MainWindow(FramedWindow, QMainWindow):
             if source and source.folder and source.folder.root in {files.folder.root for files in self._sketch_files() if files.folder}:
                 source = replace(source, folder=None)  # another board took it meanwhile, and each edits its own
             source = sources.get(uid) or source or BoardSketch(empty_sketch(board.board_key, {
-                *(Path(files.sketch().name).stem for files in self._sketch_files()),
+                *(files.sketch().label for files in self._sketch_files()),
                 *(self._folder.names() if self._folder is not None else ())}))
             sketch.set_sketch(source.sketch, source.folder, source.origin)
             sketch.sketch_button.menu().aboutToShow.connect(lambda uid=uid: board_sketches.fill_menu(self, uid))
+            sketch.language_button.menu().aboutToShow.connect(lambda uid=uid: board_sketches.fill_languages(self, uid))
             sketch.files.secret_keys_requested.connect(self._open_secret_keys)
             if board.esp:
                 sketch.files.edited.connect(self._web_timer.start)
@@ -649,6 +650,8 @@ class MainWindow(FramedWindow, QMainWindow):
             self._build_pages.addWidget(sketch.build_page)
             serial = SerialPanel(channel="UART0" if board.esp else "Serial")
             serial.set_send_enabled(False)
+            serial.set_python(sketch.files.is_micropython)
+            sketch.named.connect(lambda serial=serial, files=sketch.files: serial.set_python(files.is_micropython))
             for combo in (serial.eol, serial.baud):
                 combo.ensurePolished()
                 install_combo_popup(combo)
@@ -1175,7 +1178,7 @@ class MainWindow(FramedWindow, QMainWindow):
         program.sketch.files.move_to(folder)
         program.sketch.show_name()
         # The code is the same under its new name, so what is built and running still counts.
-        rename = lambda source: source and replace(source, name=folder.entry)
+        rename = lambda source: source and replace(source, name=folder.entry, title=folder.title)
         program.running_source = rename(program.running_source)
         if program.build is not None:
             program.build = replace(program.build, source=rename(program.build.source))
@@ -1369,7 +1372,7 @@ class MainWindow(FramedWindow, QMainWindow):
         if newer.digest() != copy.digest() and (untouched or self._ask_version(
                 "The original sketch changed", f"{origin.root.name} has changed in MCU Flasher since this project "
                 "copied it, and the copy has changes of its own.", keep="Keep the copy", take="Use the newer code")):
-            files.update_files(Sketch(newer.text, copy.name, newer.files))
+            files.update_files(Sketch(newer.text, copy.name, newer.files, copy.title))
             self._programs[uid].sketch._append(f"\nTook the newer code of {origin.root}.\n")
 
     def changeEvent(self, event) -> None:

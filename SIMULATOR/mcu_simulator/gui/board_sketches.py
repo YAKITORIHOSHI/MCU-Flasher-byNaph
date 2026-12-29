@@ -8,8 +8,9 @@ from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QFileDialog, QInputDialog, QMessageBox
 
 from gui import theme
-from gui.sketch_project import BoardSketch, ENTRY_EXTENSIONS, ProjectFolder, Sketch, SketchFolder
-from gui.uno_sketch import EMPTY_SKETCH, empty_sketch
+from gui.languages import ALL, language_of, languages, names
+from gui.sketch_project import C_MAIN, ENTRY_EXTENSIONS, PYTHON, PYTHON_MAIN, BoardSketch, ProjectFolder, Sketch, SketchFolder
+from gui.uno_sketch import empty_sketch, new_sketch
 from main.core import config
 from main.core.cloud_folders import current
 from main.core.ghost_sketch import sketch_name_problem
@@ -18,6 +19,7 @@ from sim.boards import CHIP_BOARDS
 from sim.esp32 import ESP_BOARDS
 
 RECENT, COPIES = "recent_projects", "copied_sketches"
+EMPTY = frozenset(("", *(language.empty.strip() for language in ALL)))
 DEFAULT_NAMES = tuple(Path(empty_sketch(key).name).stem for key in (*CHIP_BOARDS, *ESP_BOARDS))
 
 
@@ -71,7 +73,7 @@ def copied(origin: SketchFolder) -> BoardSketch:
 
 
 def fill_menu(window, uid) -> None:
-    """The choices for one board: the project's sketches, a new one, or a copy of any Arduino sketch."""
+    """The choices for one board: the project's sketches, a new one, or a copy of any sketch."""
     program = window._programs[uid]
     menu, files, project = program.sketch.sketch_button.menu(), program.sketch.files, window._folder
     menu.clear()
@@ -82,15 +84,17 @@ def fill_menu(window, uid) -> None:
     for name in project.names() if project is not None else ():
         if any(root.name == name for root in dropped):
             continue
-        owner = users.get(name)
-        action = menu.addAction(shown(name if owner in (None, uid)
-                                      else f"{name}   (runs on {window._short_title(owner)})"))
+        owner, other = users.get(name), _foreign(project, name, program.key)
+        action = menu.addAction(shown(f"{name}   (runs on {window._short_title(owner)})" if owner not in (None, uid)
+                                      else f"{name}   ({other})" if other else name))
         action.setCheckable(True)
         action.setChecked(owner == uid)
-        action.setEnabled(owner in (None, uid))  # one folder for each board, so an edit never reaches two
+        action.setEnabled(owner == uid or owner is None and not other)  # one folder for each board, so an edit never reaches two
         action.triggered.connect(lambda _on, name=name: _use(window, uid, name))
     for left, sketch in window._kept_sketches.items():
-        menu.addAction(shown(Path(sketch.sketch.name).stem), lambda left=left: _use_kept(window, uid, left)).setCheckable(True)
+        action = menu.addAction(shown(sketch.sketch.label), lambda left=left: _use_kept(window, uid, left))
+        action.setCheckable(True)
+        action.setEnabled(language_of(sketch.sketch, program.key) in languages(program.key))
     menu.addSeparator()
     menu.addAction("New sketch…", lambda: _new(window, uid))
     menu.addAction("Add a sketch project…", lambda: _add(window, uid))
@@ -98,11 +102,55 @@ def fill_menu(window, uid) -> None:
     rename.setEnabled(files.folder is not None)
 
 
+def _foreign(project, name, board_key) -> str:
+    """The language of a sketch that this board does not take, or nothing."""
+    try:
+        sketch = project.sketch_folder(name).sketch()
+    except (OSError, ValueError):
+        return ""  # choosing it tells what is wrong
+    language = language_of(sketch, board_key)
+    return "" if language in languages(board_key) else language.label
+
+
+def fill_languages(window, uid) -> None:
+    """The languages of one board. Another one starts a new sketch, and an empty sketch simply becomes one in it."""
+    program = window._programs[uid]
+    menu, now = program.sketch.language_button.menu(), language_of(program.sketch.files.sketch(), program.key)
+    menu.clear()
+    menu.setToolTipsVisible(True)
+    for language in languages(program.key):
+        action = menu.addAction(language.label, lambda language=language: change_language(window, uid, language))
+        action.setToolTip(language.about)
+        action.setCheckable(True)
+        action.setChecked(language is now)
+
+
+def change_language(window, uid, language, name="") -> None:
+    program = window._programs[uid]
+    files = program.sketch.files
+    files.editor.sync()
+    sketch = files.sketch()
+    if language is language_of(sketch, program.key):
+        return
+    if sketch.text.strip() in EMPTY and not sketch.files:
+        fresh = new_sketch(language, sketch.label)
+        if files.folder is None:
+            window.set_board_sketch(uid, BoardSketch(fresh))
+            return
+        try:
+            files.folder.become(fresh)
+            window.set_board_sketch(uid, BoardSketch(files.folder.sketch(), files.folder))
+        except (OSError, ValueError, RuntimeError) as exc:
+            QMessageBox.warning(window, "Sketch language", str(exc))
+    elif (name := name or _ask_name(window, f"New {language.label} sketch", "MySketch")) and _leave(window, uid):
+        window.set_board_sketch(uid, BoardSketch(new_sketch(language, name)))
+
+
 def may_delete_board(window, uid) -> bool:
     """Warn before a board goes, and ask what becomes of its sketch. Returns whether the board can go."""
     files = window._programs[uid].sketch.files
     files.editor.sync()
-    sketch, name = files.board_sketch(), Path(files.sketch().name).stem
+    sketch, name = files.board_sketch(), files.sketch().label
     box = QMessageBox(QMessageBox.Icon.Warning, "Delete board", f"Delete {window.scene.boards[uid].title}?", parent=window)
     box.setInformativeText(f"It runs the sketch {name}. Keep the sketch, and another board can use it from the list on "
                            "its Sketch page.\n\nUndo brings the board back with its sketch.")
@@ -167,7 +215,7 @@ def _is_untouched(folder: SketchFolder) -> bool:
     """Whether a sketch folder still holds nothing but the empty sketch that a new board gets."""
     try:
         return ([path.name for path in folder.root.iterdir()] == [folder.entry]
-                and folder.root.name.startswith(DEFAULT_NAMES) and folder.read() == {folder.entry: EMPTY_SKETCH})
+                and folder.root.name.startswith(DEFAULT_NAMES) and folder.read()[folder.entry].strip() in EMPTY)
     except (OSError, ValueError):
         return False
 
@@ -197,10 +245,10 @@ def _leave(window, uid) -> bool:
             QMessageBox.warning(window, "Save sketch", str(exc))
             return False
         return True
-    if files.origin is not None and sketch.digest() == files.origin.seen or sketch.text.strip() in ("", EMPTY_SKETCH.strip()):
+    if files.origin is not None and sketch.digest() == files.origin.seen or sketch.text.strip() in EMPTY:
         return True
     buttons = QMessageBox.StandardButton
-    return QMessageBox.question(window, "Replace this sketch?", f"{sketch.name} is not saved yet and will be lost. "
+    return QMessageBox.question(window, "Replace this sketch?", f"{sketch.label} is not saved yet and will be lost. "
                                 "Save the project first to keep it.",
                                 buttons.Discard | buttons.Cancel, buttons.Cancel) == buttons.Discard
 
@@ -229,15 +277,19 @@ def _ask_name(window, title, text="") -> str:
 
 
 def _new(window, uid) -> None:
-    if (name := _ask_name(window, "New sketch", "MySketch")) and _leave(window, uid):
-        window.set_board_sketch(uid, BoardSketch(Sketch(EMPTY_SKETCH, f"{name}.ino")))
+    """A new sketch in the language that the board's sketch has now."""
+    program = window._programs[uid]
+    language = language_of(program.sketch.files.sketch(), program.key)
+    if (name := _ask_name(window, f"New {language.label} sketch", "MySketch")) and _leave(window, uid):
+        window.set_board_sketch(uid, BoardSketch(new_sketch(language, name)))
 
 
 def _add(window, uid) -> None:
     from gui.projects import default_parent
 
     path, _ = QFileDialog.getOpenFileName(window, "Add a sketch project", default_parent(sketch=True),
-                                          f"Arduino sketches ({' '.join('*' + suffix for suffix in ENTRY_EXTENSIONS)})")
+                                          f"Sketches ({' '.join('*' + suffix for suffix in (*ENTRY_EXTENSIONS, C_MAIN))} "
+                                          f"{PYTHON_MAIN});;All Python files (*{PYTHON})")
     if path and (problem := add_copy(window, uid, Path(path))):
         QMessageBox.warning(window, "Add a sketch project", problem)
 
@@ -248,6 +300,9 @@ def add_copy(window, uid, path: Path) -> str:
         origin = SketchFolder.open(path)
         if window._folder is not None and window._folder.root in origin.root.parents:
             return "That sketch is in this project already. Choose it from the list."
+        key = window._programs[uid].key
+        if (language := language_of(origin.sketch(), key)) not in languages(key):
+            return f"{origin.root.name} is written in {language.label}. {window.scene.boards[uid].title} takes {names(key)}."
         if _leave(window, uid):
             left = window._programs[uid].sketch.files.folder
             window.set_board_sketch(uid, copied(origin))

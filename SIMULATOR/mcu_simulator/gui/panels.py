@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import codecs
+import re
 from pathlib import Path
 
 from PySide6.QtCore import QSize, Qt, QTimer, Signal
@@ -39,6 +40,10 @@ from sim.uart import rate_name
 
 
 # ── Serial monitor ───────────────────────────────────────────────────────────
+# What MicroPython's prompt sends to move the cursor of a terminal, when it takes back its own indent.
+_TERMINAL = re.compile(r"\x1b\[[0-9;]*[A-Za-z]|\x08")
+
+
 class SerialPanel(QWidget):
     """Serial monitor: output from the emulated UART plus a send line, at a baud rate that the person chooses."""
 
@@ -65,6 +70,17 @@ class SerialPanel(QWidget):
         self.baud.setToolTip("The speed this monitor reads and sends at. It follows Serial.begin() until you choose one.")
         self.baud.activated.connect(self._choose_baud)
         head.addWidget(self.baud)
+        self._keys = []  # what MicroPython's prompt needs beside text
+        for name, code, tip in (("Stop", b"\x03", "Ctrl+C: stop main.py and go to the >>> prompt"),
+                                ("Restart", b"\x04", "Ctrl+D: start main.py again from the >>> prompt")):
+            key = QPushButton(name)
+            key.setObjectName("btn-clear-console")
+            key.setToolTip(tip)
+            key.clicked.connect(lambda _on=False, code=code: self.send_requested.emit(code))
+            key.hide()
+            head.addWidget(key)
+            self._keys.append(key)
+        self._python = False
         clear = QPushButton("Clear")
         clear.setObjectName("btn-clear-console")
         clear.clicked.connect(self.clear)
@@ -110,12 +126,21 @@ class SerialPanel(QWidget):
         self._last_cr = False
 
     def set_send_enabled(self, enabled: bool) -> None:
-        self.input.setEnabled(enabled)
-        self.send_button.setEnabled(enabled)
+        for widget in (self.input, self.send_button, *self._keys):
+            widget.setEnabled(enabled)
+
+    def set_python(self, python: bool) -> None:
+        """MicroPython has a >>> prompt here, where Enter is a carriage return and an empty line ends a block."""
+        if python != self._python:
+            self._python = python
+            self.eol.setCurrentIndex(self.eol.findData("\r" if python else ""))
+            self.input.setPlaceholderText("Python for the >>> prompt…" if python else "Send to the sketch…")
+            for key in self._keys:
+                key.setVisible(python)
 
     def _send(self) -> None:
         text = self.input.text()
-        if not text:
+        if not text and not self._python:
             return
         text += str(self.eol.currentData() or "")
         self.send_requested.emit(text.encode("utf-8", "replace"))
@@ -123,6 +148,8 @@ class SerialPanel(QWidget):
 
     def append_bytes(self, data: bytes) -> None:
         text = self._decoder.decode(data)
+        if self._python:
+            text = _TERMINAL.sub("", text)
         if not text:
             return
         if self._last_cr and text.startswith("\n"):

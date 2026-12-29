@@ -11,7 +11,8 @@ from PySide6.QtWidgets import QApplication, QFileDialog, QFormLayout, QLabel, QL
 from gui import look, schematic, theme
 from gui.board_sketches import add_copy, copied, copy_of, recent_projects, set_recent_projects
 from gui.circuit_canvas import CircuitScene
-from gui.sketch_project import CIRCUIT, ENTRY_EXTENSIONS, SKETCHES, BoardSketch, ProjectFolder, Sketch, SketchFolder
+from gui.languages import C, MICROBIT_CPP, language_of, languages
+from gui.sketch_project import CIRCUIT, SKETCHES, BoardSketch, ProjectFolder, Sketch, SketchFolder, find_entry
 from gui.uno_sketch import empty_sketch
 from main.core import config
 from main.core.cloud_sketch_service import SIMULATOR_PROJECT, CloudSketchService, read_project_link
@@ -26,9 +27,10 @@ from main.qt.ghost_sketch import GhostSaveDialog
 from main.qt.signals import signals
 from sim.esp32 import ESP_BOARDS
 from sim.pinhub import MCU
+from sim.power import MICROBITS
 
 GHOST = "Ghost Sketch"  # the name of a project that is not saved yet
-ONLY_ARDUINO = "This is {} sketch. The Simulator opens Standard Arduino C++ sketches only."
+NO_PLC = "This is a PLC sketch. The Simulator opens Arduino C++, Arduino C and MicroPython sketches."
 
 # This window's own setup prepares the Arduino tools, whatever MCU Flasher was set up for.
 project_dialog.arduino_ready = lambda: True
@@ -69,8 +71,7 @@ def project_circuit(path: Path) -> Path | None:
 def _alone(path: Path) -> bool:
     """A simulator file that holds its own sketch, not one beside the sketch folder it belongs to."""
     return (path.suffix.lower() == CIRCUIT and path.is_file()
-            and not (path.stem == path.parent.name
-                     and any(path.with_suffix(suffix).is_file() for suffix in ENTRY_EXTENSIONS)))
+            and not (path.stem == path.parent.name and find_entry(path.parent)))
 
 
 def _source_folder(path: Path) -> Path:
@@ -116,7 +117,7 @@ def _open_folder(folder: ProjectFolder) -> Project:
         except (OSError, ValueError) as exc:
             missing.append(f"{sketch}: {exc}")
             boards[uid] = BoardSketch(empty_sketch(scene.boards[uid].board_key, {
-                *folder.names(), *(Path(other.sketch.name).stem for other in boards.values())}))
+                *folder.names(), *(other.sketch.label for other in boards.values())}))
     note = ("These sketches of the project could not be read, so their boards have an empty sketch now:\n\n"
             + "\n".join(missing) if missing else "")
     return Project(scene, boards, folder.root.name, folder, note=note)
@@ -135,7 +136,7 @@ def open_project(path: Path) -> Project:
         if isinstance(sketches, Sketch):
             sketches = {MCU: sketches}
         if None in sketches.values():
-            raise ValueError(f"This circuit belongs to {path.stem}.ino. Open it from that sketch's folder, "
+            raise ValueError(f"This circuit belongs to the sketch {path.stem}. Open it from that sketch's folder, "
                              f"which must be named {path.stem}.")
         return Project(scene, {uid: BoardSketch(sketch) for uid, sketch in sketches.items()}, path.stem)
     origin = SketchFolder.open(path)
@@ -148,7 +149,7 @@ def open_project(path: Path) -> Project:
             return project
     mine = copied(origin)
     if not origin.circuit.is_file():
-        scene = CircuitScene(board_key=_remembered_board(origin.root))
+        scene = CircuitScene(board_key=_fitting_board(origin.root, mine.sketch))
         return Project(scene, {scene.board.uid: mine}, origin.root.name)
     scene, sketches = schematic.load(origin.circuit)
     if isinstance(sketches, Sketch):
@@ -158,6 +159,17 @@ def open_project(path: Path) -> Project:
         sketches[own] = None
     return Project(scene, {uid: mine if sketch is None else BoardSketch(sketch) for uid, sketch in sketches.items()},
                    origin.root.name)
+
+
+def _fitting_board(root: Path, sketch: Sketch) -> str:
+    """The board for a sketch that opens without a circuit: MCU Flasher's, when it takes the sketch's language."""
+    board = _remembered_board(root)
+    if language_of(sketch, next(iter(MICROBITS))) is MICROBIT_CPP or sketch.is_python and any(
+            re.search(r"^[ \t]*(?:from|import)[ \t]+microbit\b", text, re.M) for text in sketch.all().values()):
+        return next(iter(MICROBITS))
+    if language_of(sketch, board) in languages(board):
+        return board
+    return "uno" if language_of(sketch) is C else "esp32"
 
 
 def _remembered_board(root: Path) -> str:
@@ -176,9 +188,9 @@ def _remembered_board(root: Path) -> str:
 
 
 def recent_sketches() -> list[str]:
-    """Arduino sketches opened lately, here or in MCU Flasher. Simulator projects have a list of their own."""
+    """Sketches opened lately, here or in MCU Flasher. Simulator projects have a list of their own."""
     return [path for path in dict.fromkeys((*recent_projects(), *config.load_recent_projects()))
-            if (Path(path) / f"{Path(path).name}.ino").is_file() and not project_circuit(Path(path))]
+            if find_entry(Path(path)) and not project_circuit(Path(path))]
 
 
 PROJECTS, SKETCHES_ONLY = 0, 1
@@ -194,7 +206,7 @@ def _sections(parent, changed) -> QTabBar:
     bar.addTab("Simulator projects")
     bar.setTabToolTip(PROJECTS, "The circuit, with the sketch of each board")
     bar.addTab("Sketches")
-    bar.setTabToolTip(SKETCHES_ONLY, "Arduino sketches, for a board on the map or a new project")
+    bar.setTabToolTip(SKETCHES_ONLY, "Arduino C++, Arduino C and MicroPython sketches, for a board on the map or a new project")
     bar.currentChanged.connect(changed)
     return bar
 
@@ -276,9 +288,7 @@ class _Sketches:
         if project_circuit(folder):
             return {"success": True, "folder": str(folder), "language": ARDUINO}
         result = inspect_sketch_root(folder.parent if folder.is_file() else folder)
-        kind = ("a MicroPython" if result.get("language") not in (None, ARDUINO) or folder.suffix.lower() == ".py" else
-                {".c": "an Arduino C", ".S": "a PLC"}.get(Path(result.get("source") or "").suffix))
-        return {"success": False, "error": ONLY_ARDUINO.format(kind)} if kind else result
+        return {"success": False, "error": NO_PLC} if Path(result.get("source") or "").suffix == ".S" else result
 
     def rename_arduino_sketch_folder(self, folder, name):
         from main.web_bridge import MCUWebBackendAPI
@@ -557,7 +567,7 @@ class ProjectPicker(project_dialog.ProjectDialog):
     def _setup_existing_tab(self):
         super()._setup_existing_tab()
         self._existing_content_layout.itemAt(0).widget().setText(
-            "Choose a simulator project, or an Arduino sketch for a board or a new project.")
+            "Choose a simulator project, or a sketch for a board or a new project.")
 
     def _setup_recents_tab(self):
         super()._setup_recents_tab()
@@ -576,15 +586,24 @@ class ProjectPicker(project_dialog.ProjectDialog):
         if not self._recent_list.count():
             self._recent_preview_lbl.setText("No recent projects found." if projects else "No recent sketches found.")
 
-    def board_for(self, name, anchor) -> str | None:
-        """Where a sketch goes: a board on the map, "" for a new project, or None after a change of mind."""
+    def board_for(self, name, anchor, folder: Path | None = None) -> str | None:
+        """Where a sketch goes: a board on the map, "" for a new project, or None after a change of mind.
+        With its ``folder``, the boards that do not take its language are gray."""
         window = self._backend.window
         if window is None or not window._project_open or not window._programs:
             return ""
         menu = GlassMenu(self)
         menu.addAction(f"Use {name} on").setEnabled(False)
+        try:
+            sketch = SketchFolder.open(folder).sketch() if folder is not None else None
+        except (OSError, ValueError):
+            sketch = None
         for uid, program in window._programs.items():
-            menu.addAction(f"{window.scene.boards[uid].title}   (has {Path(program.sketch.files.sketch().name).stem})").setData(uid)
+            action = menu.addAction(f"{window.scene.boards[uid].title}   (has {program.sketch.files.sketch().label})")
+            action.setData(uid)
+            if sketch is not None and (language := language_of(sketch, program.key)) not in languages(program.key):
+                action.setText(f"{window.scene.boards[uid].title}   (takes no {language.label})")
+                action.setEnabled(False)
         menu.addSeparator()
         menu.addAction("A new project").setData("")
         chosen = menu.exec(anchor.mapToGlobal(QPoint(0, anchor.height())))
@@ -597,8 +616,7 @@ class ProjectPicker(project_dialog.ProjectDialog):
         for index in reversed(range(types.count())):
             if types.itemData(index) != ARDUINO:
                 types.removeItem(index)
-        types.setCurrentIndex(0)
-        types.setToolTip("A .ino with setup() and loop(). For now the Simulator runs Arduino C++ sketches only.")
+        types.setCurrentIndex(0)  # a project starts without a board, and each board's Sketch page has its languages
 
     def _choose_ghost_language(self):
         return ARDUINO
@@ -663,7 +681,8 @@ class ProjectPicker(project_dialog.ProjectDialog):
     def _browse_folder(self):
         selected, _ = QFileDialog.getOpenFileName(
             self, "Select a sketch file", self._recent_start_dir(),
-            "Project Files & Sketches (*.ino *.mcusim *.cpp *.c *.h *.hpp *.txt);;Arduino Sketches (*.ino);;"
+            "Project Files & Sketches (*.ino *.py *.mcusim *.cpp *.c *.h *.hpp *.txt);;Arduino Sketches (*.ino *.c);;"
+            "MicroPython Sketches (*.py);;"
             "Simulator Projects (*.mcusim);;C/C++ Source & Headers (*.cpp *.h *.hpp);;Text Files (*.txt);;All Files (*.*)")
         if selected:
             self._open_path_edit.setText(selected)
@@ -678,7 +697,7 @@ class ProjectPicker(project_dialog.ProjectDialog):
             folder = _source_folder(path)
         if not project_circuit(folder) and self._validate_existing_project_folder(folder).get("success"):
             anchor = self._btn_open_recent if status is self._recent_preview_lbl else self._btn_open_existing
-            if (board := self.board_for(folder.name, anchor)) is None:
+            if (board := self.board_for(folder.name, anchor, folder)) is None:
                 return
             if board:
                 if problem := add_copy(self._backend.window, board, folder):

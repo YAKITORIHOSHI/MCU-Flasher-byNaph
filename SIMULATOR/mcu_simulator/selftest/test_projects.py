@@ -428,7 +428,7 @@ def check_old_files(app, root: Path) -> None:
     picker.deleteLater()
     moved = root / "Moved.mcusim"
     moved.write_bytes(old.read_bytes())
-    refuses(lambda: open_project(moved), "belongs to Moved.ino")
+    refuses(lambda: open_project(moved), "belongs to the sketch Moved")
     future = json.loads(old.read_text())
     future["version"] = 6
     moved.write_text(json.dumps(future))
@@ -444,7 +444,7 @@ def check_picker(app, root: Path) -> None:
     project = make(root, "Picked")
     python = root / "Python"
     python.mkdir()
-    (python / "main.py").write_text("print(1)\n")
+    (python / "main.py").write_text("from microbit import display\ndisplay.show(1)\n")
     plain_c = root / "PlainC"
     plain_c.mkdir()
     (plain_c / "PlainC.c").write_text("int main(void) { while (1) {} }\n")
@@ -457,11 +457,17 @@ def check_picker(app, root: Path) -> None:
     assert picker._language_combo.count() == 1 and "BETA" in picker._title_lbl.text()
     assert picker.windowFlags() & Qt.WindowType.FramelessWindowHint
     assert picker.grab().toImage().pixelColor(0, 0).alpha() == 0 and picker._btn_close.isVisible()
-    for folder in (python, plain_c):
-        picker._open_path_edit.setText(str(folder))
-        picker._open_existing()
-        assert picker.project is None and "Standard Arduino C++" in picker._existing_status.text(), folder
-        assert not list(folder.glob("*.mcusim")), "A project that is refused gets no simulator file"
+    plc = root / "Relay"
+    plc.mkdir()
+    (plc / "Relay.S").write_text(".global main\nmain:\n    rjmp main\n")
+    picker._open_path_edit.setText(str(plc))
+    picker._open_existing()
+    assert picker.project is None and "Arduino C and MicroPython" in picker._existing_status.text(), picker._existing_status.text()
+    assert not list(plc.glob("*.mcusim")), "A project that is refused gets no simulator file"
+    for folder, board in ((python, "microbit"), (plain_c, "uno")):
+        opened = open_project(folder)
+        assert (opened.label, opened.scene.board.board_key) == (folder.name, board), folder
+        assert opened.sketches[MCU].sketch.label == folder.name and not list(folder.glob("*.mcusim"))
     with patch.object(QFileDialog, "getOpenFileName", return_value=(str(project / "Picked.ino"), "")) as browse:
         picker._btn_browse.click()
         assert "*.mcusim" in browse.call_args.args[-1] and Path(picker._open_path_edit.text()) == project / "Picked.ino"

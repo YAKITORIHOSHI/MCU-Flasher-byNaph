@@ -124,6 +124,13 @@ def microbit_core() -> Path | None:
                 None) if data else None
 
 
+def microbit_runtime() -> Path | None:
+    """The micro:bit's own runtime with MicroBit.h, for sketches that do without Arduino's core."""
+    data = avr_data() if arm_gcc() else None
+    return next((path.parent for path in sorted(data.glob("packages/dal/hardware/dal/*/platform.txt"), reverse=True)),
+                None) if data else None
+
+
 def arm_gcc() -> Path | None:
     return private_tool("arm-gcc", "bin", "arm-none-eabi-g++")
 
