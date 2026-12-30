@@ -58,7 +58,7 @@ class PartCard(_Sheet, QWidget):
         form.setRowWrapPolicy(QFormLayout.RowWrapPolicy.WrapLongRows)
         form.setFieldGrowthPolicy(QFormLayout.FieldGrowthPolicy.AllNonFixedFieldsGrow)
         for name, info in part.prop_defs().items() if not isinstance(part, WIRELESS) else ():
-            if name in HAVE_CONTROLS:
+            if name in HAVE_CONTROLS or info.ptype == "data":
                 continue
             editor = property_editor(info, part.props.get(name, info.default), part)
             editor.setAccessibleName(info.label)

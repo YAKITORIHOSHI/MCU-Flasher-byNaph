@@ -179,7 +179,8 @@ class ACSupply(Part):
     def refresh_load(self, parts):
         line, neutral = (self.hub.term_net.get((self.id, pin)) for pin in ("V~", "GND"))
         parts = tuple(parts)
-        self._loads = tuple(DCLoad(self.id, parts, self.hub.term_net, rail=rail, behind=self.hub.loads_behind(), cores=self._cores).among(known)
+        self._loads = tuple(DCLoad(self.id, parts, self.hub.term_net, rail=rail, behind=self.hub.loads_behind(), cores=self._cores,
+                                   hertz=self.props["frequency"]).among(known)
                             for rail, known in zip(((line, neutral), (neutral, line)), self._known))
         self.on_prop(None, None)
 
@@ -196,7 +197,7 @@ class ACSupply(Part):
                 self.mode = "CC"
         else:
             self.measured = None
-        if self.hub and name == "enabled":
+        if self.hub and name in ("enabled", "frequency"):  # a coil takes less from a faster wave
             self.hub.load_changed()
         if self.hub and self.levels != previous:
             self.hub.stale = True

@@ -21,6 +21,7 @@ from .parts.switches import ContactPart
 from .parts.transistors import Transistor
 from .parts.meter import MultimeterPart, amount
 from .parts.motors import RelayPart
+from .parts.transformers import TransformerPart
 from .pinhub import AC_PHASES, MCU, board_pin, native_pin, net_roots
 from .power import usb_amps
 
@@ -278,6 +279,12 @@ class Currents:
             waves = [wave for wave in self._waves_of.get(uid, ()) if wave[0].index == part.LOAD]
             (volts, ac), (amps, _) = (waves[0][1].shown(), waves[0][2].shown()) if waves else ((0.0, False), (0.0, False))
             return Reading(volts, amps, part.watts, ac)
+        if isinstance(part, TransformerPart):  # what its primary takes in
+            if not (waves := {branch.index: wave for branch, *wave in self._waves_of.get(uid, ())}):
+                return Reading(0.0, 0.0, 0.0)
+            (wire, amps), (core, _) = waves[0], waves.get(1, (Wave(self._shares, [0.0] * len(self._shares)), None))
+            volts = Wave(self._shares, [a + b for a, b in zip(wire.values, core.values)])
+            return Reading(volts.shown()[0], amps.shown()[0], volts.mean(amps), volts.shown()[1])
         if part.STACKS:
             state = part.state()
             return Reading(state["volts"], state["amps"], state["volts"] * state["amps"], gives=True)

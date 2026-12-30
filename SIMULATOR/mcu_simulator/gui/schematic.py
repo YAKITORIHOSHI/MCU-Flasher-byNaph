@@ -13,13 +13,13 @@ from PySide6.QtGui import QColor, QTransform
 from gui.circuit_canvas import CircuitScene, MAP_REACH, MAX_BOARDS
 from gui.canvas_items import on_pitch
 from gui.sketch_project import Sketch
-from gui.trigger_keys import key_from
+from gui.trigger_keys import FORMER, key_from
 from gui.wire_routes import PITCH, route_through, route_via, snap
 from sim.parts import create_part
-from sim.parts.base import NOTE_LIMIT, TEXT_LIMIT
+from sim.parts.base import DATA_LIMIT, NOTE_LIMIT, TEXT_LIMIT
 from sim.pinhub import JUNCTION, MCU, net_roots
 
-FILE_LIMIT = 2 * 1024 * 1024
+FILE_LIMIT = 64 * 1024 * 1024  # with the pictures that somebody pasted
 TRACE_POINT_LIMIT = 2048
 # 1 and 2 hold one board and its sketch, 3 holds several of each. 4 sits beside a sketch in its own folder:
 # the board marked "folder" runs that sketch, which stays in its own files. 5 is a simulator project: "folder" names
@@ -28,7 +28,7 @@ BOARDS_VERSION = 3
 SKETCH_VERSION = 4
 PROJECT_VERSION = 5
 MOST_BOARD_MA = 5000
-DRAWINGS = 4  # counts how often a part that existed got its pins in other places
+DRAWINGS = 5  # counts how often a part that existed got its pins in other places
 
 
 def snapshot(scene: CircuitScene, sketches, chips=None) -> dict:
@@ -117,7 +117,7 @@ def save(path: Path, data: dict) -> None:
         raise ValueError("The schematic has too many wire bends to save.")
     payload = (json.dumps(data, ensure_ascii=False, indent=2, allow_nan=False) + "\n").encode("utf-8")
     if len(payload) > FILE_LIMIT:
-        raise ValueError("The schematic exceeds the 2 MiB file limit.")
+        raise ValueError("The schematic exceeds the 64 MiB file limit.")
     output = QSaveFile(str(path))
     if not output.open(QIODevice.OpenModeFlag.WriteOnly):
         raise OSError(output.errorString())
@@ -181,11 +181,11 @@ def _read_keys(scene: CircuitScene, item, keys) -> None:
     if keys is None:
         return
     if not isinstance(keys, dict) or not keys.keys() <= item.controls().keys() or not all(
-            isinstance(key, str) and key and key_from(key) == key for key in keys.values()):
+            isinstance(key, str) and key and (key_from(key) == key or key in FORMER) for key in keys.values()):
         raise ValueError("Invalid key for a button or switch.")
     taken = {key for other in (*scene.boards.values(), *scene.part_items.values()) for key in other.trigger_keys.values()}
     for name, key in keys.items():
-        if key not in taken:
+        if key not in taken and key not in FORMER:
             taken.add(key)
             item.trigger_keys[name] = key
 
@@ -197,6 +197,8 @@ def _valid_property(prop, value) -> bool:
         return type(value) is bool
     if prop.ptype == "note":
         return type(value) is str and len(value) <= NOTE_LIMIT
+    if prop.ptype == "data":
+        return type(value) is str and len(value) <= DATA_LIMIT
     if prop.ptype in ("str", "folder"):
         return type(value) is str and len(value) <= TEXT_LIMIT
     numeric_types = (int,) if prop.ptype == "int" else (int, float)
@@ -264,7 +266,7 @@ def read(path: Path) -> dict:
     with path.open("rb") as source:
         payload = source.read(FILE_LIMIT + 1)
     if len(payload) > FILE_LIMIT:
-        raise ValueError("The schematic exceeds the 2 MiB file limit.")
+        raise ValueError("The schematic exceeds the 64 MiB file limit.")
     data = json.loads(payload)
     if not isinstance(data, dict) or data.get("version") not in range(1, PROJECT_VERSION + 1):
         raise ValueError("This file is not a supported simulator project.")
@@ -421,6 +423,7 @@ def _make_room(data: dict) -> dict:
 
 # Where they were before: the drawings of a project it still holds for, the pins and the middle of the part.
 _OLD_PINS = {
+    "battery-aa": (4, {}, (45, 150)),
     "oled": (0, {"SDA": (55, 20), "SCL": (70, 20), "VCC": (145, 20), "GND": (160, 20)}, (120, 90)),
     "seven-segment": (2, {**{pin: (10 + 15 * at, 100) for at, pin in enumerate(("E", "D", "COM", "C", "DP"))},
                           **{pin: (10 + 15 * at, 10) for at, pin in enumerate(("G", "F", "COM2", "A", "B"))}}, (40, 55)),

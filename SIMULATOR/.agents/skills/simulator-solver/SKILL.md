@@ -75,7 +75,8 @@ Say so when somebody asks how exact it is.
 - **Outputs of boards and logic ICs** are a voltage behind a fixed resistance.
 - **78xx regulators** lose a fixed voltage at least, and let no ripple through.
 - **Stepper coils** are resistances, and **MOSFETs** have no charge in their gate.
-- **A bench supply's current limit** does not see the charging of a capacitor, nor a load across two stacked supplies.
+- **A bench supply's current limit** does not see the charging of a capacitor, nor a load across two stacked supplies. Behind a coil it counts a switching transistor with its average over a cycle, and a coil on AC with its impedance, `sim/dc_load.py::DCLoad`.
+- **A transformer's core** does not saturate, and its losses are only those of its wire.
 - **Heat** changes the lamp's filament and the regulators' protection, and no other curve. All junctions are at 27 °C.
 - **Exactly equal parts:** two equal LEDs share a current evenly. Real ones never do.
 - An oscillator far above a few kilohertz falls behind real time. Nothing in the window says so yet.

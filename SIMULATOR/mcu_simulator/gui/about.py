@@ -49,7 +49,7 @@ def show_about(parent: QWidget, drawn_by: str = "") -> QMessageBox:
     box.setWindowTitle("About MCU Simulator")
     box.setIconPixmap(theme.sim_icon().pixmap(64, 64))
     box.setTextFormat(Qt.TextFormat.RichText)
-    box.setText("<p style='font-size:16px'><b>MCU Simulator</b> <span style='font-size:11px'>BETA</span></p>"
+    box.setText("<p style='font-size:16px'><b>MCU Simulator</b></p>"
                 "<p>Build a circuit around Arduino, ESP32 and other boards, and run your real sketches on it "
                 "without any hardware. Part of MCU Flasher.</p>")
     box.setInformativeText(

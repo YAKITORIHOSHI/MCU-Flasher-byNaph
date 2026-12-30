@@ -182,7 +182,7 @@ class _Survey:
         minus = self.nets.get((battery.id, "GND"))
         under = next((part for part in self.parts.values() if isinstance(part, BatteryPart) and part is not battery
                       and part.id not in below and self.nets.get((part.id, "V+")) == minus), None)
-        return battery.VOLTS + (self.stacked(under, (*below, battery.id)) if under is not None else 0.0)
+        return (battery.VOLTS if battery.is_on else 0.0) + (self.stacked(under, (*below, battery.id)) if under is not None else 0.0)
 
     # ── shorts ───────────────────────────────────────────────────────────────
     def without(self, part, pin) -> dict:
@@ -415,6 +415,10 @@ class _Survey:
         if part.KIND in ("rgbled", "seven-segment"):
             commons = [pin for pin in pins if pin.startswith("COM")]
             return [] if alive & set(commons) and alive - set(commons) else commons[:1] if alive - set(commons) else [next(iter(pins))]
+        if part.KIND == "transformer":  # of a center tap, one half does too
+            ends = [pin for pin in pins if pin[0] in "SC"]
+            left = [pin for pin in ends if pin not in alive]
+            return [pin for pin in ("P1", "P2") if pin not in alive] + (left[:1] if len(ends) - len(left) < min(2, len(ends)) else [])
         if COIL_PINS[0] in pins:
             return [pin for pin in COIL_PINS if pin not in alive]
         if isinstance(part, StepperPart):
@@ -514,6 +518,8 @@ class _Survey:
                 fix, more = PIN_ADVICE
             elif reading.title == "Overcurrent" and self.parts[uid].KIND not in LIGHTS:
                 fix, more = "Put a resistor in its way, or use a part for more current.", ""
+            elif reading.title == "Overheating" and self.parts[uid].KIND == "transformer":
+                fix = "Take less from its secondary, or use a transformer for more VA. Direct current also heats it."
             amount = f"{reading.reading:.3g} {reading.unit}"
             limit = f"{reading.limit if burns else reading.warning:g} {reading.unit}"
             if reading.title == "Reverse polarity":

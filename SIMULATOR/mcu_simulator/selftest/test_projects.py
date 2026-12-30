@@ -454,7 +454,7 @@ def check_picker(app, root: Path) -> None:
     app.processEvents()
     shown = [picker._tabs.tabText(i) for i in range(picker._tabs.count())]
     assert isinstance(picker, ProjectDialog) and shown == ["Existing", "New", "Recent", "Open windows", "Cloud"], shown
-    assert picker._language_combo.count() == 1 and "BETA" in picker._title_lbl.text()
+    assert picker._language_combo.count() == 1 and picker._title_lbl.text() == "MCU Simulator"
     assert picker.windowFlags() & Qt.WindowType.FramelessWindowHint
     assert picker.grab().toImage().pixelColor(0, 0).alpha() == 0 and picker._btn_close.isVisible()
     plc = root / "Relay"
@@ -684,6 +684,8 @@ def check_cloud_button(app, root: Path) -> None:
         window = MainWindow(project=new_project(board_key="uno"))
         window.show()
         try:
+            mark = window._place_mark
+            assert mark.isVisible() and mark.text() == "Local project" and "not saved" in mark.toolTip()
             window._cloud_btn.click()
             dialog = window._project_picker
             panel, wait = dialog.panel, lambda ready: [QTest.qWait(20) for _ in range(200) if not ready()]
@@ -699,6 +701,15 @@ def check_cloud_button(app, root: Path) -> None:
             wait(lambda: panel._push_btn.isVisible() and panel._push_btn.isEnabled())
             assert uploaded == [root / "Robot"] and panel._push_btn.isEnabled(), panel._status.text()
             assert not panel._upload_btn.isVisible()
+            assert mark.text() == "Cloud project", "The title bar tells a Cloud project from a local one"
+            link = root / "Robot" / LINK_NAME
+            kept = link.read_bytes()
+            link.unlink()
+            window._check_folder()
+            assert mark.text() == "Local project" and "only on this computer" in mark.toolTip()
+            link.write_bytes(kept)
+            window._check_folder()
+            assert mark.text() == "Cloud project"
             if folder := os.environ.get("MCU_SIM_SHOTS"):
                 window.grab().save(f"{folder}/cloud-window.png")
                 dialog.grab().save(f"{folder}/cloud-dialog.png")

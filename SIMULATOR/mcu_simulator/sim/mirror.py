@@ -110,6 +110,7 @@ class Watcher:
         self.engine = engine
         self._parts, self._nets, self._pins, self._paths, self._rest = {}, {}, {}, {}, {}
         self._wiring = None
+        self._words = {}
         self._later, self._long = {}, set()  # parts that take long, and when each of them has its next turn
         self._measured, self._slowly = None, 0.0
         self._flash = {uid: uno.flash for uid, uno in engine.unos.items()}
@@ -139,6 +140,10 @@ class Watcher:
         for uid, part in engine.parts.items():
             if now < self._later.get(uid, 0.0):
                 continue
+            if part.ONLY_WORDS:  # only a person changes it, and its picture may be large
+                if (look := {**vars(part), "props": dict(part.props)}) == self._words.get(uid):
+                    continue
+                self._words[uid] = look
             if (state := pickle.dumps(state_of(part, True), 5)) != self._parts.get(uid):
                 parts[uid] = self._parts[uid] = state
             began, took = (ended := time.perf_counter()), ended - began

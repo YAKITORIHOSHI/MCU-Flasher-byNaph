@@ -2,7 +2,7 @@
 
 from collections import defaultdict
 from functools import cached_property
-from math import inf, sqrt
+from math import hypot, inf, sqrt, tau
 
 from .circuit import shape, solve
 from .solver import core as solver
@@ -12,22 +12,24 @@ from .solver import laws
 MOST_KNOWN = 64  # circuits that a supply remembers
 
 
-def _steady(part, index, law):
-    """What such a path is to a supply once nothing moves any more: (ohms, volts that it takes away), or None for no load."""
+def _steady(part, index, law, hertz):
+    """What such a path is to a supply once nothing moves any more, or on alternating current: (ohms, volts that it takes away), or
+    None for no load."""
     if law.kind == solver.BASE:
         return 1.0, laws.base_alone(part.conductors()[part.conductors()[index][4]][3], joined=False)
     if law.kind in (solver.BIPOLAR, solver.MOSFET, solver.REGULATOR, solver.LIGHT):
         # As far open as it was last. The supply looks again when that changes.
         return (1 / part.lets_through, 0.0) if index == getattr(part, "LOAD", None) and part.lets_through else None
     if law.kind == solver.COIL:
-        return law.numbers[1], 0.0
+        henries, ohms = law.numbers
+        return hypot(ohms, tau * hertz * henries), 0.0
     if law.kind == solver.MOTOR:
         return law.numbers[0], laws.plain(law.numbers[0], part.told)
     return None
 
 
 class DCLoad:
-    def __init__(self, supply, parts, nets, *, rail=None, behind=(), cores=None):
+    def __init__(self, supply, parts, nets, *, rail=None, behind=(), cores=None, hertz=0.0):
         self._cores = {} if cores is None else cores  # the equations of circuits like this one, which its supply keeps
         positive, ground = rail or (nets.get((supply, "V+")), nets.get((supply, "GND")))
         self.positive, self.ground = positive, ground
@@ -41,7 +43,7 @@ class DCLoad:
                 if a is None or b is None or a == b or not on:
                     continue
                 if isinstance(drop, laws.Law) and drop.kind != solver.DIODE:
-                    if (found := _steady(part, index, drop)) is None:
+                    if (found := _steady(part, index, drop, hertz)) is None:
                         continue
                     ohms, drop = found
                 branches.append((a, b, (on[0] if isinstance(on, tuple) else 1) / ohms, drop))

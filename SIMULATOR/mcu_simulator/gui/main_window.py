@@ -14,7 +14,7 @@ from types import SimpleNamespace
 
 from PySide6.QtCore import (QDate, QEvent, QObject, QPoint, QPointF, QRect, QSize, Qt, QSignalBlocker, QThreadPool, QTimer,
                             Signal)
-from PySide6.QtGui import QAction, QIcon, QKeySequence, QShortcut
+from PySide6.QtGui import QAction, QCursor, QIcon, QKeySequence, QShortcut
 from PySide6.QtWidgets import (QApplication, QCheckBox, QComboBox, QHBoxLayout, QLabel, QMainWindow, QMessageBox,
                                QPushButton, QSizePolicy, QSplitter, QStackedWidget, QTabBar, QTabWidget, QVBoxLayout, QWidget)
 
@@ -30,8 +30,10 @@ from gui.map_surface import MapSurface, find_card
 from gui.component_library import ComponentLibrary
 from gui.diagnostics_page import DiagnosticsPage
 from gui.drawer import Drawer
+from gui.drawing_tools import DrawingTools
 from gui.esp_session import EspSession
 from gui.inspector import BoardPanel, NoBoard, boards_by_part
+from gui.note_items import ImageItem, copied_picture, picture_text
 from gui.panels import PartsPanel, PropertyDialog, SerialPanel
 from gui.part_card import PartCard
 from gui.parts_table import PartsTable
@@ -47,9 +49,12 @@ from gui.uno_sketch import ArduinoSketchPanel, BuiltSketch, empty_sketch
 from gui.web_page import WebPage, is_web_app, server_ports
 from gui.wire_routes import PITCH
 from gui.wireless import open_board_page
+from main.core.cloud_sketch_service import read_project_link
 from main.core.constants import MONITOR_BAUD_RATES
 from main.core.simulator_link import listen_for_flasher
 from main.qt.garbage_collection import install_gui_garbage_collector
+from main.qt.icons import icon
+from main.qt.signals import signals
 from main.qt.sketch_tools.wiring_theme import drawing_theme
 from main.qt.window_frame import FramedWindow, TitleBar, frame_window
 from sim.avr.machine import ATmega328P, UNO_VCC
@@ -156,8 +161,15 @@ class MainWindow(FramedWindow, QMainWindow):
     def __init__(self, initial_firmware: str | None = None, initial_board: str = "uno", project=None):
         super().__init__()
         install_gui_garbage_collector(QApplication.instance())  # Python would do it on any thread, and Qt crashes when a window goes there
-        self.setWindowTitle("MCU Simulator BETA")
+        self.setWindowTitle("MCU Simulator")
         self.setMenuWidget(frame_window(self, TitleBar(self)))
+        self._place_mark = QPushButton(self.title_bar)  # beside the title, with the project's name in it
+        self._place_mark.setObjectName("sim-project-place")
+        self._place_mark.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self._place_mark.clicked.connect(self.show_cloud)
+        self.title_bar.add(self._place_mark)
+        self._place_mark.hide()
+        signals.cloud_project_updated.connect(self._show_place)
         self.resize(1480, 900)
         self.setMinimumSize(1120, 660)
 
@@ -201,6 +213,7 @@ class MainWindow(FramedWindow, QMainWindow):
         self._history = deque(maxlen=64)
         self._redo = []
         self._clipboard = []
+        QApplication.clipboard().dataChanged.connect(self._copied)
         self._paste_offset = 0
         self._history_timer = QTimer(self)
         self._history_timer.setSingleShot(True)
@@ -274,10 +287,6 @@ class MainWindow(FramedWindow, QMainWindow):
         self._brand_icon.clicked.connect(self._brand_clicked)
         self._ticket_window = None
         bar.addWidget(self._brand_icon)
-        beta = QLabel("BETA")
-        beta.setObjectName("sim-beta")
-        beta.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
-        bar.addWidget(beta)
 
         self._project_btn = QPushButton("Project", bar)
         self._project_btn.setToolTip("Choose where to open a project (Ctrl+O)")
@@ -301,8 +310,8 @@ class MainWindow(FramedWindow, QMainWindow):
         self._stop_btn = QPushButton("Stop", bar)
         for button, action, tip in (
             (self._play_btn, self._play, "Build and run the circuit’s sketches (F5)"),
-            (self._pause_btn, self._pause, "Pause the simulation (F5)"),
-            (self._stop_btn, self._stop_simulation, "Stop and reset the simulation"),
+            (self._pause_btn, self._pause, "Pause the simulation (F6)"),
+            (self._stop_btn, self._stop_simulation, "Stop and reset the simulation (F7)"),
         ):
             button.setToolTip(tip)
             button.setProperty("run", True)
@@ -312,7 +321,7 @@ class MainWindow(FramedWindow, QMainWindow):
 
         self._reset_btn = QPushButton("Reset", bar)
         self._reset_btn.setProperty("run", True)
-        self._reset_btn.setToolTip("Reset the simulation (Ctrl+R)")
+        self._reset_btn.setToolTip("Reset the simulation (F8)")
         self._reset_btn.setEnabled(False)
         self._reset_btn.clicked.connect(self._reset)
         bar.addWidget(self._reset_btn)
@@ -331,6 +340,7 @@ class MainWindow(FramedWindow, QMainWindow):
         self._charge_flow_check = QCheckBox("Charge flow", bar)
         self._charge_flow_check.setChecked(theme.saved_settings().value("charge_flow", True, bool))
         self._charge_flow_check.toggled.connect(self._set_charge_flow)
+        self._charge_flow_check.setToolTip("Show the charges that flow through the wires (F9)")
         bar.addWidget(self._charge_flow_check)
 
         spacer = QWidget()
@@ -420,6 +430,7 @@ class MainWindow(FramedWindow, QMainWindow):
         split.setStretchFactor(0, 1)
         self._build_card = BuildCard(self._canvas_tabs, self.view)
         self._part_card = PartCard(self.view)
+        self._drawing = DrawingTools(self)
         self._build_notice = BuildNotice(self)
         self._build_notice.opened.connect(self._open_build_console)
 
@@ -522,8 +533,9 @@ class MainWindow(FramedWindow, QMainWindow):
 
         self.drawn_by = ""  # who draws the map, for About
         self._use_graphics_card()  # before the window is on the screen, or Qt would have to make it anew
-        QShortcut(QKeySequence("F5"), self, self._toggle_run)
-        QShortcut(QKeySequence("Ctrl+R"), self, self._reset)
+        for keys, action in (("F5", self._toggle_run), ("F6", self._pause_btn.click), ("F7", self._stop_btn.click),
+                             ("F8", self._reset_btn.click), ("F9", self._charge_flow_check.click)):
+            QShortcut(QKeySequence(keys), self, action).setAutoRepeat(False)
         QShortcut(QKeySequence.StandardKey.Print, self, self._print)
         QShortcut(QKeySequence.StandardKey.Open, self, self.show_project_picker)
         QShortcut(QKeySequence("Ctrl+Shift+O"), self, self.show_project_picker)
@@ -547,6 +559,7 @@ class MainWindow(FramedWindow, QMainWindow):
         self.scene.part_interact.connect(self._interact)
         self.scene.part_hold.connect(self._hold_button)
         self.scene.supply_changed.connect(self._set_supply_control)
+        self.scene.setting_chosen.connect(self._set_properties)
         self.scene.supply_properties.connect(self._edit_properties)
         self.scene.part_placed.connect(self._place_part)
         self.scene.placement_changed.connect(self._update_palette_hint)
@@ -560,7 +573,6 @@ class MainWindow(FramedWindow, QMainWindow):
         self.scene.edited.connect(self._queue_edit)
 
     def _apply_icons(self) -> None:
-        from main.qt.icons import icon
 
         accent = theme.Theme.CYAN
         self.setWindowIcon(theme.sim_icon())
@@ -1034,6 +1046,18 @@ class MainWindow(FramedWindow, QMainWindow):
         elif clicks == 5:
             self._ticket_window = show_tickets(self, self._ticket_window)
 
+    def _show_place(self, _payload=None) -> None:
+        """Whether the open project is linked to a copy in the Cloud, or is only on this computer."""
+        folder = self._saved_folder
+        linked = folder is not None and read_project_link(folder.root) is not None
+        self._place_mark.setVisible(self._project_open)
+        self._place_mark.setText("Cloud project" if linked else "Local project")
+        self._place_mark.setIcon(icon("cloud" if linked else "project", self.title_bar.colors()[0], size=16))
+        self._place_mark.setToolTip(
+            "This project is linked to its copy in your Cloud. Click to push or pull it." if linked else
+            "This project is only on this computer. Click to upload it to your Cloud." if folder is not None else
+            "This project is not saved yet. Ctrl+S saves it on this computer.")
+
     def show_cloud(self) -> None:
         """The open project's Cloud. Without a project, or for another one, the project window lists them all."""
         if self._project_picker is not None or self._project_action_busy():
@@ -1142,6 +1166,7 @@ class MainWindow(FramedWindow, QMainWindow):
                 QMessageBox.warning(self, "Save Project", str(exc))
                 return False
             self._project_label = self._folder.root.name
+            self._show_place()
         return self._save_project()
 
     @property
@@ -1357,6 +1382,7 @@ class MainWindow(FramedWindow, QMainWindow):
         """Take what MCU Flasher or another editor saved in the open folders."""
         if self._checking_folder:
             return
+        self._show_place()  # MCU Flasher may have uploaded it
         self._checking_folder = True  # a question below brings this window back to the front
         try:
             if self._folder is not None and self._folder.changed():
@@ -1592,8 +1618,33 @@ class MainWindow(FramedWindow, QMainWindow):
                                    for item in selected]
             self._paste_offset = 0
 
+    def _copied(self) -> None:
+        """Something was copied, here or in another program. A picture then goes before the parts that were copied earlier."""
+        copied = QApplication.clipboard().mimeData()
+        if copied is not None and copied.hasImage():
+            self._clipboard = []
+
+    def _paste_picture(self) -> None:
+        """Put the copied picture into the chosen empty image, or on the map where the pointer is."""
+        if (image := copied_picture()) is None:
+            return
+        chosen = [item for item in self.scene.selectedItems() if isinstance(item, ImageItem) and not item.part.props["picture"]]
+        if chosen:
+            self._set_properties(chosen[0].part.id, {"picture": picture_text(image)})
+            return
+        area = self.view.viewport()
+        spot = area.mapFromGlobal(QCursor.pos())
+        middle = self.view.mapToScene(spot if area.rect().contains(spot) else area.rect().center())
+        wide = min(360, max(20, image.width()))
+        self._add_part("image", middle - QPointF(wide, wide * image.height() / image.width()) / 2,
+                       props={"picture": picture_text(image), "width": wide})
+        self._history_timer.start(0)
+
     def _paste_parts(self) -> None:
-        if not self.scene.editable or not self._clipboard:
+        if not self.scene.editable:
+            return
+        if not self._clipboard:
+            self._paste_picture()
             return
         self.scene.cancel_placement()
         self.scene._cancel_wire()
@@ -1707,6 +1758,7 @@ class MainWindow(FramedWindow, QMainWindow):
         self._folder = project.folder
         self._project_open = True
         self._project_label = project.label
+        self._show_place()
         self._splitter.setEnabled(True)
         self._save_schematic_action.setEnabled(True)
         with self.engine_thread.lock:
@@ -2062,6 +2114,8 @@ class MainWindow(FramedWindow, QMainWindow):
         if self._resources is not None:
             self._resources._apply_current_theme()
         self._apply_icons()
+        self._drawing.dress()
+        self._show_place()
         self._show_builds()
         self.assistant.apply_theme(theme.Theme.active_theme)
         self.pins_panel.update()
@@ -2081,16 +2135,21 @@ class MainWindow(FramedWindow, QMainWindow):
     def _pick_part(self, kind: str) -> None:
         if self.scene.editable:
             self._canvas_tabs.setCurrentWidget(self.view)
+            self._drawing.end()
+            if kind == "drawing":
+                self._drawing.begin()
+                return
             self.scene.begin_placement(kind)
             self.view.setFocus()
 
     def _place_part(self, kind: str, position: QPointF, rotation: int, mirrored: bool) -> None:
-        """A person put it on the map. The words of a note come next."""
-        if (uid := self._add_part(kind, position, rotation, mirrored)) in self.engine.parts and self.engine.parts[uid].ONLY_WORDS:
+        """A person put it on the map. The words of a note come next, and an image takes the picture that was copied last."""
+        props = {"picture": picture_text(image)} if kind == "image" and (image := copied_picture()) is not None else None
+        if (uid := self._add_part(kind, position, rotation, mirrored, props)) in self.engine.parts and self.engine.parts[uid].ONLY_WORDS:
             QTimer.singleShot(0, self._part_card.write)
 
     def _add_part(self, kind: str, position: QPointF | None = None,
-                  rotation: int = 0, mirrored: bool = False) -> str | None:
+                  rotation: int = 0, mirrored: bool = False, props: dict | None = None) -> str | None:
         if not self.scene.editable:
             return None
         if kind.startswith("board:"):
@@ -2101,7 +2160,7 @@ class MainWindow(FramedWindow, QMainWindow):
                 self.view.ensureVisible(self.scene.boards[uid].sceneBoundingRect(), 24, 24)
             return uid
         pid = self._new_part_id(kind)
-        part = create_part(kind, pid)
+        part = create_part(kind, pid, props)
         if part is None:
             return None
         with self.engine_thread.lock:
@@ -2155,6 +2214,9 @@ class MainWindow(FramedWindow, QMainWindow):
         part = self.engine.part(part_id)
         if part is None or not self._can_edit_properties(part):
             return
+        if part.KIND == "drawing":
+            self._drawing.begin(part_id)
+            return
         if part.ONLY_WORDS and self._part_card.part is part:
             self._part_card.show()
             if self._part_card.write():
@@ -2188,6 +2250,8 @@ class MainWindow(FramedWindow, QMainWindow):
 
     def _update_circuit_editing(self, editable) -> None:
         self.scene.set_editable(editable)
+        if not editable:
+            self._drawing.end()
         self._schematic_canvas.viewport.can_rewire = editable
         self._inspector_page.set_editable(self._controls_live())
         self.palette.update_availability(self._can_place_component)
@@ -2375,7 +2439,7 @@ class MainWindow(FramedWindow, QMainWindow):
         name = program.image.name if program and isinstance(program.image, Path) else ""
         if self._project_open:
             name = f"{self._project_label} ({name})" if name else self._project_label
-        title = f"MCU Simulator BETA — {name}" if name else "MCU Simulator BETA"
+        title = f"MCU Simulator — {name}" if name else "MCU Simulator"
         if title != self._last_title:
             self._last_title = title
             self.setWindowTitle(title)

@@ -44,7 +44,7 @@ def _chips() -> dict:
 
 CATEGORIES = {
     "Boards": ("board:uno", *(f"board:{key}" for key in (*ESP_BOARDS, *MICROBITS, *reversed(ATTINYS)))),
-    "Basic": ("led", "rgbled", "resistor", "button", "slide-switch", "pot", *(part.KIND for part in KEYPADS), *(part.KIND for part in DIP_SWITCHES), "inductor", "buzzer", "buzzer-active", "header-8", "text"),
+    "Basic": ("led", "rgbled", "resistor", "button", "slide-switch", "pot", *(part.KIND for part in KEYPADS), *(part.KIND for part in DIP_SWITCHES), "inductor", "transformer", "buzzer", "buzzer-active", "header-8"),
     "Capacitors": tuple(capacitor.KIND for capacitor in CAPACITORS),
     "Diodes": tuple(diode.KIND for diode in DIODES),
     "Transistors": tuple(part.KIND for part in TRANSISTORS),
@@ -59,13 +59,14 @@ CATEGORIES = {
     "Wireless": tuple(part.KIND for part in WIRELESS),
     "Power": ("dc-supply", "ac-supply", *(part.KIND for part in (*BATTERIES, UsbCablePart, *REGULATORS, Lm317Part))),
     "Instruments": (MultimeterPart.KIND, *(part.KIND for part in INSTRUMENTS)),
+    "Label": ("text", "image", "drawing"),
     "Breadboards": (*(cls.KIND for cls in BREADBOARD_VARIANTS), BreadboardPart.KIND),
 }
 
 
 # The filter lists the categories under these headings.
 FILTERS = {
-    "Components": ("Basic", "Capacitors", "Diodes", "Transistors", *_chips(), "Lights", "Sensors", "Gas sensors", "Displays", "Motors and relays", "Storage", "Wireless"),
+    "Components": ("Basic", "Capacitors", "Diodes", "Transistors", *_chips(), "Lights", "Sensors", "Gas sensors", "Displays", "Motors and relays", "Storage", "Wireless", "Label"),
     "Boards and power": ("Boards", "Breadboards", "Power", "Instruments"),
 }
 ALL = "All components"

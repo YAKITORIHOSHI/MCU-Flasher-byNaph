@@ -16,6 +16,7 @@ from .touch_display import TouchTftPart
 from .diodes import DIODES
 from .capacitors import CAPACITORS
 from .inductors import INDUCTORS
+from .transformers import TransformerPart
 from .meter import MultimeterPart
 from .integrated import DCSupply, LogicIC
 from .analog import REGULATORS
@@ -32,13 +33,13 @@ from .coils import STEPPERS
 from .neopixels import NEOPIXELS
 from .infrared import INFRARED
 from .wireless import WIRELESS
-from .notes import TextPart
+from .notes import DrawingPart, ImagePart, TextPart
 
 __all__ = [
     "Part", "CATALOG",
     "LedPart", "RgbLedPart", "ButtonPart", "PotPart", "ResistorPart",
     "ActiveBuzzerPart", "BuzzerPart", "LdrPart", "ServoPart", "ContinuousServoPart", "Dht11Part", "Dht22Part", "Hcsr04Part",
-    "Ssd1306Part", "Hd44780Part", "I2cLcdPart", "TftPart", "DIODES", "CAPACITORS", "MultimeterPart", "WIRELESS", "TextPart",
+    "Ssd1306Part", "Hd44780Part", "I2cLcdPart", "TftPart", "DIODES", "CAPACITORS", "MultimeterPart", "TransformerPart", "WIRELESS", "TextPart", "ImagePart", "DrawingPart",
 ]
 
 

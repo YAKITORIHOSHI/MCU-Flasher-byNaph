@@ -193,16 +193,16 @@ This is a part of `simulator-user-rules`. How parts look is in `simulator-look-r
 - **Guard:** `selftest/test_parts.py::test_passive_stress`.
 - **Ours:** 0.125 to 50 W in the sizes that shops sell, with 0.25 W as the usual one.
 
-### Resistors, diodes and capacitors look like the real ones
-
-- **Asked:** 2026-12-25, "Please improve the design of Resistors, Diodes, Capacitors."
-- **Where:** `gui/component_art.py` and `gui/canvas_items.py::PrintedItem`.
-- **Guard:** `selftest/test_wiring.py::check_printed_parts`.
-- **Ours:** size, material and print follow the value, such as 104 on a ceramic capacitor of 100 nF and 1N4007 on a diode.
-
 ### There is a multimeter with a rotary switch
 
 - **Asked:** 2026-12-25, "add a multimeter that can calculat voltage, amphere, watts with rotary switch on which should use. Reading should be real-time and accurate."
 - **Where:** `sim/parts/meter.py::MultimeterPart`, `sim/metering.py::Currents.meter` and `gui/canvas_items.py::MultimeterItem`.
 - **Guard:** `selftest/test_components.py::test_multimeter` and `selftest/test_wiring.py::check_multimeter`.
 - **Ours:** a click or a scroll on the knob turns it, also while the circuit runs. V has 10 MΩ. A and W go in line with the load, as on a bench.
+
+### There is a transformer
+
+- **Asked:** 2026-12-30, "Additional Components: - Transformer", with pictures of the symbols for air, iron, laminated and ferrite cores, dots, step-up, step-down, isolation, center tap, autotransformer, a mains adapter, a flyback converter and a yellow taped transformer.
+- **Where:** `sim/parts/transformers.py::TransformerPart`, `gui/coil_items.py::TransformerItem` and `gui/component_art.py::transformer`.
+- **Guard:** `selftest/test_more_parts.py::test_transformer` and `selftest/test_wiring.py::check_transformer_charges`.
+- **Ours:** one part with a type, a core, dots, both voltages, a power and an inductance. The numbers of the windings follow from the voltages. Too much power burns it, and so does a battery across its primary.

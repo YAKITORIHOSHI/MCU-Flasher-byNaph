@@ -88,3 +88,10 @@ This is a part of `simulator-user-rules`. The map itself is in `simulator-map-ru
 - **Asked:** 2026-12-27, with pictures of hops on the screen of a display: "Visual BUG: The wire hop was on top of the display."
 - **Where:** `gui/canvas_items.py::BridgeLayer` lies between the wires and the parts, and `gui/canvas_items.py::WireItem.lie_under` finds the pieces where no charge is drawn.
 - **Guard:** `selftest/test_wiring.py::check_hops_under_parts`.
+
+### Add joint gives a wire one more turn
+
+- **Asked:** 2026-12-30, with pictures of a wire like a V and one like a U: "add a feature on righ-click-on-wire, the 'ADD JOINT' so that user can add a turn for wire".
+- **Where:** `gui/circuit_canvas.py::CircuitScene._add_bend`.
+- **Guard:** `selftest/test_wiring.py::check_added_joint`.
+- **Ours:** the turn follows the pointer and lines up with its neighbors until the next click. Escape takes it back. It connects nothing: **Branch from here** does that.

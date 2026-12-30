@@ -60,3 +60,17 @@ This is a part of `simulator-user-rules`. What a part does is in `simulator-part
 - **Where:** `sim/parts/inductors.py::InductorPart`, `gui/coil_items.py::InductorItem` and `gui/component_art.py::inductor`.
 - **Guard:** `selftest/test_more_parts.py::test_inductor` and `selftest/test_wiring.py::check_added_parts`.
 - **Ours:** an air coil below 1 µH, then one with color bands like a resistor, a drum, a ring for more than 1.5 A, and a coil on an iron core from 0.1 H. Its wire is thicker for more current. Cut off without a diode, it makes the high voltage of a real one.
+
+### Resistors, diodes and capacitors look like the real ones
+
+- **Asked:** 2026-12-25, "Please improve the design of Resistors, Diodes, Capacitors."
+- **Where:** `gui/component_art.py` and `gui/canvas_items.py::PrintedItem`.
+- **Guard:** `selftest/test_wiring.py::check_printed_parts`.
+- **Ours:** size, material and print follow the value, such as 104 on a ceramic capacitor of 100 nF and 1N4007 on a diode.
+
+### AA batteries stand in a case with a switch
+
+- **Asked:** 2026-12-30, with a picture of a case for four: "1.5V AA Battery, this should have an housing and options [...] when they right click on the battery on the simulator they can choose 1 up to 4 batteries [...] but improved with additional feature which is built-in switch."
+- **Where:** `sim/parts/batteries.py::PenlightPart`, `gui/part_items.py::BatteryCaseItem` and `gui/component_art.py::battery_case`.
+- **Guard:** `selftest/test_new_parts.py::test_batteries`.
+- **Ours:** they are in a row, so four give 6 V. A click on the switch works it, also in a run, and a trigger key can. Its pins stay in place when the number changes. A battery of an older project is a case with one.

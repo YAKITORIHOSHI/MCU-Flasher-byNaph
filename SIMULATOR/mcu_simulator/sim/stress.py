@@ -108,7 +108,8 @@ def stress_readings(engine):
         for reading in part.strain(engine):
             record(uid, *reading)
         for branch in hub.part_branches.get(uid, ()) if part.HUNGRY else ():
-            feeding_pins(branch)
+            if not part.TOGETHER or branch.index == 0:  # the wire of a transformer's primary, and not its other paths
+                feeding_pins(branch)
         if part.KIND == "resistor":
             for branch in hub.part_branches.get(uid, ()):
                 record(uid, "Overheating", "Resistor", branch.means[2],

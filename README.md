@@ -263,7 +263,7 @@ Choose **View**, enter the ESP32's local IP address and press Enter to open its
 web page. Other HTTP or HTTPS addresses open in your default browser. Device IP
 links in Serial Monitor fill in the View address.
 
-**Schematic** (Beta) opens when a board is selected in **Controls** and the sketch
+**Schematic** opens when a board is selected in **Controls** and the sketch
 has a wiring comment. Its guide shows comment examples and supported component
 types for Standard Arduino and MicroPython. For ESP32 and ESP32-S3 Dev Modules, choose the pin count beside **Ground
 sockets**. The 38- and 44-pin layouts use documented DevKitC headers. The 32-
@@ -307,7 +307,7 @@ folder, then choose its exact board in **Connection**. Edit the sketch in Lite's
 **Code editor** tab or in your own editor. Lite uses the
 tools the main app prepared. See [Lite's guide](LITE-MODE/README.md).
 
-### MCU Simulator (beta)
+### MCU Simulator
 
 **MCU Simulator** runs Arduino C++, plain C, MicroPython and micro:bit sketches on a
 circuit you draw, without a board.
@@ -368,7 +368,7 @@ src/         Runtime modules, offline editor assets, fonts and icons
 direct/      Platform launchers, setup scripts and hardware-free verifiers
 LAUNCHER/    Native launcher entries
 LITE-MODE/   Lite mode launcher entries
-SIMULATOR/   MCU Simulator (beta), with its own setup, launchers and skills
+SIMULATOR/   MCU Simulator, with its own setup, launchers and skills
 MCU_Flasher_APK/  Android app (Kotlin, Jetpack Compose)
 ```
 

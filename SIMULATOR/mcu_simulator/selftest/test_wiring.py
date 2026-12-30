@@ -20,7 +20,7 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 os.environ.setdefault("MCU_SIM_EDITOR", "plain")  # test_editor.py checks Monaco
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from PySide6.QtCore import QRect, QEvent, QPoint, QPointF, QRectF, QSettings, QSizeF, Qt, QTimer
+from PySide6.QtCore import QRect, QEvent, QMimeData, QPoint, QPointF, QRectF, QSettings, QSizeF, Qt, QTimer, QUrl
 from PySide6.QtGui import QColor, QContextMenuEvent, QIcon, QImage, QKeyEvent, QMouseEvent, QPainter, QPainterPath, QTransform, QWheelEvent
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import (
@@ -29,13 +29,16 @@ from PySide6.QtWidgets import (
 )
 
 from gui import parts_table, schematic, schematic_view, theme
+from gui.assistant_commands import Commands
 from gui.canvas_items import (BOARD_ART, BitTrain, BoardItem, ICItem, POWER_WIRE_COLOR, WireItem, _flow_badge, _resolution, make_part_item, on_pitch,
                               supply_reading)
 from gui.circuit_canvas import CircuitScene, TracePoint
+from gui.component_library import CATEGORIES
 from gui.keypad_items import key_areas
 from gui.main_window import MainWindow
 from gui.map_layout import Arranger, Tangle, advice
 from gui.projects import SaveProject, new_project
+from gui.note_items import DrawingItem, picture_text
 from gui.panels import IDLE, FolderField, PropertyDialog
 from gui.readouts import READOUTS
 from gui.schematic_view import _symbol_svg
@@ -49,6 +52,8 @@ from sim.engine import SimulatorEngine
 from sim.esp32 import ESP_BOARDS
 from sim.part_files import PartFiles
 from sim.parts import CATALOG, create_part
+from sim.parts.base import DATA_LIMIT
+from sim.parts.notes import pixels, strokes
 from sim.pinhub import JUNCTION, MCU, PinHub, board_pin
 from sim.power import ATTINYS, MICROBITS
 from sim.tools import AvrAssembler
@@ -1071,7 +1076,8 @@ def check_every_part_is_kept() -> None:
     for row, kind in enumerate(CATALOG):
         part = create_part(kind, f"part{row}")
         for name, prop in part.prop_defs().items():
-            part.set_prop(name, {"choice": (prop.choices or [None])[-1], "bool": not prop.default, "str": "Text é", "note": "Text é\nand more", "folder": "Text é"}.get(
+            part.set_prop(name, {"choice": (prop.choices or [None])[-1], "bool": not prop.default, "str": "Text é", "note": "Text é\nand more", "folder": "Text é",
+                                 "data": "8x4 iVBORw0KGgo=" if kind == "image" else "pen #112233 4 20 20 60 50"}.get(
                 prop.ptype, prop.maximum))
         scene.add_part(part, QPointF(0, 400 * row))
     state = schematic.circuit_snapshot(scene)
@@ -1877,6 +1883,85 @@ def check_rightward_wiring(app) -> None:
         assert uid in scene._manual_routes and scene._routes[uid] != straight
         wire_menu_action(view, view.mapToScene(end), "Straighten wire")
         assert scene._routes[uid] == straight and scene._wire_start is None
+    finally:
+        close_fixture(window)
+
+
+def check_added_joint(app) -> None:
+    """Right click on a wire, Add joint: a V of two slanted lines becomes a U with two corners."""
+    window = ghost_window()
+    view, scene = window.view, window.scene
+    try:
+        a, b = window._add_part("resistor"), window._add_part("resistor")
+        scene.part_items[a].setPos(500, 150)
+        scene.part_items[b].setPos(700, 150)
+        view.centerOn(600, 220)
+        (left, y), (right, _) = first, last = scene._terminal_point((a, "2")), scene._terminal_point((b, "1"))
+        assert right - left >= 60 and y == last[1]
+        middle, low = (left + right) // 2 // 10 * 10, y + 90
+        uid = scene.wire((a, "2"), (b, "1"), waypoints=[(middle, low)], free=True)
+        assert scene._routes[uid] == [first, (middle, low), last], scene._routes[uid]
+
+        def spot(x, y):
+            return view.mapFromScene(QPointF(x, y))
+
+        def add(on, *to):
+            wire_menu_action(view, QPointF(*on), "Add joint")
+            assert scene.wire_items[uid].isSelected()
+            for place in to:
+                QTest.mouseMove(view.viewport(), spot(*place), 20)
+
+        steps = len(window._history)
+        add(((left + middle) / 2, (y + low) / 2), (left + 20, low - 20), (left + 3, low - 2))
+        assert scene._routes[uid] == [first, (left, low), (middle, low), last], "It follows the pointer and lines up"
+        assert uid not in scene._manual_routes or (left, low) not in scene._manual_routes[uid]
+        QTest.keyClick(view, Qt.Key.Key_Escape)
+        assert scene._routes[uid] == [first, (middle, low), last] and scene._trace_gesture is None, "Escape takes it back"
+        add(((left + middle) / 2, (y + low) / 2), (left + 3, low - 2))
+        QTest.mouseClick(view.viewport(), Qt.MouseButton.LeftButton, pos=spot(left + 3, low - 2))
+        QTest.mouseMove(view.viewport(), spot(left + 40, low + 60), 20)
+        assert scene._routes[uid] == [first, (left, low), (middle, low), last] and scene._trace_gesture is None, "A click leaves it there"
+        add(((right + middle) / 2, (y + low) / 2), (right - 3, low + 2))
+        QTest.mousePress(view.viewport(), Qt.MouseButton.LeftButton, pos=spot(right - 3, low + 2))
+        QTest.mouseMove(view.viewport(), spot(right + 2, low - 2), 20)  # it can also be pulled into place
+        QTest.mouseRelease(view.viewport(), Qt.MouseButton.LeftButton, pos=spot(right + 2, low - 2))
+        shape = [first, (left, low), (right, low), last]
+        assert scene._routes[uid] == scene._manual_routes[uid] == shape, "The V is a U"
+        settle(window, .1)
+        assert len(window._history) > steps
+        window._undo_edit()
+        assert next(iter(window.scene._routes.values())) != shape
+        window._redo_edit()
+        assert next(iter(window.scene._routes.values())) == shape
+    finally:
+        close_fixture(window)
+
+
+def check_run_keys(app) -> None:
+    """F5 to F9 do what the buttons above the map do."""
+    window = ghost_window()
+    try:
+        window._add_part("battery-9v")
+        flow = window._charge_flow_check.isChecked()
+
+        def press(key):
+            QTest.keyClick(window, key)
+            app.processEvents()
+            return window._bench_state
+
+        assert press(Qt.Key.Key_F6) == press(Qt.Key.Key_F7) == window._bench_state != "running", "They need a run"
+        with patch.object(window, "_programs", {}):
+            window._update_controls()
+            assert press(Qt.Key.Key_F5) == "running" and press(Qt.Key.Key_F6) == "paused" and press(Qt.Key.Key_F6) == "paused"
+            assert press(Qt.Key.Key_F5) == "running" and press(Qt.Key.Key_F5) == "paused" and press(Qt.Key.Key_F5) == "running"
+            with patch.object(window.engine, "reset", wraps=window.engine.reset) as reset:
+                press(Qt.Key.Key_F8)
+                assert reset.called
+            assert press(Qt.Key.Key_F7) not in ("running", "paused")
+        press(Qt.Key.Key_F9)
+        assert window._charge_flow_check.isChecked() is not flow
+        press(Qt.Key.Key_F9)
+        assert window._charge_flow_check.isChecked() is flow
     finally:
         close_fixture(window)
 
@@ -3773,6 +3858,40 @@ def check_alternating_charges() -> None:
     assert set(seen["out"]) == {"+"} and set(seen["return"]) == {"−"}, (seen["out"], seen["return"])
 
 
+def check_transformer_charges() -> None:
+    """A mains adapter: the charges of the secondary go to and fro, and behind the bridge there is a fixed + and −."""
+    scene, engine = CircuitScene(board_key=None), SimulatorEngine(usb_power=False)
+    kinds = {"ac": "ac-supply", "t": "transformer", "a": "diode", "b": "diode", "c": "diode", "d": "diode",
+             "store": "capacitor-electrolytic", "load": "resistor"}
+    for number, (uid, kind) in enumerate(kinds.items()):
+        part = create_part(kind, uid, {"voltage": 230.0} if kind == "ac-supply" else {"ohms": 100.0} if kind == "resistor" else None)
+        engine.add_part(part)
+        scene.add_part(part, QPointF(300 * (number % 3), 300 * (number // 3)))
+    ends = {"line": (("ac", "V~"), ("t", "P1")), "neutral": (("ac", "GND"), ("t", "P2")),
+            "top": (("t", "S1"), ("a", "A")), "bottom": (("t", "S2"), ("b", "A")), "join": (("b", "K"), ("a", "K")),
+            "back": (("t", "S1"), ("c", "K")), "fourth": (("t", "S2"), ("d", "K")), "plus": (("a", "K"), ("store", "+")),
+            "out": (("a", "K"), ("load", "1")), "return": (("c", "A"), ("load", "2")), "base": (("d", "A"), ("load", "2")),
+            "minus": (("store", "-"), ("load", "2"))}
+    ids = {name: scene.wire(*pair) for name, pair in ends.items()}
+    assert all(ids.values()), ids
+    scene.update_power_flows()
+    engine.set_wires(scene.engine_wires())
+    engine.set_live(True)
+    for _ in range(300):
+        engine.run_idle(.002)
+        engine.advance_stress(.002)
+    seen = {}
+    for frame in range(60):
+        scene.refresh_wires(engine.hub, frame / 30)
+        for name, uid in ids.items():
+            seen.setdefault(name, []).append((scene._power_flows.get(uid) or " ")[0])
+    assert {"+", "−"} <= set(seen["line"]) and {"+", "−"} <= set(seen["neutral"]), seen
+    assert {"+", "−"} <= set(seen["top"]) and {"+", "−"} <= set(seen["bottom"]), seen
+    assert not any(one == other != " " for one, other in zip(seen["top"], seen["bottom"])), seen
+    assert all(set(seen[name]) == {"+"} for name in ("plus", "join", "out")), seen
+    assert all(set(seen[name]) == {"−"} for name in ("return", "minus", "base")), seen
+
+
 def check_printed_parts() -> None:
     """Resistors, diodes and capacitors carry the marks of the real ones, and a new value draws them again."""
     from gui.component_art import capacitor_code
@@ -4012,7 +4131,9 @@ def check_choosing_keys(app) -> None:
                 except ValueError:
                     continue
                 raise AssertionError(f"A project with the keys {wrong!r} opened")
-        assert [key_from(name) for name in ("q", "space", "Ä", "ß", " ", "\n", "F5", "f6", "#")] == ["Q", "Space", "Ä", "", "", "", "", "F6", "#"]
+        assert [key_from(name) for name in ("q", "space", "Ä", "ß", " ", "\n", "F5", "f6", "f4", "#")] == ["Q", "Space", "Ä", "", "", "", "", "", "F4", "#"]
+        part["keys"] = {"pressed": "F6"}  # from before F6 paused the circuit
+        assert not schematic.restore_circuit(data).part_items[one].trigger_keys, "The project opens, and the button has no key"
     finally:
         close_fixture(window)
 
@@ -4153,6 +4274,175 @@ def check_trigger_keys(app) -> None:
         window._set_supply_control(supply, "enabled", True)
         window._set_supply_control(dip, "s2", False)
         assert window._circuit_snapshot() == saved, "Only the switches that somebody flipped have changed"
+    finally:
+        close_fixture(window)
+
+
+def check_pasted_image(app) -> None:
+    """A picture that somebody copied can be pasted on the map, and its corner makes it larger or smaller."""
+    window = ghost_window()
+    view = window.view
+
+    def images():
+        return [item for item in window.scene.part_items.values() if item.part.KIND == "image"]
+
+    try:
+        assert "image" in CATEGORIES["Label"] and "text" in CATEGORIES["Label"] and "text" not in CATEGORIES["Basic"]
+        window._add_part("led", QPointF(900, 900))
+        window._copy_parts()
+        assert window._clipboard
+        picture = QImage(800, 400, QImage.Format.Format_RGB32)
+        picture.fill(QColor("#3366cc"))
+        QApplication.clipboard().setImage(picture)
+        assert not window._clipboard, "What was copied last is pasted"
+        window._paste_parts()
+        (image,), uid = images(), images()[0].part.id
+        assert image.part.SIZE == (360, 180) and image.part.props["picture"].startswith("800x400 ") and not image.pads()
+        view.centerOn(image)
+        app.processEvents()
+
+        def spot(x, y):
+            return view.mapFromScene(image.mapToScene(QPointF(x, y)))
+
+        app.processEvents()
+        shown = view.grab().toImage()
+        ratio = shown.devicePixelRatio()
+        color = shown.pixelColor(round(spot(180, 90).x() * ratio), round(spot(180, 90).y() * ratio))
+        assert max(abs(one - two) for one, two in zip(color.getRgb()[:3], (0x33, 0x66, 0xCC))) < 6, color.name()
+        corner = image.mapToScene(QPointF(0, 0))
+        QTest.mousePress(view.viewport(), Qt.MouseButton.LeftButton, pos=spot(355, 175))
+        QTest.mouseMove(view.viewport(), spot(300, 150), 20)
+        QTest.mouseMove(view.viewport(), spot(240, 120), 20)
+        QTest.mouseRelease(view.viewport(), Qt.MouseButton.LeftButton, pos=spot(240, 120))
+        width, height = image.part.SIZE
+        assert abs(width - 240) <= 3 and height == round(width / 2) and image.mapToScene(QPointF(0, 0)) == corner, (width, height)
+        settle(window, .1)
+        image.setRotation(90)
+        corner = image.mapToScene(QPointF(0, 0))
+        window._set_properties(uid, {"width": 300})
+        assert image.part.SIZE == (300, 150) and (image.mapToScene(QPointF(0, 0)) - corner).manhattanLength() < .01, "Turned, too"
+
+        window._place_part("image", QPointF(-300, -300), 0, False)
+        assert len(images()) == 2 and all(item.part.props["picture"] for item in images()), "The library's Image takes the copied one"
+        QApplication.clipboard().clear()
+        window._place_part("image", QPointF(-300, 300), 0, False)
+        empty = images()[-1]
+        assert not empty.part.props["picture"] and empty.isSelected()
+        window._paste_parts()
+        assert len(images()) == 3, "Nothing was copied"
+        with TemporaryDirectory() as folder:
+            path = Path(folder, "picture.png")
+            picture.save(str(path))
+            files = QMimeData()
+            files.setUrls([QUrl.fromLocalFile(str(path))])
+            QApplication.clipboard().setMimeData(files)
+            window._paste_parts()
+        assert len(images()) == 3 and empty.part.props["picture"].startswith("800x400 "), "A copied file fills the empty one"
+
+        noise = QImage(bytes(random.Random(1).randbytes(2400 * 1800 * 4)), 2400, 1800, QImage.Format.Format_ARGB32)
+        text = picture_text(noise)
+        assert len(text) <= DATA_LIMIT and max(pixels(text)) <= 1600
+        saved = schematic.circuit_snapshot(window.scene)
+        again = schematic.restore_circuit(json.loads(json.dumps(saved)))
+        assert [item.part.props for item in again.part_items.values()] == [item.part.props for item in window.scene.part_items.values()]
+        assert all(len(line) < 400 for line in Commands(window, Path()).do_circuit().splitlines()), "The assistant does not read the picture's bytes"
+    finally:
+        QApplication.clipboard().clear()
+        close_fixture(window)
+
+
+def check_drawing(app) -> None:
+    """Pen, pencil, marker and eraser of the tools that float over the map."""
+    window = ghost_window()
+    view, tools = window.view, window._drawing
+
+    def drawings():
+        return [item for item in window.scene.part_items.values() if item.part.KIND == "drawing"]
+
+    def stroke(*places):
+        spots = [view.mapFromScene(QPointF(*place)) for place in places]
+        QTest.mousePress(view.viewport(), Qt.MouseButton.LeftButton, pos=spots[0])
+        for spot in spots[1:]:
+            QApplication.sendEvent(view.viewport(), QMouseEvent(
+                QEvent.Type.MouseMove, QPointF(spot), QPointF(view.viewport().mapToGlobal(spot)), Qt.MouseButton.NoButton,
+                Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier))
+        QTest.mouseRelease(view.viewport(), Qt.MouseButton.LeftButton, pos=spots[-1])
+
+    def ink():
+        return [(line.tool, line.color, line.wide) for item in drawings() for line in strokes(item.part.props["ink"])]
+
+    def color_at(x, y):
+        app.processEvents()
+        image, spot = view.grab().toImage(), view.mapFromScene(QPointF(x + 3, y - 3))  # beside the dots of the grid
+        return image.pixelColor(spot * image.devicePixelRatio())
+
+    try:
+        view.centerOn(0, -900)
+        window._pick_part("drawing")
+        assert tools.isVisible() and view.drawing is tools and not drawings(), "Nothing is on the map before the first stroke"
+        assert not tools.undo.isEnabled() and not tools.redo.isEnabled()
+        paper = color_at(30, -900)
+        tools.ink(QColor("#1166dd"))
+        tools.size.setValue(12)
+        stroke((-100, -900), (0, -900), (100, -900))
+        assert ink() == [("pen", "#1166dd", 12)] and len(drawings()) == 1
+        assert color_at(30, -900).name() == "#1166dd"
+        place = drawings()[0].mapToScene(QPointF(0, 0))
+        assert place.x() == -120 and place.y() == -915, place
+        for name, size in ("pencil", 3), ("marker", 20):
+            tools.buttons[name].click()
+            tools.size.setValue(size)
+            stroke((-160, -800 if name == "pencil" else -740), (100, -800 if name == "pencil" else -740))
+        assert [name for name, _, _ in ink()] == ["pen", "pencil", "marker"] and len(drawings()) == 1, "It is one drawing"
+        assert tools.sizes["pen"] == 12, "Each tool keeps its size"
+        assert color_at(30, -900).name() == "#1166dd", "The first stroke stays where it was"
+
+        tools.buttons["eraser"].click()
+        tools.size.setValue(30)
+        stroke((30, -930), (30, -870))
+        assert color_at(30, -900) == paper and color_at(-40, -900).name() == color_at(75, -900).name() == "#1166dd", "Only what was under it is gone"
+        assert [name for name, _, _ in ink()] == ["pen", "pencil", "marker", "eraser"]
+        tools.undo.click()
+        assert len(ink()) == 3 and color_at(30, -900).name() == "#1166dd" and tools.redo.isEnabled()
+        tools.redo.click()
+        assert len(ink()) == 4 and color_at(30, -900) == paper and view.drawing is tools, "Undo and Redo keep the tools open"
+        assert tools.tool == "eraser"
+        tools.ink(QColor("#cc2222"))
+        assert tools.tool == "pen", "Another color takes up the pen again"
+
+        tools.size.setValue(12)
+        before = len(ink())
+        QTest.mousePress(view.viewport(), Qt.MouseButton.LeftButton, pos=view.mapFromScene(QPointF(-50, -1000)))
+        QTest.keyClick(view, Qt.Key.Key_Escape)
+        QTest.mouseRelease(view.viewport(), Qt.MouseButton.LeftButton, pos=view.mapFromScene(QPointF(-50, -1000)))
+        assert len(ink()) == before and not tools.isVisible() and view.drawing is None and not [
+            item for item in window.scene.items() if isinstance(item, DrawingItem) and item not in drawings()], "Escape leaves nothing behind"
+
+        uid = drawings()[0].part.id
+        window._edit_properties(uid)
+        assert tools.isVisible() and tools.uid == uid, "An older drawing can be drawn on again"
+        saved = schematic.circuit_snapshot(window.scene)
+        again = schematic.restore_circuit(json.loads(json.dumps(saved)))
+        assert again.part_items[uid].part.props == drawings()[0].part.props
+        tools.take("eraser")
+        tools.size.setValue(100)
+        for y in (-900, -800, -740):
+            stroke((-200, y), (0, y), (200, y))
+        assert not drawings(), "With the last stroke the drawing goes"
+        tools.undo.click()
+        assert drawings()
+        tools.field.picked.emit(QColor("#00aa55"))
+        assert tools.color.name() == "#00aa55"
+        for spot, expected in ((0, 0), "#ffffff"), ((0, 46), "#ff0000"), ((0, 92), "#000000"):
+            tools.field.resize(236, 92)
+            assert tools.field.at(QPointF(*spot)).name() == expected, (spot, tools.field.at(QPointF(*spot)).name())
+        with patch.object(window, "_programs", {}):
+            window._bench_state = "running"
+            window._update_controls()
+            assert not tools.isVisible() and view.drawing is None, "A run locks the circuit"
+            window._pick_part("drawing")
+            assert not tools.isVisible()
+        assert not strokes("pen #00aa55 4 1") and not strokes("brush #00aa55 4 1 1") and not strokes("pen red 4 1 1")
     finally:
         close_fixture(window)
 
@@ -4670,6 +4960,8 @@ def check_older_sizes() -> None:
     assert saved["pitch"] == PITCH
     # A part from before it was drawn anew keeps what the breadboard joined it to, whichever way it was turned.
     for (kind, (until, pins, middle)), (angle, mirrored) in product(schematic._OLD_PINS.items(), ((0, False), (90, False), (180, True))):
+        if not pins:
+            continue  # the bare AA battery fitted into no hole
         bare = CircuitScene(board_key=None)
         bare.add_part(create_part("breadboard-small", "bb"), QPointF(0, 0))
         hole, anchor = bare.part_items["bb"].pad_named("D8").pos, next(iter(pins))
@@ -4713,11 +5005,11 @@ CHECKS = (
     check_supply_controls,
     check_sensor_controls,
     check_new_instruments,
-    check_added_parts, check_buzzers, check_keypads, check_choosing_keys, check_trigger_keys, check_text,
+    check_added_parts, check_buzzers, check_keypads, check_choosing_keys, check_trigger_keys, check_text, check_pasted_image, check_drawing,
     check_trimmers,
     check_map_layout,
     check_own_current, check_burning_label,
-    check_rightward_wiring,
+    check_rightward_wiring, check_added_joint, check_run_keys,
     check_rotated_led_wiring,
     check_connections,
     check_joints,
@@ -4755,7 +5047,7 @@ CHECKS = (
     check_flow_direction,
     check_data_charges,
     check_board_inputs,
-    check_alternating_charges,
+    check_alternating_charges, check_transformer_charges,
     check_multimeter,
     check_printed_parts,
     check_drawing_and_engine_take_turns,

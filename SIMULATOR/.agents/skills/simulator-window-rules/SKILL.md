@@ -160,11 +160,11 @@ This is a part of `simulator-user-rules`. The same goes here: only the owner can
 - **Where:** `gui/resources.py::Resources`, with the download in `../main/qt/package_browser.py`.
 - **Guard:** `selftest/test_projects.py::check_resources` and `../direct/verify_package_browser.py`.
 
-### The simulator has its own icon and a BETA tag
+### The simulator has its own icon, and is no beta
 
-- **Asked:** 2026-12-23, "Add a BETA TAG, since this will now be included for public use", and with a picture of three icons, "This is the dedicated MCU Flasher Simulator ICON please use it for windows amd linux".
+- **Asked:** 2026-12-30, "We are now out of BETA, REMOVE IT FROM HERE ONWARDS." This ends the tag of 2026-12-23. That day, with a picture of three icons: "This is the dedicated MCU Flasher Simulator ICON please use it for windows amd linux".
 - **Where:** `gui/theme.py::sim_icon` and `gui/theme.py::application`. `bootstrap.py::add_menu_entries` and the executables use the same icon.
-- **Guard:** `selftest/test_projects.py::check_picker` for the tag. Look at the taskbar for the icon.
+- **Guard:** `selftest/test_projects.py::check_picker` for the name. Look at the taskbar for the icon.
 
 ### The board tabs scroll and have room
 

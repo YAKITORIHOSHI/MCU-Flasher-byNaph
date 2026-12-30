@@ -430,6 +430,7 @@ class PartItem(Repainted, Keyed, StressMarks, QGraphicsObject):
         self.setAcceptHoverEvents(True)
         self._pads: list[Pad] = []
         self._last_state = None
+        self._last_props = {}
         self._last_live = False
         self.mirrored = False
         self.trigger_keys = {}  # which key of the keyboard works which of its controls()
@@ -463,14 +464,18 @@ class PartItem(Repainted, Keyed, StressMarks, QGraphicsObject):
         """What a click here changes."""
         return {}
 
+    def menu_settings(self) -> dict:
+        """What its menu offers to choose from, as {words: (property, value)}."""
+        return {}
+
     def hold_at(self, local) -> str | None:
         """The key that a right click here keeps down in a run. A button has only one, without a name."""
         return None
 
     def refresh(self) -> None:
-        state, live = self.part.state(), self.part.live
-        if state != self._last_state or live != self._last_live:
-            self._last_state, self._last_live = state, live
+        state, live, props = self.part.state(), self.part.live, self.part.props
+        if state != self._last_state or live != self._last_live or props != self._last_props:  # not every value shows in its state
+            self._last_state, self._last_live, self._last_props = state, live, dict(props)
             self.update()
 
     def boundingRect(self) -> QRectF:

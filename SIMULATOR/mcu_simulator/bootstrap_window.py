@@ -32,9 +32,9 @@ STEPS = ("Python packages", *(name for name, _step in bootstrap.STEPS))
 ESP32_OFFER = ("Arduino sketches for the ESP32 boards need Espressif's compiler. It is about 1 GB to download and uses about 3.3 GB of disk space. "
                "All other boards, and MicroPython on the ESP32 boards, work without it.")
 
-# The colors of the simulator's icon: solder mask, copper and its lamps. "tag" is copper that small text can use.
-DARK = dict(mask="#1d2533", trace="#3a4660", copper="#e3b04b", signal="#57d3e6", bad="#ff7a6b", silk="#eef2f8", muted="#9aa7bd", tag="#e3b04b")
-LIGHT = dict(mask="#f3f5f8", trace="#cbd3df", copper="#c48a17", signal="#0c8fa3", bad="#c0362c", silk="#1d2533", muted="#566277", tag="#875b06")
+# The colors of the simulator's icon: solder mask, copper and its lamps.
+DARK = dict(mask="#1d2533", trace="#3a4660", copper="#e3b04b", signal="#57d3e6", bad="#ff7a6b", silk="#eef2f8", muted="#9aa7bd")
+LIGHT = dict(mask="#f3f5f8", trace="#cbd3df", copper="#c48a17", signal="#0c8fa3", bad="#c0362c", silk="#1d2533", muted="#566277")
 CHIP, PINS = 192, (75.5, 93, 111, 128, 146.5, 164, 182)  # The size here, and the right pins' heights in the 256 px icon.
 PAD_X, ROW = 344, 42
 
@@ -43,7 +43,6 @@ def style_sheet(colors: dict[str, str]) -> str:
     return """
         QLabel {{ color: {silk}; font-size: 13px; }}
         QLabel#title {{ font-size: 24px; font-weight: 600; }}
-        QLabel#beta {{ color: {tag}; font-size: 12px; font-weight: 700; }}
         QLabel#summary, QLabel[state="waiting"], QLabel#detail {{ color: {muted}; }}
         QLabel#name {{ font-size: 14px; font-weight: 600; }}
         QLabel#name[state="waiting"] {{ font-weight: 500; }}
@@ -186,11 +185,10 @@ class SetupWindow(QWidget):
         self._mask = QColor(colors["mask"])
         remove_frame(self)
         self.setStyleSheet(style_sheet(colors))
-        self.setWindowTitle("MCU Simulator BETA — Setup")
+        self.setWindowTitle("MCU Simulator — Setup")
 
-        title, beta, self.summary = QLabel("MCU Simulator"), QLabel("BETA"), QLabel("Checking what is installed")
+        title, self.summary = QLabel("MCU Simulator"), QLabel("Checking what is installed")
         title.setObjectName("title")
-        beta.setObjectName("beta")
         self.summary.setObjectName("summary")
         self.board = Board(colors)
         self.notice = QLabel()
@@ -212,7 +210,6 @@ class SetupWindow(QWidget):
         heading = QHBoxLayout()
         heading.setSpacing(8)
         heading.addWidget(title)
-        heading.addWidget(beta, 0, Qt.AlignmentFlag.AlignTop)
         heading.addStretch()
         buttons = QHBoxLayout()
         buttons.setSpacing(10)

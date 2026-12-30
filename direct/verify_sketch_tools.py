@@ -860,7 +860,7 @@ class WorkspaceChecks(OwnedSketch):
         capture(guide, "schematic-device-reference")
         guide.close()
         self._check_narrow_controls(wiring, wiring.save_button, wiring.warning_button, wiring.help_button,
-                                    wiring.pin_count, wiring.ground_button, wiring.beta_tag)
+                                    wiring.pin_count, wiring.ground_button)
 
     def test_esp32_wires_reach_the_sockets_on_each_rendered_pcb(self):
         self.main_source.write_text(ESP32_LED, encoding="utf-8")

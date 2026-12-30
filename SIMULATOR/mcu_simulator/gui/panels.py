@@ -594,6 +594,10 @@ class PartsPanel(QWidget):
         elif kind in READOUTS:
             if kind == "inductor":
                 self._add_setting(lay, part, "Set inductance and current…")
+            elif kind == "drawing":
+                self._add_setting(lay, part, "Draw on it…")
+            elif kind == "transformer":
+                self._add_setting(lay, part, "Set type, core and voltages…")
 
             def update(p=part, s=status, read=READOUTS[kind]):
                 s.setText(read(p))
@@ -687,7 +691,7 @@ class PartsPanel(QWidget):
         elif isinstance(part, BATTERIES):
             def update(p=part, s=status):
                 s.setText("Damaged. Correct the circuit, then press Reset." if p.broken else p.spec() if not p.live else
-                          f"{supply_reading(p.state()['volts'], 'V')} at {amount(p.amps, 'A')}")
+                          "Switched off" if not p.is_on else f"{supply_reading(p.state()['volts'], 'V')} at {amount(p.amps, 'A')}")
         elif isinstance(part, MOTORS):
             def update(p=part, s=status):
                 rpm = p.state()["rpm"]
@@ -919,6 +923,8 @@ class PropertyDialog(SheetDialog):
         self._editors = {}
         self.values: dict = {}
         for name, pd in sorted(part.prop_defs().items(), key=lambda kv: kv[1].label):
+            if pd.ptype == "data":
+                continue
             current = part.props.get(name, pd.default)
             editor = property_editor(pd, current, part)
             form.addRow(pd.label, editor)

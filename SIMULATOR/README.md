@@ -1,4 +1,4 @@
-# MCU Simulator BETA
+# MCU Simulator
 
 Draw a circuit, write the sketch for each board in it, and press **Play**. The simulator runs it on an emulated **Arduino Uno**, **ESP32 DevKit V1**, **ESP32 DevKitC V4**, **ESP32-S3**, **ESP32-C3** or **micro:bit**, or on a bare **ATtiny85**, **ATtiny45** or **ATtiny25**, and the parts behave as they would on a bench: they dim, stall or burn out when they are wired or powered wrongly.
 
@@ -55,7 +55,7 @@ Two Boards/
 
 - **New** creates a project with an empty circuit. **Ghost Sketch** is a temporary one, and saving it asks for a folder.
 - **Existing** opens a project, or a sketch in any of the languages below, which is copied into a new project. **Recent** and **Open windows** go back to a project. **Cloud** has two sections: your simulator projects, with every board's sketch, and the sketches of your MCU Flasher account.
-- **Cloud** in the top bar is about the open project: upload it once, then push your changes, pull newer ones or go back to an older version. Downloaded projects are in `Cloud/SIMULATOR`, and MCU Flasher's sketches in `Cloud/MCU`.
+- The title bar shows whether the open project is a **Cloud project** or a **Local project**. **Cloud** in the top bar is about the open project: upload it once, then push your changes, pull newer ones or go back to an older version. Downloaded projects are in `Cloud/SIMULATOR`, and MCU Flasher's sketches in `Cloud/MCU`.
 - Saving a new project starts in your Documents folder.
 - When you delete a board, the Simulator asks whether to keep its sketch. A kept one stays in the menu above the code, for another board.
 - The menu above the code chooses the sketch of the board: one from this project, a new one, or **Add a sketch project…** for a copy of any other sketch. The original stays as it is.
@@ -101,6 +101,7 @@ Parts, ESP32 boards, the ATtiny and the micro:bit's breakout also stand in a bre
 | Plug USB in or out | Click the board's USB plug |
 | Restart one board | Press its `RESET`, `RST` or `EN` button |
 | Branch a wire | Double-click the wire, then click where the new one goes |
+| Give a wire one more turn | Right-click the wire, choose **Add joint**, then click where the turn goes |
 | Move a joint | Drag it along its wire |
 | Undo, redo, copy, paste, delete | `Ctrl+Z`, `Ctrl+Y`, `Ctrl+C`, `Ctrl+V`, `Delete` |
 | Choose a wire's color | Right-click the wire. **Edit colors…** changes the list |
@@ -108,7 +109,11 @@ Parts, ESP32 boards, the ATtiny and the micro:bit's breakout also stand in a bre
 | Switch between light and dark | Click the sun or the moon at the upper right |
 | See whether the graphics card draws the map | Click the icon at the upper left. It draws by itself wherever there is a real one, and the processor does where there is none |
 | Print | `Ctrl+P` |
-| Play or pause, reset, save, open | `F5`, `Ctrl+R`, `Ctrl+S`, `Ctrl+O` |
+| Put a picture on the map | Copy it anywhere, then press `Ctrl+V` on the map. Drag its corner to resize it |
+| Draw on the map | **Components → Label → Drawing**: pen, pencil, marker, eraser, sizes and colors. `Esc` ends it |
+| Play or pause, pause, stop, reset | `F5`, `F6`, `F7`, `F8` |
+| Show or hide the charge flow | `F9` |
+| Save, open | `Ctrl+S`, `Ctrl+O` |
 
 - **Play** first compiles only the sketches that changed. **Compile & Upload** loads one board and leaves the others running.
 - **Stop** ends the simulation, so that you can change the circuit. **Reset** repairs broken parts and boards, restarts them with the code they have, and clears the Build Console and Serial Monitor of every board.
@@ -128,7 +133,7 @@ Parts, ESP32 boards, the ATtiny and the micro:bit's breakout also stand in a bre
 Give a button or a switch a key of your keyboard, and press that instead of clicking. With `Q`, `W`, `E` and `R` on four pushbuttons you can play them all at once.
 
 1. Click the part on the map. Its card has the field **Trigger key**.
-2. Click the field and press a key: a letter, a digit, a sign, `Space`, `Enter`, an arrow, `Insert`, `Home`, `End`, `PgUp`, `PgDn`, or `F1` to `F12` without `F5`. `Backspace` takes the key away again.
+2. Click the field and press a key: a letter, a digit, a sign, `Space`, `Enter`, an arrow, `Insert`, `Home`, `End`, `PgUp`, `PgDn`, or `F1` to `F4` and `F10` to `F12`. `Backspace` takes the key away again.
 3. Press **Play** and use it.
 
 - A pushbutton, a key of a keypad or of the IR remote and a board's button stay down as long as you hold the key. A slide switch, a DIP switch and the output switch of a supply or the function generator flip with each press.
@@ -174,6 +179,7 @@ You see each step on the circuit, and **Undo** takes back what it changed there.
 | **Passive buzzer** | `S`, `GND` | `S` → a digital/PWM pin, `GND` → GND | Sounds only on a changing signal, such as from `tone()`. It trembles and sends out waves while it sounds, without a sound here, and Inspector shows its frequency. |
 | **Active buzzer** | `S`, `GND` | `S` → a digital pin, `GND` → GND | Has its own tone of 2300 Hz, so HIGH is enough. More than 8 V destroys it. |
 | **Text** | None | Anywhere on the map | A note or a label. Click it on the map, type in its card, and choose size, color and a paper behind it. It is saved and printed with the circuit. |
+| **Image**, **Drawing** | None | Anywhere on the map | A picture that you copied, and what you draw yourself. Double-click a drawing to go on with it. |
 | **Servo motor** | `SIG`, `VCC`, `GND` | `SIG` → D9 (or another GPIO), `VCC` → 5V, `GND` → GND | Measures the command pulse (544–2400 µs) and turns the horn toward the resulting angle at up to 360°/s. Slows down below 5 V and shows **no power** below 3.5 V, or when `VCC` or `GND` is missing. |
 | **Servo 360°** | `SIG`, `VCC`, `GND` | `SIG` → D9 (or another GPIO), `VCC` → 5V, `GND` → GND | Uses pulse width to set continuous speed and direction. Slows down below 5 V. Stops near 1,500 µs or when the signal or power drops. |
 | **DHT11**, **DHT22** | `DATA`, `VCC`, `GND` | `DATA` → a digital pin with pull-up, `VCC` → 3.3 V or 5 V, `GND` → GND | Set the temperature and the humidity. The DHT22 measures −40 to 80 °C and 0 to 100 % in steps of 0.1, every 2 seconds. The DHT11 measures 0 to 50 °C and 20 to 90 % in whole numbers, every second. |
@@ -201,6 +207,8 @@ You see each step on the circuit, and **Undo** takes back what it changed there.
 | **Stepper motor 28BYJ-48**, **ULN2003 driver**, or both as one | Motor: `BLUE`, `PINK`, `YELLOW`, `ORANGE`, `RED`. Driver: `IN1`–`IN4`, `GND`, `VCC`, `A`–`D`, `COM` | `IN1`–`IN4` → four pins, `VCC` → a 5 V supply. The motor's plug fits the driver's socket. | Works with the Stepper library. The axle turns step by step, and the driver's LEDs show its coils. |
 | **Relay SPDT** and **DPDT** without a module | `COIL1`, `COIL2`, `COM`, `NC`, `NO`, twice for the DPDT | The coil needs a transistor and a diode. | The lever on its case shows which way the contact lies. |
 | **Inductor** | `1`, `2` | In series to smooth a current | Set inductance, unit and current rating in **Properties**. It looks like what one buys for these values. Switched off without a diode, it makes a high voltage. |
+| **Transformer** | `1`, `2` (primary), `3`, `CT`, `4` (secondary) | An **AC supply** → `1` and `2`, the load, or a rectifier, at `3` and `4` | Choose the type (step-down, step-up, isolation, center tap, autotransformer), the core and both voltages in **Properties**. It passes only what changes: a battery heats it until it burns. |
+| **1.5 V AA battery** | `V+`, `GND` | Anywhere | A case with a switch. Right-click it for 1 to 4 batteries, 1.5 to 6 V. |
 | **Light bulb** | `1`, `2` | Across a supply of its voltage | It glows as its filament gets hot, and burns out from too much voltage. |
 | **NeoPixel**, rings of 12, 16 and 24, strips of 4 to 20 | `DIN`, `VCC`, `GND`, `DOUT` | A pin → 330 Ω → `DIN`, `VCC` → 5 V. `DOUT` → the `DIN` of the next one | Works with Adafruit NeoPixel and FastLED, on the Uno and every ESP32 board. |
 | **DIP switches**: DPST, 4 × SPST, 6 × SPST | `A1`, `B1` and so on | `A` → GND, `B` → a pin with a pull-up | A click on a lever moves it, also while the circuit runs. |

@@ -262,7 +262,6 @@ class SimulatorEngine:
         parts = self.parts.values()
         supplies = {part.id: part for part in parts if isinstance(part, DCSupply) or isinstance(part, Regulator) and part.is_on
                     } if self.live else {}
-        self.hub.turned = False
         if supplies:
             loads = supply_loads(live_boards, usb, self.hub, supplies, parts, self.board_draw)
             for uid, supply in supplies.items():
@@ -760,7 +759,7 @@ class SimulatorEngine:
         self.set_wires([wire for wire in self.wires if all(end[0] != part.id or end[1] in pins for end in wire)])
 
     def _refresh_supply_loads(self):
-        self._measured = None
+        self._measured, self.hub.turned = None, False  # what switches because of the new voltages counts the next time
         for part in self.parts.values():
             if isinstance(part, SUPPLIES):
                 part.refresh_load(self.parts.values())

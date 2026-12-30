@@ -184,3 +184,16 @@ This is a part of `simulator-user-rules`. The same goes here: only the owner can
 - **Where:** `gui/canvas_items.py::paint_pin_label` draws the name on a tag with its own background.
 - **Guard:** `selftest/test_wiring.py::check_pin_tags`.
 - **Ours:** the tag stands beside the part, on the side of the pin, keeps its size at every zoom and never covers the pin.
+
+### A changed setting shows at once
+
+- **Asked:** 2026-12-30, about the channels of the relay board: "the relay board won't update when I hit enter and I need to unselect the relay before the config goes thru. I don't know if this happens to other components but keep it updated as soon as users hit enter."
+- **Where:** `gui/canvas_items.py::PartItem.refresh` compares the properties too, not only the state of the part.
+- **Guard:** `selftest/test_graphics_card.py::check_live_parts`.
+
+### Text, images and drawings are labels
+
+- **Asked:** 2026-12-30, "Move the 'Text' component to another category, name the category as 'Label'. It consist the 'Text' and an 'Image' [...] letting the user copy an image and paste it directly on the simualtor and can be resizable." And: "Drawing, also inside the Label category - when using clicked this, there should be a floating color picker, eraser, undo/redo button, eraser(only erase where the mouse pointed and resizable), and the drawing pen/pencil/marker."
+- **Where:** `sim/parts/notes.py`, `gui/note_items.py`, `gui/drawing_tools.py::DrawingTools` and `gui/main_window.py::MainWindow._paste_picture`.
+- **Guard:** `selftest/test_wiring.py::check_pasted_image`, `selftest/test_wiring.py::check_drawing` and `selftest/test_wiring.py::check_text`.
+- **Ours:** Ctrl+V pastes what was copied last, a picture or parts. A picture keeps its shape while its corner is dragged. It is kept in the project, made smaller when it is very large. The eraser only works on drawings, and each stroke is one step to undo. A run locks drawings, as it does the circuit. The assistant can write a text, but no picture or drawing.

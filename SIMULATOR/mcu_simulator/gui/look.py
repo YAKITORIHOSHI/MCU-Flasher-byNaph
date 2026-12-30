@@ -427,8 +427,6 @@ QToolBar#sim-toolbar QPushButton[docked="true"][run="true"]:enabled {{ backgroun
 QToolBar#sim-toolbar QPushButton[docked="true"][run="true"]:enabled:hover {{ background: {_down('#686d6f', '#4d5153')}; }}
 QToolBar#sim-toolbar QFrame#separator-vertical {{ background: rgba(255, 255, 255, 46); border: none;
     min-width: 1px; max-width: 1px; margin: 9px 4px; }}
-QLabel#sim-beta {{ color: #f2c46b; background: transparent; border: 1px solid rgba(242, 196, 107, 120); border-radius: 6px;
-    padding: 1px 6px; margin: 0 6px 0 4px; font-size: 9px; font-weight: 700; }}
 QLabel#sim-status {{ {sunken} color: {text}; border-radius: 10px; padding: 4px 12px; font-weight: 500; }}
 
 /* ── Tabs. What is chosen is a pale pill, or a pressed-in shape on the pages of a board, and never has a line under it ── */
@@ -479,6 +477,9 @@ QTabWidget#workspace-tabs QTabWidget#sim-board-pages QTabBar#sim-file-tabs::tab:
 /* ── The map, its cards, the library and the table ── */
 QGraphicsView#sim-canvas {{ background: transparent; border: none; }}
 QWidget#sim-schematic QPushButton[wiringZoom="true"], QGraphicsView#sim-canvas QPushButton[wiringZoom="true"] {{ padding: 2px; }}
+QPushButton#sim-project-place {{ background: transparent; color: {text}; border: none; border-radius: 7px; padding: 3px 8px; font-weight: 500; }}
+QPushButton#sim-project-place:hover {{ background: {t['glass_highlight']}; }}
+QWidget#sim-drawing-tools QPushButton:checked {{ border: 2px solid {palette.ACCENT[mode()]}; }}
 QWidget#sim-part-card QGroupBox {{ background: transparent; border: none; }}
 QToolButton#sim-build-close {{ background: transparent; border: none; border-radius: 6px; padding: 0; }}
 QToolButton#sim-build-close:hover {{ background: {t['sunk']}; }}

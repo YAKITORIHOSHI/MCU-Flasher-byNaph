@@ -12,8 +12,9 @@ import math
 from PySide6.QtCore import QPointF, QRectF, Qt
 from PySide6.QtGui import QColor, QFont, QFontMetricsF, QLinearGradient, QPainterPath, QPen, QPolygonF, QTransform
 
-from gui.canvas_items import (LCD_CELL, LED_COLORS, PART_ITEM_CLASSES, DialItem, LcdItem, ModuleItem, Pad, PartItem, _component_svg,
-                              _draw_svg, _light_glow, paint_setting, row, stretched)
+from gui import component_art
+from gui.canvas_items import (LCD_CELL, LED_COLORS, PART_ITEM_CLASSES, DialItem, LcdItem, ModuleItem, Pad, PartItem, PrintedItem,
+                              _component_svg, _draw_svg, _light_glow, paint_setting, row, snap, stretched)
 from sim.parts.analog import REGULATORS
 from sim.parts.basic import RESISTIVE_SENSORS
 from sim.parts.infrared import KEYS
@@ -28,7 +29,6 @@ ModuleItem.ART |= {
     "nmos": ("TRANSISTORS/irlz44n.svg", row(15, 105, "G", "D", "S")),
     "pmos": ("TRANSISTORS/irf9540n.svg", row(15, 105, "G", "D", "S")),
     "battery-9v": ("BATTERIES/9v.svg", {"V+": (35, 10), "GND": (65, 10)}),
-    "battery-aa": ("BATTERIES/aa.svg", {"V+": (45, 5), "GND": (45, 295)}),
     "battery-cr2032": ("BATTERIES/cr2032.svg", {"V+": (45, 125), "GND": (75, 125)}),
     "dc-motor": ("MOTORS/dc-motor.svg", {"M+": (50, 105), "M-": (80, 105)}),
     "gearmotor": ("MOTORS/gearmotor.svg", {"M+": (25, 200), "M-": (25, 215)}),
@@ -473,6 +473,48 @@ class SlideSwitchItem(ModuleItem):
             painter.drawLine(QPointF(left + x, 9), QPointF(left + x, 22))
 
 
+class BatteryCaseItem(PrintedItem):
+    """A case for one to four cells. A right click offers how many, and a click on its switch turns it on or off."""
+    PLUGS = False
+    LOOKS = "cells", "enabled"
+
+    def _layout_pads(self):
+        middle = self.part.SIZE[0] // 2
+        self._pads = [Pad(name, QPointF(middle + x, 5), info["label"]) for (name, info), x in zip(self.part.terminals().items(), (15, -15))]
+
+    def art(self):
+        return component_art.battery_case(self.part.count, self.part.is_on)
+
+    def refresh(self):
+        if self._pads[0].pos.x() != self.part.SIZE[0] // 2 + 15:  # another number of cells
+            pin = self.mapToScene(self._pads[0].pos)
+            self.prepareGeometryChange()
+            self._layout_pads()
+            self._straight = [pad.pos for pad in self._pads]
+            self.setTransformOriginPoint(snap(self.part.SIZE[0] / 2), snap(self.part.SIZE[1] / 2))
+            self.moveBy(*(pin - self.mapToScene(self._pads[0].pos)).toTuple())  # it grows to both sides, and its wires stay where they are
+            self._bend_legs()
+            if self.scene() is not None:
+                self.scene().pins_changed(self)
+        super().refresh()
+
+    def menu_settings(self):
+        return {f"{number} {'battery' if number == 1 else 'batteries'}": ("cells", number) for number in range(1, 5)}
+
+    def click_settings(self, local):
+        return self.flip("enabled") if QRectF(self.part.SIZE[0] / 2 - 22, 312, 44, 23).contains(local) else {}
+
+    def controls(self):
+        return {"enabled": ""}
+
+    def flip(self, name):
+        return {"enabled": not self.part.props["enabled"]}
+
+    def hoverMoveEvent(self, event):
+        super().hoverMoveEvent(event)
+        self.setToolTip(self.with_key("enabled", f"Click to switch it {'off' if self.part.is_on else 'on'}") if self.click_settings(event.pos()) else "")
+
+
 class RemoteItem(LooseItem):
     """Its keys work while the circuit runs. Until then a press moves the remote like any other part."""
     LABELS = {"PREV": "|◀◀", "NEXT": "▶▶|", "PLAY": "▶||"}
@@ -876,7 +918,7 @@ class ScopeItem(DialItem, LooseItem):
 PART_ITEM_CLASSES |= {
     **{part.KIND: ModuleItem for part in (*REGULATORS, Lm317Part)},
     **dict.fromkeys(("npn", "pnp", "nmos", "pmos", "battery-cr2032", "header-8"), ModuleItem),
-    **dict.fromkeys(("battery-9v", "battery-aa"), LooseItem),
+    "battery-9v": LooseItem, "battery-aa": BatteryCaseItem,
     **{part.KIND: SlidingItem for part in RESISTIVE_SENSORS},
     "gas": GasItem, "lcd-i2c": BackpackLcdItem, "ldr": LightModuleItem, "hcsr04": FieldItem, "ping": PingItem, "pir": PirItem,
     "pot": PotItem, "slide-switch": SlideSwitchItem, "ir-remote": RemoteItem, "ir-receiver": IrReceiverItem,

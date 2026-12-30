@@ -1,4 +1,4 @@
-"""The drawings of resistors, diodes, capacitors and inductors. They carry what a real one has printed on it, and its size.
+"""The drawings of resistors, diodes, capacitors, inductors and transformers. They carry what a real one has printed on it, and its size.
 
 Each picture is a file of the parts folder with places such as {volts} to fill in. A function here gives its finished text,
 and `gui/canvas_items.py` turns that into a picture and keeps it.
@@ -62,6 +62,15 @@ def capacitor(name: str, value: str, volts: str, room: int) -> str:
     return _filled(f"CAPACITORS/{name}", value=value, volts=volts, scale=f"{min(1.0, room / len(value)):.2f}")
 
 
+@lru_cache(maxsize=16)
+def battery_case(cells: int, on: bool) -> str:
+    """Its cells lie the other way around by turns, as their springs in a real one do."""
+    wide = 10 + 90 * cells
+    turned = "".join(f'<g transform="translate({9 + 90 * at} 36)"><use href="#cell"{" transform='rotate(180 41 135)'" if at % 2 else ""}/></g>' for at in range(cells))
+    return _filled("BATTERIES/aa", wide=wide, case=f"{wide - 1.6:g}", bay=wide - 10, shine=wide - 5, middle=wide // 2, cells=turned, count=cells,
+                   knob=1.5 if on else -18.5, key="#58c777" if on else "#9aa4aa", onink="#ffffff" if on else "#7e888e", offink="#7e888e" if on else "#ffffff")
+
+
 INDUCTOR_TURNS = {"air": (3, 5, 7, 9), "ring": (10, 14, 18, 22)}  # a coil has a picture for each number of turns
 
 
@@ -79,3 +88,12 @@ def inductor(style: str, value: str, rating: str, bands: tuple[str, ...], amps: 
     sizes = [f"{min(top, wide_enough / (.62 * len(text))):.1f}" for text, wide_enough, top in zip((value, rating), room, most)]
     return _filled(f"INDUCTORS/{name}", value=value, rating=rating, valuesize=sizes[0], ratingsize=sizes[1],
                    wide=f"{wide:.2f}", edge=f"{wide + 1:.2f}", shine=f"{wide * .3:.2f}")
+
+
+@lru_cache(maxsize=64)
+def transformer(core: str, value: str, rating: str, ends: tuple[int, ...], dots: tuple[int, ...]) -> str:
+    """``ends`` are the heights of its secondary's leads, and ``dots`` those of the marks at the start of both windings."""
+    sizes = [f"{min(most, 58 / (.62 * len(text))):.1f}" for text, most in ((value, 11), (rating, 9))]
+    return _filled(f"TRANSFORMERS/{core}", value=value, rating=rating, valuesize=sizes[0], ratingsize=sizes[1],
+                   ends="".join(f'<rect x="148" y="{y - 1.4:g}" width="24" height="2.8" rx="1.2"/>' for y in ends),
+                   dots="".join(f'<circle cx="{x}" cy="{y}" r="3.4" fill="#fff" stroke="#22282c" stroke-width=".8"/>' for x, y in zip((34, 141), dots)))

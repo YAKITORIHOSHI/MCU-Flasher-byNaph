@@ -196,6 +196,17 @@ def test_batteries():
         engine.set_live(False)
         assert engine.planned_power(())[MCU].issue or runs
 
+    # Four in one case do the same as four in a row, and its switch takes them off.
+    engine = bench({"b": ("battery-aa", {"cells": 4}), "l": resistor(5.4)}, [(("b", "V+"), ("l", "1")), (("l", "2"), ("b", "GND"))])
+    case = engine.parts["b"]
+    assert case.spec() == "4 × 1.5 V AA, 6 V" and near(case.amps, 1) and near(case.state()["volts"], 5.4), case.state()
+    for on in False, True:
+        engine.change_part("b", {"enabled": on}, control=True)
+        settle(engine, .1)
+        assert (case.state()["volts"] > 5) == (engine.measure().part("l").amps > .9) == on, (on, case.state(), engine.measure().part("l"))
+    engine.change_part("b", {"cells": 2})
+    assert near(engine.measure().part("l").volts, 3 * 5.4 / 5.7), engine.measure().part("l")
+
     # An LED on batteries alone, without any board, stays dark before Play and after Stop.
     lamp = [*row, (("b3", "V+"), ("d", "A")), (("d", "K"), ("b0", "GND"))]
     engine = SimulatorEngine()

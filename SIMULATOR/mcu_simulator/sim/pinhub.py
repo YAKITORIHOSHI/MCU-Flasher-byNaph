@@ -133,7 +133,7 @@ class Branch:
         self.drop = drop if self.law is None else 0.0
         self.siemens = 1 / ohms
         self.control = mate[0] if mate else None  # the other path of a transistor, which this one follows
-        self.mates = self,  # the paths that only make sense together, so all those of a transistor
+        self.mates = self,  # the paths that only make sense together, so all those of a transistor or a transformer
         self.store = part if self.law is not None and self.law.stores else None  # a capacitor, a coil, a motor
         self.on = part.switches.get(index, 1) if part else 1  # 0 while a transistor is off, or its (duty, frequency)
         self.x = self.y = None  # where on its curve it was found last
@@ -450,7 +450,7 @@ class PinHub:
                     branch.law, branch.control = laws.base_alone(part.conductors()[branch.control][3]), None
                 else:  # its control is short-circuited, so it stays closed
                     del paths[index]
-            if any(branch.control is not None for branch in paths.values()):
+            if part.TOGETHER or any(branch.control is not None for branch in paths.values()):
                 for branch in paths.values():
                     branch.mates = tuple(paths.values())
             for branch in paths.values():
@@ -1077,6 +1077,10 @@ class PinHub:
     def remembers(self, end) -> bool:
         """Whether a capacitor, a coil or something else with a memory is in the same part of the circuit as this terminal."""
         return self.nets.get(self.term_net.get(end)) in self._charging_nets
+
+    def winds(self, *nets) -> bool:
+        """Whether a coil keeps the current around one of these nets going."""
+        return any(branch.law.kind == solver.COIL for net in nets if (group := self._charging_nets.get(net)) is not None for _, branch in group.stores)
 
     def traces(self, net) -> bool:
         """Whether a group with a store hands every step of this net to the oscilloscopes by itself."""

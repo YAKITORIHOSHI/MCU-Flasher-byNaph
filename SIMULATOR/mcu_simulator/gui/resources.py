@@ -19,7 +19,7 @@ class Resources(package_browser.ArduinoBrowser):
     def __init__(self, compiling=lambda: False):
         self._compiling = compiling
         super().__init__()
-        self.setWindowTitle("Resources — MCU Simulator BETA")
+        self.setWindowTitle("Resources — MCU Simulator")
         self.setWindowIcon(theme.sim_icon())
         QTimer.singleShot(0, self._initial_load)
 

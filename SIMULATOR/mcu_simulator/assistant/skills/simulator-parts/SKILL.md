@@ -47,12 +47,15 @@ built, tell them first.
 - `button-matrix`: sixteen pushbuttons S1 to S16 on a board, row by row, wired and read like a keypad. `press MATRIX.S7` pushes one.
 - `inductor`: `inductance`, `unit` (pH, nH, uH, mH, H, kH, MH, GH) and `rating` in amperes. Whatever switches its current off needs a `diode-schottky` across
   it, `K` to the plus side, or it makes some hundred volts.
+- `transformer`: the `ac-supply` on `P1` and `P2`, the load or a rectifier on `S1` and `S2`, with `CT` in the middle of a center tap. Set `type`, `primary`,
+  `secondary` and `power`. Direct current does not pass, and burns it.
 - `light-bulb`: `volts` and `watts` are its rating. It takes ten times its current at first, so it needs a supply or a transistor, never a pin.
 - `usb-cable`: `V+` 5 V and `GND` give 0.5 A. `D-` and `D+` are only drawn, because no board here takes data from it.
 - `buzzer`: the passive one. 100 Ω between the pin and `S`, and `tone()` in the sketch: a steady HIGH stays silent.
 - `buzzer-active`: it has its own tone, so HIGH is enough. Up to 5.5 V, and 30 mA is much for a pin, so a transistor drives it better.
 - `text`: a note or a label on the map, with `text` (write \n for a new line), `size`, `color` and `background`. It has no pins and belongs to no
   circuit. Put one beside something only when the person asks for labels or notes, and leave their own words as they are.
+- `image`, `drawing`: only the person makes these, by pasting and by hand. Leave them where they are.
 - `breadboard*`: feed each rail with one wire, and take VCC and GND for the parts from the rails.
 
 ## Diodes and capacitors
@@ -171,7 +174,8 @@ built, tell them first.
 ## Supplies and meters
 
 - `battery-9v`: 0.5 A at most, so no motors or servos. It feeds an Uno at VIN.
-- `battery-aa`, `battery-cr2032`: 1.5 and 3 V. In a row, plus to minus, they add up. A coin cell gives only some mA: one LED, but no board and no motor.
+- `battery-aa`: a case with `cells`, 1 to 4 of 1.5 V in a row, and a switch, `enabled`. Four give 6 V.
+- `battery-cr2032`: 3 V. Batteries in a row, plus to minus, add up. A coin cell gives only some mA: one LED, but no board and no motor.
 - `function-generator`: `V~` and `GND`, up to 100 mA. `offset` is the middle and `amplitude` the whole height, so 5 and 2.5 give 0 to 5 V for a pin. Never
   let it go below 0 V at a pin.
 - `oscilloscope`: `GND` to the circuit's GND, `CH1` and `CH2` to what you want to see. `time`, `volts1` and `volts2` are for one square, and `trigger` belongs to

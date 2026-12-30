@@ -59,6 +59,11 @@ def _number(text, low, high, what="number"):
     return value
 
 
+def _brief(value):
+    """A property as text. Of a picture or a drawing only how much there is."""
+    return f"({len(value)} characters)" if isinstance(value, str) and len(value) > NOTE_LIMIT else value
+
+
 def _in_practice(kind) -> list[str]:
     """What the assistants' skill about parts says of one kind: its entries start with the kinds they are about."""
     text = re.sub(r"\n +", " ", PRACTICE.read_text(encoding="utf-8"))
@@ -241,7 +246,7 @@ class Commands:
         Every board, part, wire and plugged pin, with ids, places, properties and the corners of each wire."""
         lines = []
         for uid, item in self._items().items():
-            props = "" if uid in self.scene.boards else "".join(f" {name}={value}" for name, value in item.part.props.items())
+            props = "" if uid in self.scene.boards else "".join(f" {name}={_brief(value)}" for name, value in item.part.props.items())
             kind = f"board:{item.board_key}" if uid in self.scene.boards else item.part.KIND
             keys = "".join(f" {name}:{key}" for name, key in item.trigger_keys.items())
             lines.append(f"{uid} {kind} {_place_text(item)}{props}{' keys' if keys else ''}{keys}")
@@ -277,7 +282,7 @@ class Commands:
                       + f" at {pad.pos.x():g},{pad.pos.y():g}" for pad in item.pads()]
         for name, prop in props.items():
             choice = (f"one of {', '.join(map(choice_text, prop.choices))}" if prop.ptype == "choice" else "true or false"
-                      if prop.ptype == "bool" else "text" if prop.ptype == "str" else
+                      if prop.ptype == "bool" else "text" if prop.ptype == "str" else "only a person makes it, on the map" if prop.ptype == "data" else
                       r"text, with \n for a new line" if prop.ptype == "note" else
                       f"{prop.minimum if prop.minimum is not None else 'any'} to "
                       f"{prop.maximum if prop.maximum is not None else 'any'}")
@@ -401,6 +406,8 @@ class Commands:
             raise Refused(f"The circuit has no room for another board like {kind}.")
         if values:
             self._parsed(create_part(kind, "") or self._no_kind(kind), values)  # refuse before anything is placed
+        if kind in ("image", "drawing"):
+            raise Refused("Only a person puts a picture or a drawing on the map. `text` is yours to use.")
         uid = self.window._add_part(kind, position, int(turn))
         if uid is None:
             self._no_kind(kind)
@@ -689,6 +696,8 @@ class Commands:
         for name, text in values.items():
             if (prop := props.get(name)) is None:
                 raise Refused(f"{part.LABEL} has no property '{name}'. It has {', '.join(props) or 'none'}.")
+            if prop.ptype == "data":
+                raise Refused(f"Only a person makes the {prop.label.casefold()} of this, on the map.")
             if prop.ptype == "choice":
                 value = next((choice for choice in prop.choices if choice_text(choice).casefold() == text.casefold()), None)
                 if value is None:
@@ -738,7 +747,7 @@ class Commands:
             self.window._set_own_current(item, float(values["own_ma"]))
             return f"{item} own_ma={board.own_ma:g}"
         self._set(item, values)
-        return f"{item} " + " ".join(f"{name}={value}" for name, value in self._part(item).props.items())
+        return f"{item} " + " ".join(f"{name}={_brief(value)}" for name, value in self._part(item).props.items())
 
     def do_key(self, item, key=None, move=""):
         """key ID [KEY|none] [move]

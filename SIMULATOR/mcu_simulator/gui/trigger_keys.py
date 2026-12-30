@@ -15,8 +15,9 @@ NAMED = {
     Qt.Key.Key_Left: "Left", Qt.Key.Key_Right: "Right", Qt.Key.Key_Up: "Up", Qt.Key.Key_Down: "Down",
     Qt.Key.Key_Insert: "Insert", Qt.Key.Key_Home: "Home", Qt.Key.Key_End: "End",
     Qt.Key.Key_PageUp: "PgUp", Qt.Key.Key_PageDown: "PgDn",
-    **{Qt.Key(Qt.Key.Key_F1 + number - 1): f"F{number}" for number in range(1, 13) if number != 5},  # F5 plays and pauses
+    **{Qt.Key(Qt.Key.Key_F1 + number - 1): f"F{number}" for number in range(1, 13) if number not in range(5, 10)},  # those run the circuit
 }
+FORMER = "F6", "F7", "F8", "F9"  # a project could give them to a button before they ran the circuit. It opens without them
 COMMANDS = Qt.KeyboardModifier.ControlModifier | Qt.KeyboardModifier.AltModifier | Qt.KeyboardModifier.MetaModifier
 HELP = "This key works it while the simulation runs, unless you are typing somewhere"
 FEW = 6  # fields that a card shows at once

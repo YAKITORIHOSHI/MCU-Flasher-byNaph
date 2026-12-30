@@ -5,12 +5,13 @@ Its minus is a ground, unless it sits on the plus of another supply. Batteries i
 
 from __future__ import annotations
 
-from .base import CATALOG, Part
+from .base import CATALOG, Part, PropDef
 
 
 class BatteryPart(Part):
     GIVES = STACKS = True
     grounded = True  # set by the hub
+    is_on = True
     VOLTS, OHMS = 9.0, 1.7
     WARN_AMPS, MOST_AMPS = 1.0, 2.5
     MOST_CHARGE = .15  # amperes backward, which it cannot store
@@ -34,7 +35,7 @@ class BatteryPart(Part):
 
     def state(self):
         amps = self.amps
-        return {"volts": 0.0 if self.broken else self.VOLTS - amps * self.OHMS, "amps": amps}
+        return {"volts": 0.0 if self.broken or not self.is_on else self.VOLTS - amps * self.OHMS, "amps": amps}
 
 
 class NineVoltPart(BatteryPart):
@@ -43,9 +44,42 @@ class NineVoltPart(BatteryPart):
 
 
 class PenlightPart(BatteryPart):
+    """One to four cells in a row, in a case with a switch."""
     KIND, LABEL = "battery-aa", "1.5 V AA battery"
-    SIZE = (90, 300)
-    VOLTS, OHMS, WARN_AMPS, MOST_AMPS = 1.5, .15, 3.0, 7.0
+    WARN_AMPS, MOST_AMPS = 3.0, 7.0
+    LIVE = "enabled",
+    cells = PropDef("int", 1, "Batteries", minimum=1, maximum=4, step=1)
+    enabled = PropDef("bool", True, "Switched on")
+
+    @property
+    def count(self) -> int:
+        return int(min(4, max(1, self.props["cells"])))
+
+    @property
+    def SIZE(self):
+        return 10 + 90 * self.count, 355
+
+    @property
+    def VOLTS(self) -> float:
+        return 1.5 * self.count
+
+    @property
+    def OHMS(self) -> float:
+        return .15 * self.count
+
+    @property
+    def is_on(self) -> bool:
+        return bool(self.props["enabled"])
+
+    def conductors(self):
+        return super().conductors() if self.is_on else ()
+
+    def on_prop(self, name, value):
+        if self.hub is not None:
+            self.hub.conductors_changed()
+
+    def spec(self):
+        return f"{self.count} × 1.5 V AA, {self.VOLTS:g} V"
 
 
 class CoinCellPart(BatteryPart):

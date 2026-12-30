@@ -418,10 +418,6 @@ class WorkspaceTools(PaneTabs):
             }}
             QLabel#viewer-status {{ background: {glass['reading_alt']}; border-radius: 6px; padding: 2px 5px; }}
             QLabel#viewer-empty {{ background: {glass['reading']}; border-radius: 6px; }}
-            QLabel#wiring-beta {{
-                background: {glass['accent_bottom']}; border: 1px solid {glass['rim']};
-                padding: 2px 6px; border-radius: 8px; font-size: 11px; font-weight: 600;
-            }}
             QPushButton#wiring-warning-button:enabled {{ color: {warning}; }}
             QComboBox#schematic-pin-count {{ padding-left: 6px; padding-right: 3px; }}
             QScrollArea#wiring-scroll, QWidget#wiring-details {{ background: transparent; }}

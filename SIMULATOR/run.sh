@@ -7,7 +7,7 @@ set -euo pipefail
 fail() {
     printf '%s\n' "$1" >&2
     if [[ -n "${DISPLAY:-}${WAYLAND_DISPLAY:-}" ]] && command -v zenity >/dev/null 2>&1; then
-        zenity --error --title='MCU Simulator BETA' --width=520 --no-markup --text="$1" 2>/dev/null || true
+        zenity --error --title='MCU Simulator' --width=520 --no-markup --text="$1" 2>/dev/null || true
     fi
     exit 1
 }

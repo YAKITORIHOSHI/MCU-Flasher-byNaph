@@ -312,7 +312,7 @@ them, see the [README](README.md).
   Serial Monitor (an address the board prints enables the tab), and keeps the page loaded and refreshing while you switch to
   Preview or another workbench tab. Workbench reuses analysis of
   unchanged source files, and Reload reads the latest HTML before rendering.
-- **Schematic (Beta).** Select a board and configure GPIO to generate a 2D
+- **Schematic.** Select a board and configure GPIO to generate a 2D
   wiring diagram from the sketch. Pin comments identify components and series
   resistors. Parts stand on both sides of the board, or in one column when the
   panel is narrow. Each signal wire has its own color, every terminal names the
@@ -649,14 +649,15 @@ them, see the [README](README.md).
   password, and a save puts the cursor back in Variable.
 - **Developer Access.** Private issue tickets shared across your signed-in
   devices, with aligned search and filter fields and evenly spaced count tiles.
-- **MCU Simulator (beta).** Runs Arduino sketches on a drawn circuit, without a
+- **MCU Simulator.** Runs Arduino sketches on a drawn circuit, without a
   board: an Arduino Uno with a built-in processor emulator, and ESP32, ESP32-S3 and
-  ESP32-C3 boards in Espressif's emulator. LEDs, diodes, capacitors, buttons, servos,
-  sensors, displays, logic chips, breadboards and DC and AC supplies follow Ohm's law, so a
+  ESP32-C3 boards in Espressif's emulator. LEDs, diodes, capacitors, transformers, buttons,
+  servos, sensors, displays, logic chips, breadboards and DC and AC supplies follow Ohm's law, so a
   part over its limits heats up and breaks until **Reset**. Diodes, transistors, op-amps, coils
   and motors have the curves of their datasheets, compared with SPICE, and a circuit without any
   board runs too. A button or a switch can have a key of the
-  keyboard, such as Q, which presses it while the circuit runs. A running circuit has a processor
+  keyboard, such as Q, which presses it while the circuit runs. Texts, pasted pictures and drawings
+  explain a circuit on its map. A running circuit has a processor
   core of its own, so drawing and moving the map does not slow it down. The Inspector and a multimeter
   show volts, amperes and watts. ESP32 boards have WiFi, with a router that leads to the
   internet (web servers, HTTPS, Firebase), and Bluetooth Low Energy. **Print** saves the

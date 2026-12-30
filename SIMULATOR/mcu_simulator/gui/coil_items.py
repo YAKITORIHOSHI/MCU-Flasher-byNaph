@@ -1,4 +1,4 @@
-"""The map's pictures of coils and what they move: the inductor, the vibration motor, the bare relays, the stepper motor, the
+"""The map's pictures of coils and what they move: the inductor, the transformer, the vibration motor, the bare relays, the stepper motor, the
 buzzer, and what usually drives or feeds them: the transistors for it and the USB cable."""
 
 from __future__ import annotations
@@ -54,6 +54,36 @@ class InductorItem(PrintedItem):
 
     def refresh(self) -> None:
         if self.part.style != self._style:
+            self.prepareGeometryChange()
+            self._layout_pads()
+            self._straight = [pad.pos for pad in self._pads]
+            self._bend_legs()
+            if self.scene() is not None:
+                self.scene().pins_changed(self)
+        super().refresh()
+
+
+class TransformerItem(PrintedItem):
+    """Its picture follows its core, and its pins follow its type."""
+    PLUGS = False
+    LOOKS = "type", "core", "dots", "primary", "secondary", "power"
+    PICTURES = {"Air": "air", "Iron": "iron", "Laminated iron": "laminated", "Ferrite": "ferrite"}
+    SPOTS = {"P1": (5, 45), "P2": (5, 105), "S1": (170, 45), "CT": (170, 75), "S2": (170, 105)}
+
+    def _layout_pads(self) -> None:
+        self._pads = [Pad(name, QPointF(*self.SPOTS[name]), info["label"]) for name, info in self.part.terminals().items()]
+
+    def caption(self) -> str:
+        return f"{self.part.spec().partition(',')[0]} transformer"
+
+    def art(self) -> str:
+        volts, rating = self.part.spec().split(", ")
+        ends = tuple(self.SPOTS[name][1] for name in self.part.terminals() if name[0] in "SC")
+        return component_art.transformer(self.PICTURES[self.part.props["core"]], volts.replace(" V to ", ":"), rating, ends,
+                                         (45, 105 if self.part.props["dots"] == "Inverted" else 45))
+
+    def refresh(self) -> None:
+        if len(self._pads) != len(self.part.terminals()):
             self.prepareGeometryChange()
             self._layout_pads()
             self._straight = [pad.pos for pad in self._pads]
@@ -172,7 +202,7 @@ class BuzzerItem(_Lively):
 
 
 PART_ITEM_CLASSES |= {
-    "inductor": InductorItem, "vibration-motor": VibrationMotorItem, "relay-spdt": BareRelayItem, "relay-dpdt": BareRelayItem,
+    "inductor": InductorItem, "transformer": TransformerItem, "vibration-motor": VibrationMotorItem, "relay-spdt": BareRelayItem, "relay-dpdt": BareRelayItem,
     "stepper": StepperItem, "uln2003": StepperDriverItem, "stepper-set": StepperDriverItem, "buzzer": BuzzerItem, "buzzer-active": BuzzerItem,
     **dict.fromkeys(("tip120", "nmos-small", "pmos-small"), ModuleItem), "usb-cable": LooseItem,
 }

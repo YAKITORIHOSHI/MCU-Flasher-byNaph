@@ -547,8 +547,8 @@ class ProjectPicker(project_dialog.ProjectDialog):
 
     def _setup_ui(self):
         super()._setup_ui()
-        self._title_lbl.setText("MCU Simulator <span style='font-size: 11px'>BETA</span>")
-        self._title_lbl.setAccessibleName("MCU Simulator, beta")
+        self._title_lbl.setText("MCU Simulator")
+        self._title_lbl.setAccessibleName("MCU Simulator")
         self._brand_mark.setAccessibleName("MCU Simulator icon")
         self._folder_info.hide()
         if self._save_open is not None:

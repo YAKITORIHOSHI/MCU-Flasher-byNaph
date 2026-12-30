@@ -29,6 +29,20 @@ def _inductor(part):
     return part.spec() + (f"\n{amount(part.amps, 'A')} flows through it" if part.live else "")
 
 
+def _transformer(part):
+    if part.broken:
+        return "Its windings have burned. Check its voltage and its power, then press Reset."
+    ratio = part.ratio
+    turns = f"{ratio:.4g}:1" if ratio >= 1 else f"1:{1 / ratio:.4g}"
+    if not (found := part.readings()):
+        return f"{part.spec()}\n{turns} turns"
+    if part.gets_dc:
+        return "Gets direct current, which no transformer passes on. Its primary only warms up."
+    texts = [f"{name}: {amount(volts, 'V')} AC, {amount(amps, 'A')}" for name, (volts, amps) in zip(
+        ("Primary", "Secondary") if len(found) == 2 else ("Primary", "3 to CT", "CT to 4"), found.values())]
+    return "\n".join([*texts, f"{turns} turns · {amount(part.watts, 'W')} of heat"])
+
+
 def _vibration(part):
     return BURNED if part.broken else IDLE if not part.live else "Vibrates" if part.state()["shake"] > .02 else "Stands still"
 
@@ -118,7 +132,9 @@ def _keypad(part):
 
 READOUTS = {
     "sd-card": _card_module, "tft-touch": _touch_tft,
-    "light-bulb": _bulb, "inductor": _inductor, "vibration-motor": _vibration, "stepper": _stepper,
+    "light-bulb": _bulb, "inductor": _inductor, "transformer": _transformer,
+    "image": lambda part: "Drag its corner to resize it." if part.props["picture"] else "Copy a picture anywhere, then press Ctrl+V here.",
+    "drawing": lambda part: "Double-click it to draw on it again.", "vibration-motor": _vibration, "stepper": _stepper,
     "uln2003": _driver, "stepper-set": _driver, "usb-cable": _cable,
     **{part.KIND: _relay for part in BARE_RELAYS}, **{part.KIND: _pixels for part in NEOPIXELS}, **{part.KIND: _dip for part in DIP_SWITCHES},
     **{part.KIND: _keypad for part in KEYPADS},

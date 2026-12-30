@@ -48,7 +48,8 @@ class Transistor(Part):
     def on_current(self, pins, flow, strength, nominal, cycles):
         if (path := self.path()) is None or pins != path.pins or not path.flows:
             return
-        if len(path.flows) > 1:  # behind an AC supply it opens and closes with every wave
+        if len(path.flows) > 1 or len(path.flows[0]) > 1 and self.hub.winds(path.a, path.b):
+            # Behind an AC supply it opens and closes with every wave, and a coil never lets the whole current of an instant build up.
             volts, amps, _ = path.means
             siemens = amps / volts if amps > 1e-9 and volts > 1e-9 else 0.0
         else:

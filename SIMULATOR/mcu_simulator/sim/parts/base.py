@@ -8,6 +8,7 @@ from sim.pinhub import MCU
 CATALOG: dict[str, type] = {}
 TEXT_LIMIT = 200  # characters of a property that is a text
 NOTE_LIMIT = 1000  # and of one with several lines
+DATA_LIMIT = 4_000_000  # and of a picture or a drawing
 
 
 class PropDef:
@@ -15,7 +16,7 @@ class PropDef:
 
     def __init__(self, ptype: str, default, label: str, minimum=None, maximum=None,
                  choices: list | None = None, step=None, lowest: str = ""):
-        self.ptype = ptype  # int | float | bool | choice | str | note (several lines) | folder
+        self.ptype = ptype  # int | float | bool | choice | str | note (several lines) | folder | data (what only the map can make)
         self.default = default
         self.label = label
         self.minimum = minimum
@@ -48,6 +49,7 @@ class Part:
     CALM = False  # a motor, a coil or its heat, which needs no look more often than once in a millisecond
     ONLY_WORDS = False  # a note for whoever reads the map, and no component of the circuit
     SHOWS_WAVE = False  # what it tells comes from Branch.mean() or flows, and not from Branch.means alone
+    TOGETHER = False  # its paths only make sense together, as those of a transformer
     WATCHES = False  # acts at the moment when a charging net gets to one of its thresholds()
 
     def __init__(self, pid: str, props: dict | None = None):

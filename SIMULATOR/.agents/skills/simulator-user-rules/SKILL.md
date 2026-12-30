@@ -159,3 +159,17 @@ Here are the rules about building, running and projects. The others have their o
 Do not bring these back unless the owner asks.
 
 - Tabs for each MCU inside the Sketch tab. Called off on 2026-12-22 and replaced by the board tabs under MCU.
+
+### The title bar tells a Cloud project from a local one
+
+- **Asked:** 2026-12-30, "For Cloud Simulator Sketch Project, add a cloud icon so user will know if they are currently working on a local or cloud project."
+- **Where:** `gui/main_window.py::MainWindow._show_place`. A project is in the Cloud when its folder has the link that an upload or a download leaves.
+- **Guard:** `selftest/test_projects.py::check_cloud_button`.
+- **Ours:** a cloud with "Cloud project", or a folder with "Local project". A click opens the Cloud button's window.
+
+### F keys run the circuit
+
+- **Asked:** 2026-12-30, "Add shortcut keys for Play, Stop, Pause, Charge Flow,and Reset - ONLY F KEYS (E.g. F1)".
+- **Where:** `gui/main_window.py::MainWindow._build_ui` and `gui/trigger_keys.py::NAMED`, which leaves these keys out.
+- **Guard:** `selftest/test_wiring.py::check_run_keys` and `selftest/test_wiring.py::check_choosing_keys`.
+- **Ours:** F5 plays, and pauses what runs, as before. F6 pauses, F7 stops, F8 resets and F9 is charge flow. Ctrl+R no longer resets. The tooltips name the keys.

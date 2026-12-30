@@ -14,7 +14,7 @@ Each part has one class for how it behaves and one for how it looks. They meet o
 | Parts | File |
 | --- | --- |
 | LED, RGB LED, button, potentiometer, resistor, breadboards, both buzzers, photoresistor | `sim/parts/basic.py` |
-| Text, for notes and labels. `sim/parts/base.py::Part.ONLY_WORDS` keeps it out of the Inspector, the lists, the schematic and the way of wires | `sim/parts/notes.py`, `gui/note_items.py` |
+| Text, images and drawings, the category Label. `sim/parts/base.py::Part.ONLY_WORDS` keeps them out of the Inspector, the lists, the schematic and the way of wires | `sim/parts/notes.py`, `gui/note_items.py`, `gui/drawing_tools.py` |
 | Diodes: rectifier, signal, Schottky, Zener, TVS | `sim/parts/diodes.py` |
 | Servo, 360° servo, DHT11, DHT22, HC-SR04 | `sim/parts/sensors.py` |
 | Capacitors: ceramic, film, electrolytic, tantalum, super | `sim/parts/capacitors.py` |
@@ -28,6 +28,7 @@ Each part has one class for how it behaves and one for how it looks. They meet o
 | Transistors, MOSFETs | `sim/parts/transistors.py` |
 | Batteries, USB cable | `sim/parts/batteries.py` |
 | Inductor | `sim/parts/inductors.py` |
+| Transformer | `sim/parts/transformers.py` |
 | Light bulb, phototransistor, photodiode | `sim/parts/optical.py` |
 | NeoPixel, its rings and strips | `sim/parts/neopixels.py` |
 | DIP switches, tilt sensor | `sim/parts/switches.py` |
@@ -85,6 +86,9 @@ Three rules for a part:
 - **Resistor:** any value inside the limits of the class, with colour bands to three digits. Older names such as 2k2 still open. Its `watts` is one of the ratings that shops sell, and `sim/stress.py` burns it above that. A project without a rating gets 0.25 W.
 - **Drawings that follow a value:** `gui/component_art.py` fills the value and the bands into the pictures of resistors, diodes, capacitors and inductors. A resistor grows with its watts, is beige, blue with three digits, or grey from 1 W, and a white block from 5 W. `gui/canvas_items.py::PrintedItem` shows them.
 - **Inductor:** `sim/parts/inductors.py::InductorPart` keeps its current through time and has the resistance of its wire. Switched off without a diode it makes a spike, as a relay's coil and a motor do. How it is made follows from its value, so `gui/coil_items.py::InductorItem` has another drawing, size and place of its pins for each style.
+- **Transformer:** `sim/parts/transformers.py::TransformerPart` is a group of coils that share one core. `sim/parts/base.py::Part.TOGETHER` says that its paths belong to one another, so that the solver keeps them in one circuit although no wire joins the two sides. `gui/coil_items.py::TransformerItem` moves the pins with the type.
+- **AA batteries:** `sim/parts/batteries.py::PenlightPart` is a case for 1 to 4 cells with a switch. Its size follows from `cells`, and `gui/part_items.py::BatteryCaseItem` lets it grow to both sides, so its two pins and their wires stay where they are. `gui/canvas_items.py::PartItem.menu_settings` puts a choice into a part's right-click menu.
+- **Pictures and drawings:** `sim/parts/notes.py::ImagePart` keeps the pasted file as text, and `sim/parts/notes.py::DrawingPart` one line for each stroke. The property type `data` marks such a text, which no field and no answer to the assistant shows. An eraser is a stroke too, and takes away what came before it.
 - **What a part stands:** a newer part names its limits itself in `sim/parts/base.py::Part.strain`, and `sim/stress.py` asks for them. `sim/parts/base.py::Part.HUNGRY` marks one whose current a pin cannot give.
 - **Light bulb:** `sim/parts/optical.py::LightBulbPart` has the temperature of its filament, which sets its resistance and its light. Cold it takes about ten times its current.
 - **Light sensors:** in `sim/parts/optical.py` the second path lets through what the light frees, and the first one only carries that number to `sim/circuit.py::solve`.

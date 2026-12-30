@@ -972,7 +972,7 @@ def prepare_tools(report: Report, *, esp32: bool = False, sketch: str = "") -> N
 
 # ── Starting ────────────────────────────────────────────────────────────────
 
-def _message(text: str, icon: int, title: str = "MCU Simulator BETA") -> None:
+def _message(text: str, icon: int, title: str = "MCU Simulator") -> None:
     """Windows' own message box. It needs no Qt and stays in front of other windows until someone closes it."""
     ctypes.windll.user32.MessageBoxW(None, text, title, icon | 0x10000)
 
@@ -991,7 +991,7 @@ class Notice(Report):
         if self._window is None:
             self._window = subprocess.Popen(
                 [self._zenity, "--progress", "--pulsate", "--no-cancel", "--auto-close", "--width=520",
-                 "--title=MCU Simulator BETA", "--text=" + text], stdin=subprocess.PIPE, stdout=subprocess.DEVNULL,
+                 "--title=MCU Simulator", "--text=" + text], stdin=subprocess.PIPE, stdout=subprocess.DEVNULL,
                 stderr=subprocess.DEVNULL, text=True, encoding="utf-8")
         try:
             self._window.stdin.write(f"# {text.replace('&', '&amp;').replace('<', '&lt;')}\n")
@@ -1020,7 +1020,7 @@ class Notice(Report):
         self.close()
         print(text, file=sys.stderr, flush=True)
         if self._zenity:
-            subprocess.run([self._zenity, "--error", "--title=MCU Simulator BETA", "--width=560", "--no-markup",
+            subprocess.run([self._zenity, "--error", "--title=MCU Simulator", "--width=560", "--no-markup",
                             f"--text={text}\n\nLog: {LOG}"], check=False, stderr=subprocess.DEVNULL)
         elif WINDOWS:
             _message(f"{text}\n\nLog: {LOG}", 0x10)
@@ -1041,7 +1041,7 @@ class Lines(Report):
 
 
 def _first_step(report: Report, system: str) -> tuple[str, dict[str, str]]:
-    report.log(f"MCU Simulator BETA setup on {system}, Python {platform.python_version()}", "dim")
+    report.log(f"MCU Simulator setup on {system}, Python {platform.python_version()}", "dim")
     if not WINDOWS:
         if os.geteuid() == 0 and "--setup" not in sys.argv:
             raise SetupError("Start MCU Simulator from your normal account, without sudo.")
@@ -1051,7 +1051,7 @@ def _first_step(report: Report, system: str) -> tuple[str, dict[str, str]]:
 
 def repair(error: Exception, arguments: list[str], resumed: bool) -> int:
     """The setup window installs the updates, so a release whose window cannot open gets the next one here."""
-    report, notice = Notice(fresh=False), "MCU Simulator BETA repair"
+    report, notice = Notice(fresh=False), "MCU Simulator repair"
     report.write("".join(traceback.format_exception(error)))
     text = "The setup window could not open. MCU Simulator looks for an update that repairs it, and then opens again by itself."
     report.log(text)

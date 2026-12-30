@@ -20,6 +20,7 @@ from PySide6.QtWidgets import (QApplication, QFrame, QGraphicsItem, QGraphicsPat
 from gui import look, theme, wire_colors
 from gui.canvas_items import (BreadboardItem, BoardItem, BridgeLayer, DCSupplyItem, DialItem, LedItem, MultimeterItem, OledItem, PartItem,
                               Repainted, ResistorItem, RgbLedItem, ServoItem, TftItem, WireItem, make_part_item, paint_pin_label)
+from gui.note_items import DrawingItem
 from gui.part_items import GearmotorItem, MotorItem, PotItem, SegmentItem, Trimmed
 from gui.canvas_items import DATA_HOLD_SECONDS, PWM_HOLD_SECONDS, BitTrain, painter_scale, pwm_label
 from gui.wire_routes import (GRID as WIRE_GRID, SEARCH_STEPS, follow_joint, join_routes, move_segment, project_on_segment,
@@ -37,11 +38,14 @@ from sim.parts.analog import Regulator
 from sim.parts.basic import RESISTIVE_SENSORS
 from sim.parts.integrated import ACSupply, LogicIC
 from sim.parts.keypads import KeypadPart
+from sim.metering import Wave
 from sim.parts.motors import MOTORS
+from sim.parts.transformers import TransformerPart
 from sim.parts.transistors import Transistor
 
 NOTHING = " "  # neither charge passes
 SEEN_AMPS = 1e-6
+SECONDARY = "S1", "CT", "S2"  # the pins of a transformer that give
 
 SUPPLY_TERMINALS = frozenset((UNO_VCC, UNO_3V3, UNO_VIN, "VCC", "V+", "V~", "VCCB"))
 MAX_BOARDS = 8
@@ -65,6 +69,7 @@ class TraceGesture:
     index: int
     bend: bool = False
     dragging: bool = False
+    added: bool = False  # a new bend that follows the pointer until the next click
 
 
 @dataclass
@@ -144,6 +149,7 @@ class CircuitScene(QGraphicsScene):
     part_interact = Signal(str, bool)           # part_id, pressed (button)
     part_hold = Signal(str, str)                # part_id of a button, and its key on a keypad, to keep down or to let go
     supply_changed = Signal(str, str, object)
+    setting_chosen = Signal(str, object)       # part_id, {name: value}
     supply_properties = Signal(str, str)
     part_placed = Signal(str, QPointF, int, bool)
     placement_changed = Signal(str)
@@ -649,7 +655,8 @@ class CircuitScene(QGraphicsScene):
             pins, there, back = (part.terminals(), "+−", "+−") if part.KIND == "resistor" or isinstance(part, (*RESISTIVE_SENSORS, *MOTORS)) else (
                 ("A", "K"), "+", "−") if isinstance(part, DiodePart) else (
                 part.conductors()[part.LOAD][:2] if part.conductors() else (), NOTHING, NOTHING) if isinstance(part, Transistor) else (
-                part.terminals(), *(self._flow_currents.get(part.id) or (NOTHING, NOTHING))) if isinstance(part, CAPACITORS) else ((), "", "")
+                part.terminals(), *(self._flow_currents.get(part.id) or (NOTHING, NOTHING))) if isinstance(part, CAPACITORS) else (
+                ("P1", "P2"), NOTHING, NOTHING) if isinstance(part, TransformerPart) else ((), "", "")
             there, back = self._flow_currents.get(part.id) or (there, back)
             a, b = ((part.id, pin) for pin in pins) if pins else (None, None)
             if a in neighbors and b in neighbors and not part.broken:
@@ -659,10 +666,12 @@ class CircuitScene(QGraphicsScene):
         self._flow_neighbors = neighbors
         self._flow_waves = any(isinstance(item.part, ACSupply) for item in self.part_items.values())
         self._flow_transistors = tuple(item.part for item in self.part_items.values() if isinstance(item.part, Transistor))
+        self._flow_transformers = tuple(item.part for item in self.part_items.values() if isinstance(item.part, TransformerPart))
         self._flow_stores = tuple(item.part for item in self.part_items.values() if isinstance(item.part, CAPACITORS))
         self._flow_pins = tuple(point for point in neighbors if point[0] == MCU or (
             point[0] in self.part_items and ((part := self.part_items[point[0]].part).GIVES
-                                             or isinstance(part, Regulator) and point[1] == "V+")))
+                                             or isinstance(part, Regulator) and point[1] == "V+"
+                                             or isinstance(part, TransformerPart) and point[1] in SECONDARY)))
         self._flow_servos = tuple(item.part for item in self.part_items.values()
                                   if isinstance(item, ServoItem) and (item.part.id, "SIG") in neighbors)
         self._flow_buttons = tuple(item.part for item in self.part_items.values()
@@ -721,10 +730,15 @@ class CircuitScene(QGraphicsScene):
         return tuple(paths)
 
     def _half_waves(self, hub) -> dict:
-        """The sign at both ends of every AC supply now, and what each part lets through in this half of the wave.
+        """The sign at both ends of every AC supply and of every secondary winding now, and what each part lets through in this
+        half of the wave.
 
         The wave is shown slowed down, so that eyes can follow it: 60 Hz changes sides about three times in a second.
         """
+        def grounded(point) -> bool:
+            net = hub.nets.get(hub.term_net.get(point))
+            return net is not None and any(native_pin(pin) == UNO_GROUND and end != point[0] for end, pin in net.members)
+
         signs, currents = {}, {}
         measured = hub.measure() if hub.measure is not None else None
         half = 0
@@ -736,9 +750,17 @@ class CircuitScene(QGraphicsScene):
             line, neutral = ((uid, pin) for pin in supply.terminals())
             halves = measured.edge(uid).halves() if measured is not None else (0.0, 0.0)
             rests = max(map(abs, halves)) > SEEN_AMPS and abs(halves[half]) <= SEEN_AMPS
-            grounded = any(native_pin(pin) == UNO_GROUND and end != uid for end, pin in hub.nets[hub.term_net[neutral]].members)
             signs[line] = None if rests else "+−"[half]
-            signs[neutral] = "−" if grounded else None if rests else "−+"[half]
+            signs[neutral] = "−" if grounded(neutral) else None if rests else "−+"[half]
+        for part in self._flow_transformers:
+            gives = dict.fromkeys(SECONDARY, 0.0)
+            for (top, bottom), pieces in zip(part.halves, list(part.waves().values())[1:]):
+                amps = Wave([piece[0] for piece in pieces], [piece[2] for piece in pieces]).halves()[half]
+                for pin, out in (top, amps), (bottom, -amps):
+                    gives[pin] = gives.get(pin, 0.0) + out
+            for pin in part.terminals():
+                if pin in SECONDARY:
+                    signs[part.id, pin] = "−" if grounded((part.id, pin)) else None if abs(gives[pin]) <= SEEN_AMPS else "−+"[gives[pin] > 0]
         for uid, halves in hub.half_waves().items():
             amps = halves[half]
             currents[uid] = ("+", "−") if amps > SEEN_AMPS else ("−", "+") if amps < -SEEN_AMPS else (NOTHING, NOTHING)
@@ -812,10 +834,12 @@ class CircuitScene(QGraphicsScene):
                 supply = self.part_items[point[0]].part
                 if below(point[0]):
                     continue  # its plus is on the ground of others
-                label = "+" if supply.pin_drive(terminal)[0] or supply.STACKS and hub is not None and not supply.broken else None
+                label = "+" if supply.pin_drive(terminal)[0] or supply.STACKS and supply.is_on and hub is not None and not supply.broken else None
             elif point in alternating:
                 if (label := alternating[point]) is None:
                     continue  # nothing flows in this half of the wave, so a charged capacitor may show
+            elif point[0] != MCU and pin in SECONDARY:
+                continue
             elif terminal == "V~":
                 label = None
             elif terminal in (UNO_VCC, UNO_3V3):
@@ -1448,6 +1472,10 @@ class CircuitScene(QGraphicsScene):
                 self.part_placed.emit(kind, position, rotation, mirrored)
                 event.accept()
                 return
+            if (gesture := self._trace_gesture) is not None and gesture.added:
+                gesture.added = False  # it stays where the button comes up
+                self.mouseMoveEvent(event)
+                return
             if self._wire_start is None and not event.modifiers() & Qt.KeyboardModifier.ControlModifier:
                 item, handle = self.handle_under(scene_pos)
                 if item is not None:
@@ -1623,7 +1651,7 @@ class CircuitScene(QGraphicsScene):
                     self._choose(item)
                 event.accept()
                 return
-            if (gesture := self._trace_gesture) is not None:
+            if (gesture := self._trace_gesture) is not None and not gesture.added:
                 self._trace_gesture = None
                 self._show_wire_alignment()
                 if gesture.dragging:
@@ -1829,7 +1857,14 @@ class CircuitScene(QGraphicsScene):
             return
         if item is not None and (trace is None or self._blocks_wire(item, scene_pos)):
             menu = GlassMenu(parent)
-            act_prop = menu.addAction(f"Properties — {item.part.LABEL}") if item.part.prop_defs() else None
+            choices = {}
+            for words, (name, value) in item.menu_settings().items():
+                choices[act := menu.addAction(words)] = {name: value}
+                act.setCheckable(True)
+                act.setChecked(item.part.props[name] == value)
+            if choices:
+                menu.addSeparator()
+            act_prop = menu.addAction("Draw on it" if isinstance(item, DrawingItem) else f"Properties — {item.part.LABEL}") if item.part.prop_defs() else None
             clockwise = menu.addAction(f"Rotate {item.TURN}° clockwise (R)")
             counterclockwise = menu.addAction(f"Rotate {item.TURN}° counterclockwise (Shift+R)")
             mirror = menu.addAction("Mirror horizontally (M)")
@@ -1839,6 +1874,8 @@ class CircuitScene(QGraphicsScene):
             menu.deleteLater()
             if chosen is act_del:
                 self.part_deleted.emit(item.part.id)
+            elif chosen in choices:
+                self.setting_chosen.emit(item.part.id, choices[chosen])
             elif chosen is not None and chosen is act_prop:
                 self.part_properties.emit(item.part.id)
             elif chosen in (clockwise, counterclockwise):
@@ -1853,6 +1890,7 @@ class CircuitScene(QGraphicsScene):
             wire = self.wire_items[trace.uid]
             start = self._target_at(scene_pos)
             menu = GlassMenu(parent)
+            act_joint = menu.addAction("Add joint")
             act_branch = menu.addAction("Branch from here")
             act_branch.setEnabled(isinstance(start, TracePoint) or (start is not None and start[0] == JUNCTION))
             menu.addSeparator()
@@ -1862,7 +1900,9 @@ class CircuitScene(QGraphicsScene):
             act_del = menu.addAction("Delete wire")
             chosen = menu.exec(event.screenPos())
             menu.deleteLater()
-            if chosen is act_branch:
+            if chosen is act_joint:
+                self._add_bend(trace, event)
+            elif chosen is act_branch:
                 self._begin_wire(start, event)
                 self._wire_pressed = None
             elif chosen is act_del:
@@ -1959,6 +1999,16 @@ class CircuitScene(QGraphicsScene):
         origin = self._waypoints[-1] if self._waypoints else (
             start.point if isinstance(start, TracePoint) else self._terminal_point(start))
         return self._aligned_wire_point(cursor, origin)
+
+    def _add_bend(self, trace, event) -> None:
+        """Give the wire one more turn here. It follows the pointer until the next click."""
+        route = self._routes[trace.uid]
+        if (index := segment_at(route, trace.point)) is None:
+            return
+        self.clearSelection()
+        self.wire_items[trace.uid].setSelected(True)  # so that all its bends show
+        self._trace_gesture = TraceGesture(trace.uid, event.scenePos(), event.screenPos(), [*route[:index + 1], trace.point, *route[index + 1:]],
+                                           index + 1, bend=True, dragging=True, added=True)
 
     def _begin_wire(self, start, event) -> None:
         """Lead a new wire away from a pin, a joint, or a place on a wire, which gets a joint when the new one is connected."""
@@ -2120,7 +2170,8 @@ class CircuitScene(QGraphicsScene):
         self._waypoints.clear()
         gesture, self._trace_gesture = self._trace_gesture, None
         if gesture is not None and gesture.dragging:
-            self._route_wires({**self._routes, gesture.uid: gesture.route})
+            route = gesture.route
+            self._route_wires({**self._routes, gesture.uid: [*route[:gesture.index], *route[gesture.index + 1:]] if gesture.added else route})
         gesture, self._joint_gesture = self._joint_gesture, None
         if gesture is not None and gesture.line is not None:
             self._junctions[gesture.joint] = gesture.point
@@ -2187,6 +2238,7 @@ class CircuitView(QGraphicsView):
         self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
         self._framed = False
         self.engine_lock = nullcontext()
+        self.drawing = None  # the `DrawingTools` while a person draws on the map
         self.frame_seconds = 0.0  # how long the last frame took to draw
         self._pan_at, self._pan_rest = None, QPoint()
         self._pan_button = Qt.MouseButton.NoButton
@@ -2450,6 +2502,10 @@ class CircuitView(QGraphicsView):
             self._pan_at, self._pan_button = point, event.button()
             event.accept()
             return
+        if self.drawing is not None and event.button() == Qt.MouseButton.LeftButton:
+            self.drawing.press(event.position())
+            event.accept()
+            return
         # A box can select nothing while the circuit is locked.
         self.setDragMode(QGraphicsView.DragMode.RubberBandDrag if self.scene().editable
                          else QGraphicsView.DragMode.NoDrag)
@@ -2477,6 +2533,10 @@ class CircuitView(QGraphicsView):
             return
         if self._pan_at is not None:
             self._end_pan()
+        if self.drawing is not None:
+            self.drawing.move_to(event.position(), bool(event.buttons() & Qt.MouseButton.LeftButton))
+            event.accept()
+            return
         super().mouseMoveEvent(event)
 
     def mouseReleaseEvent(self, event):
@@ -2484,10 +2544,20 @@ class CircuitView(QGraphicsView):
             self._end_pan()
             event.accept()
             return
+        if self.drawing is not None and event.button() == Qt.MouseButton.LeftButton:
+            self.drawing.release()
+            event.accept()
+            return
         super().mouseReleaseEvent(event)
 
+    def mouseDoubleClickEvent(self, event):
+        if self.drawing is not None:
+            self.mousePressEvent(event)  # two quick dots
+            return
+        super().mouseDoubleClickEvent(event)
+
     def contextMenuEvent(self, event):
-        if self._right_panned and event.reason() == QContextMenuEvent.Reason.Mouse:
+        if self.drawing is not None or self._right_panned and event.reason() == QContextMenuEvent.Reason.Mouse:
             event.accept()
             return
         super().contextMenuEvent(event)
@@ -2521,9 +2591,14 @@ class CircuitView(QGraphicsView):
             if not rest.isNull():
                 self._pan_by(rest)
             self.viewport().unsetCursor()
+            if self.drawing is not None:
+                self.viewport().setCursor(Qt.CursorShape.CrossCursor)
 
     def keyPressEvent(self, event):
-        if event.key() == Qt.Key.Key_Escape and (self.scene().cancel_placement() or self.scene()._cancel_wire()):
+        if event.key() == Qt.Key.Key_Escape and self.drawing is not None:
+            self.drawing.end()
+            event.accept()
+        elif event.key() == Qt.Key.Key_Escape and (self.scene().cancel_placement() or self.scene()._cancel_wire()):
             event.accept()
         elif event.key() in (Qt.Key.Key_Plus, Qt.Key.Key_Equal, Qt.Key.Key_Minus):
             self.zoom(-1 if event.key() == Qt.Key.Key_Minus else 1)

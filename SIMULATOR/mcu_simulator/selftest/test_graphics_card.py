@@ -233,6 +233,20 @@ def check_live_parts(window) -> None:
         items[5].refresh()
         wait(60)
         assert set(painted) == {items[5]}, "one light paints one part"
+
+        # Enter in a field of the card changes a part that stays chosen, and the map shows it at once.
+        for kind, change in ("relay-board", {"channels": 8}), ("battery-aa", {"cells": 3}), ("resistor", {"ohms": 47}):
+            uid = window._add_part(kind, QPointF(0, 2600))
+            item = scene.part_items[uid]
+            scene.clearSelection()
+            item.setSelected(True)
+            view.centerOn(item)
+            wait(60)
+            until(lambda: surface.settled)
+            painted.clear()
+            window._set_properties(uid, change)
+            wait(60)
+            assert item in painted and item.isSelected(), f"{kind} shows {change} only after something else is chosen"
     for uid in list(scene.part_items):
         scene.remove_part(uid)
 

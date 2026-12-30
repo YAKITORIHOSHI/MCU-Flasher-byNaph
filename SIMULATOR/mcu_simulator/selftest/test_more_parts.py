@@ -93,6 +93,74 @@ def test_inductor():
     assert looks == {"air", "axial", "drum", "ring", "iron"}
 
 
+def test_transformer():
+    """Its voltages follow its turns and its load, each type and both dots, and it feeds a rectifier. It gives nothing on
+    direct current, burns when too much is taken from it, and works in a switching supply."""
+    mains = lambda volts=230.0, hertz=50: ("ac-supply", {"voltage": volts, "frequency": hertz, "current_limit": 10.0})
+    load = lambda ohms: ("resistor", {"ohms": ohms, "watts": 50.0})
+    primary = [(("a", "V~"), ("t", "P1")), (("a", "GND"), ("t", "P2"))]
+
+    def circuit(props=None, ohms=None, ends=("S1", "S2"), more=(), volts=230.0):
+        wires = [(("t", ends[0]), ("l", "1")), (("t", ends[1]), ("l", "2"))] if ohms else []
+        engine = bench({"a": mains(volts), "t": ("transformer", props or {}), **({"l": load(ohms)} if ohms else {})}, [*primary, *wires, *more])
+        settle(engine, .2)
+        return engine, {name: found[0] for name, found in engine.parts["t"].readings().items()}
+
+    engine, seen = circuit()
+    idle = engine.measure().part("t")
+    assert near(seen["S1"], 23) and idle.ac and .01 < idle.amps < .04 and idle.watts < 1, (seen, idle)
+    engine, full = circuit(ohms=22)
+    taken, given = engine.measure().part("t"), engine.measure().part("l")
+    assert 20 < full["S1"] < seen["S1"] and not engine.stress_alerts, (full, engine.stress_alerts)
+    assert near(taken.watts, given.watts + engine.parts["t"].watts, .01), "What goes in comes out, or heats it"
+    for ground in ("l", "1"), ("l", "2"):  # its secondary floats, so either end can be the ground
+        assert near(circuit(ohms=22, more=[(ground, G)])[1]["S1"], full["S1"], .001)
+
+    # Each type gives what it says, and the half of a center tap is half of it.
+    assert near(circuit({"type": "Center tap"}, 220, ("S1", "CT"))[1]["S1"], 12, .03)
+    assert near(circuit({"type": "Autotransformer"}, 10_000, ("S1", "P2"))[1]["S1"], 115, .03)
+    assert near(circuit({"type": "Step-up"}, 22_000, volts=12.0)[1]["S1"], 230, .03)
+    part = create_part("transformer", "t", {"type": "Step-up"})
+    assert (part.props["primary"], part.props["secondary"]) == (12, 230) and part.spec() == "12 V to 230 V, 24 VA"
+    part.set_prop("secondary", 6.0)
+    assert part.props["type"] == "Step-down" and "CT" not in part.terminals()
+
+    # In phase the two voltages add up, and with the other dot below they work against each other.
+    for dots, wanted in ("In phase", 253), ("Inverted", 207):
+        engine = bench({"a": mains(), "t": ("transformer", {"dots": dots}), "m": ("multimeter", {})},
+                       [*primary, (("t", "S2"), ("a", "V~")), (("m", "V"), ("t", "S1")), (("m", "COM"), ("a", "GND"))])
+        settle(engine, .2)
+        assert near(engine.measure().meter(engine.parts["m"])[0].volts, wanted), (dots, engine.measure().meter(engine.parts["m"]))
+
+    engine = bench({"s": ("dc-supply", {"voltage": 12.0}), "t": ("transformer", {}), "l": load(22)},
+                   [(("s", "V+"), ("t", "P1")), (("s", "GND"), ("t", "P2")), (("t", "S1"), ("l", "1")), (("t", "S2"), ("l", "2"))])
+    settle(engine, 1)
+    assert engine.parts["t"].gets_dc and abs(engine.measure().part("l").volts) < .1, engine.parts["t"].readings()
+    engine, _ = circuit(more=[(("t", "S1"), ("t", "S2"))])
+    settle(engine, 1)
+    assert engine.parts["t"].broken and "Overheating" in engine.stress_alerts["t"][1], engine.stress_alerts
+
+    # The power supply of the owner's picture: bridge rectifier, filter capacitor and load.
+    bridge = [(("t", "S1"), ("d0", "A")), (("t", "S2"), ("d1", "A")), (("d2", "K"), ("t", "S1")), (("d3", "K"), ("t", "S2")),
+              (("d0", "K"), ("c", "+")), (("d1", "K"), ("c", "+")), (("d2", "A"), ("c", "-")), (("d3", "A"), ("c", "-")),
+              (("l", "1"), ("c", "+")), (("l", "2"), ("c", "-"))]
+    engine = bench({"a": mains(), "t": ("transformer", {}), **{f"d{at}": ("diode", {}) for at in range(4)}, "l": load(100),
+                    "c": ("capacitor-electrolytic", {"capacitance": 1000.0, "rating": 63.0})}, [*primary, *bridge])
+    settle(engine, 1)
+    assert 26 < engine.parts["c"].volts < 31 and not engine.stress_alerts, (engine.parts["c"].volts, engine.stress_alerts)
+
+    # A flyback supply: a transistor switches the primary, and the other dot lets the core give its energy when that is off.
+    engine = bench({"s": ("dc-supply", {"voltage": 12.0}), "q": ("nmos", {}), "d": ("diode-schottky", {}), "l": load(47),
+                    "t": ("transformer", {"core": "Ferrite", "dots": "Inverted", "primary": 12.0, "secondary": 12.0, "inductance": .1}),
+                    "g": ("function-generator", {"waveform": "square", "frequency": 50e3, "amplitude": 10.0, "offset": 5.0}),
+                    "c": ("capacitor-electrolytic", {"capacitance": 100.0, "rating": 63.0})},
+                   [(("s", "V+"), ("t", "P1")), (("t", "P2"), ("q", "D")), (("q", "S"), ("s", "GND")), (("g", "V~"), ("q", "G")),
+                    (("g", "GND"), ("s", "GND")), (("t", "S1"), ("d", "A")), (("d", "K"), ("c", "+")), (("t", "S2"), ("c", "-")),
+                    (("l", "1"), ("c", "+")), (("l", "2"), ("c", "-"))])
+    settle(engine, .3)
+    assert near(engine.parts["c"].volts, 12.2, .06) and engine.parts["s"].state()["mode"] == "CV", (engine.parts["c"].volts, engine.parts["s"].state())
+
+
 def test_light():
     """The bulb is bright at its rated voltage, dim below it, burns out above, and a cold one takes much more current."""
     def lit(supply, seconds=.6, **props):

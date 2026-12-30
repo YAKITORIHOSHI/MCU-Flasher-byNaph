@@ -123,12 +123,7 @@ class WiringPane(QWidget):
         self.caption.setObjectName("viewer-status")
         self.caption.setMinimumHeight(26)
         self.caption.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
-        caption_row = QHBoxLayout()
-        caption_row.addWidget(self.caption, 1)
-        self.beta_tag = QLabel("Beta", self)
-        self.beta_tag.setObjectName("wiring-beta")
-        caption_row.addWidget(self.beta_tag)
-        layout.addLayout(caption_row)
+        layout.addWidget(self.caption)
 
         self.scroll = QScrollArea(self)
         self.scroll.setObjectName("wiring-scroll")

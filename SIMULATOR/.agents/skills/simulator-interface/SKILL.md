@@ -13,7 +13,7 @@ description: The window of MCU Simulator. Covers the layout, MCU, Components and
   - Inspector follows the chosen board. It shows the board first, then a card for each part wired to it, then the wireless parts.
   - Components has the library and nothing else, at full height.
   - AI has MCU Flasher's assistant. See `simulator-assistant`.
-- Toolbar: project, Resources, Play, Pause, Stop and Reset on a dark dock with the BETA tag, then speed and charge flow, and on the right the sun and moon and the status.
+- Toolbar: project, Resources, Play, Pause, Stop and Reset on a dark dock, then speed and charge flow, and on the right the sun and moon and the status.
 
 | Piece | Code |
 | --- | --- |
@@ -32,6 +32,8 @@ description: The window of MCU Simulator. Covers the layout, MCU, Components and
 | Serial, Properties | `gui/panels.py` |
 | Part cards in the Inspector | `gui/panels.py::PartsPanel` |
 | The card of the chosen part, on the map | `gui/part_card.py::PartCard` |
+| The tools that float over the map while a person draws | `gui/drawing_tools.py::DrawingTools` |
+| Cloud project or Local project, in the title bar | `gui/main_window.py::MainWindow._show_place` |
 | The keys of the keyboard that work buttons and switches | `gui/trigger_keys.py::TriggerKeys` |
 | Pins page | `gui/pins_panel.py::PinsPanel` |
 | How each build went, on the map's lower left, and the window after a failed one | `gui/build_status.py::BuildCard`, `gui/build_status.py::BuildNotice` |
@@ -106,15 +108,7 @@ Python collects its garbage on whichever thread asks for memory at that moment. 
 - Something new that takes text needs nothing when it is a Qt field or a web page. Anything else that wants letters belongs into that method.
 - A key that is down is remembered by its place on the keyboard, because Shift changes its name. Repeats do nothing. When the window loses the keyboard, nobody says that a key comes up, so `gui/trigger_keys.py::TriggerKeys.let_go` lets all buttons up. Call it as well before a circuit stops or goes.
 - What a key does goes the way of the mouse, through the same signals and `sim/engine.py::SimulatorEngine.press`, so both look the same.
-- F5, Escape, Tab, Backspace, Delete and everything with Ctrl, Alt or the Windows key stay with the app. In a run, a key of a button goes before the map's own `+`, `-` and `0`. While stopped, R, M and U have their usual work.
-
-## The keyboard
-
-- `gui/trigger_keys.py::TriggerKeys` sees every key before the window's fields do, as an event filter on the window's handle. On the whole application it would run for every event of the program. It takes a key only when a button or switch has it, the circuit is on, and `gui/trigger_keys.py::TriggerKeys._typing` says that nobody types.
-- Something new that takes text needs nothing when it is a Qt field or a web page. Anything else that wants letters belongs into that method.
-- A key that is down is remembered by its place on the keyboard, because Shift changes its name. Repeats do nothing. When the window loses the keyboard, nobody says that a key comes up, so `gui/trigger_keys.py::TriggerKeys.let_go` lets all buttons up. Call it as well before a circuit stops or goes.
-- What a key does goes the way of the mouse, through the same signals and `sim/engine.py::SimulatorEngine.press`, so both look the same.
-- F5, Escape, Tab, Backspace, Delete and everything with Ctrl, Alt or the Windows key stay with the app. In a run, a key of a button goes before the map's own `+`, `-` and `0`. While stopped, R, M and U have their usual work.
+- F5 to F9 run the circuit: play or pause, pause, stop, reset and charge flow. They, Escape, Tab, Backspace, Delete and everything with Ctrl, Alt or the Windows key stay with the app. An older project can have F6 to F9 on a button (`gui/trigger_keys.py::FORMER`): it opens, and the button has no key. In a run, a key of a button goes before the map's own `+`, `-` and `0`. While stopped, R, M and U have their usual work.
 
 ## State and status
 

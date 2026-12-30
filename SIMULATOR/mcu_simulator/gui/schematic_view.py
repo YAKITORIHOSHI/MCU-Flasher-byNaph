@@ -18,12 +18,13 @@ from gui.wire_routes import SEARCH_STEPS, project_on_segment, route_via, route_w
 from main.qt.sketch_tools.wiring_scene import Segment, _label, _trace_paths
 from sim.avr.machine import BOARD_PINS, UNO_3V3, UNO_GROUND, UNO_RESET, UNO_VCC, UNO_VIN
 from sim.parts.basic import RESISTIVE_SENSORS, BreadboardPart, ResistorPart
-from sim.parts.batteries import BATTERIES
+from sim.parts.batteries import BATTERIES, PenlightPart
 from sim.parts.capacitors import CAPACITORS
 from sim.parts.coils import BARE_RELAYS, StepperDriverPart, StepperPart, StepperSetPart, VibrationMotorPart
 from sim.parts.diodes import DIODES
 from sim.parts.analog import Regulator
 from sim.parts.inductors import InductorPart
+from sim.parts.transformers import TransformerPart
 from sim.parts.instruments import FunctionGeneratorPart
 from sim.parts.integrated import SUPPLIES, ACSupply, DCSupply, LogicIC
 from sim.parts.keypads import KEYPADS
@@ -45,6 +46,7 @@ NEAR, FAR = 150, 240  # power goes by wire to a pin this near, unless its way ge
 MARK_DROP, FLAG_HEIGHT = 12, 13
 SERVO_SIZE = 20
 SERVO_KINDS = ("servo", "servo-360")
+TRANSFORMER = QRectF(-28, -24, 56, 48)
 
 _SHORT = {"V+": "OUT", "V~": "L"}  # what the drawing prints at the pin of a regulator and an AC supply
 
@@ -101,7 +103,7 @@ _REFERENCES = {"resistor": "R", "ldr": "R", "pot": "R", "led": "D", "rgbled": "D
                **{diode.KIND: "D" for diode in DIODES}, **{capacitor.KIND: "C" for capacitor in CAPACITORS},
                "button": "SW", "slide-switch": "SW", "servo": "M", "servo-360": "M", "buzzer": "BZ", "buzzer-active": "BZ", "header-8": "J",
                **{part.KIND: "R" for part in RESISTIVE_SENSORS}, **{part.KIND: "Q" for part in TRANSISTORS},
-               "inductor": "L", "light-bulb": "LA", "photodiode": "D", "phototransistor": "Q", "usb-cable": "JP",
+               "inductor": "L", "transformer": "T", "light-bulb": "LA", "photodiode": "D", "phototransistor": "Q", "usb-cable": "JP",
                **{part.KIND: "SW" for part in (*DIP_SWITCHES, *KEYPADS)}, "tilt": "SW", **{part.KIND: "D" for part in NEOPIXELS},
                **{part.KIND: "M" for part in (*MOTORS, VibrationMotorPart, StepperPart, StepperSetPart)}, **{part.KIND: "K" for part in (*RELAYS, *BARE_RELAYS)},
                **{part.KIND: "BT" for part in BATTERIES}, FunctionGeneratorPart.KIND: "V",
@@ -127,6 +129,50 @@ def _paint_ground(painter, x, y, ink):
     painter.setPen(QPen(ink, 1.5))
     for row, width in enumerate((7, 4, 1)):
         painter.drawLine(QPointF(x - width, y + 3 * row), QPointF(x + width, y + 3 * row))
+
+
+def _paint_transformer(painter, ink, winds):
+    """Two windings with their dots, and between them the lines of the core: none for air, one for iron, two for sheets of
+    iron, and two dashed ones for ferrite. An autotransformer has one winding with a tap."""
+    kind, core, inverted = winds
+    top, bottom, bumps = TRANSFORMER.top(), TRANSFORMER.bottom(), 4
+    high = (bottom - top) / bumps
+
+    def winding(x, way, start, end):
+        """Its turns bulge this way, and its ends lead to these edges."""
+        path = QPainterPath(QPointF(start, top))
+        path.lineTo(x, top)
+        for number in range(bumps):
+            path.arcTo(QRectF(x - high / 2, top + number * high, high, high), 90, -180 * way)
+        path.lineTo(end, bottom)
+        painter.drawPath(path)
+
+    painter.setBrush(Qt.BrushStyle.NoBrush)
+    painter.setPen(QPen(ink, 1.5))
+    middle, left, right = 0.0, TRANSFORMER.left(), TRANSFORMER.right()
+    if kind.startswith("tap "):
+        way = 1 if kind == "tap right" else -1  # the side of its tap. The core is on the other one
+        winding(0, way, -way * right, left)
+        painter.drawLine(QPointF(0, 0), QPointF(way * right, 0))
+        middle = -way * 9.0
+    else:
+        winding(-13, 1, left, left)
+        winding(13, -1, right, right)
+        if kind == "tapped":
+            painter.drawLine(QPointF(13, 0), QPointF(right, 0))
+        painter.save()
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(ink)
+        for x, low in ((-18, False), (18, inverted)):
+            painter.drawEllipse(QPointF(x, (bottom - 6) if low else (top + 6)), 1.9, 1.9)
+        painter.restore()
+    if core != "Air":
+        pen = QPen(ink, 1.5)
+        if core == "Ferrite":
+            pen.setDashPattern((3, 2))
+        painter.setPen(pen)
+        for x in (0.0,) if core == "Iron" else (-2.2, 2.2):
+            painter.drawLine(QPointF(middle + x, top + 1), QPointF(middle + x, bottom - 1))
 
 
 def _flag_font():
@@ -192,6 +238,7 @@ class _Symbol:
     base_rotation: int = 0  # before anything turned it
     icsp_y: float | None = None
     uid: str = ""
+    winds: tuple = ()  # of a transformer: its type, its core, and whether its dots are on opposite ends
 
     @property
     def ic(self):
@@ -199,7 +246,7 @@ class _Symbol:
 
     @property
     def boxed(self):
-        return self.kind not in _LEAD_ART and self.kind not in SERVO_KINDS
+        return self.kind not in _LEAD_ART and self.kind not in SERVO_KINDS and not self.winds
 
     @property
     def headed(self):
@@ -283,7 +330,7 @@ def _board_symbol(board):
 
 
 def _device_symbol(part, reference):
-    kind = part.KIND
+    kind = "battery-9v" if part.KIND == "battery-aa" and part.count > 1 else part.KIND  # drawn as several cells
     if isinstance(part, LogicIC):
         pads = [((part.id, f"NC{number}" if label == "NC" else part.terminal_name(number)), label, str(number))
                 for number, label in enumerate(part.MODEL.pins, 1)]
@@ -296,7 +343,7 @@ def _device_symbol(part, reference):
     if isinstance(part, Lm317Part):
         pads = {pin: ((part.id, pin), label, str(number)) for number, (pin, label) in enumerate(part.PINS, 1)}
         return _boxed_symbol(f"{reference} · LM317", "ic-regulator", [pads["IN"], pads["ADJ"]], [pads["OUT"]], 90)
-    name = part.spec().partition(",")[0] if isinstance(part, (ResistorPart, InductorPart, *CAPACITORS)) else part.LABEL
+    name = part.spec().partition(",")[0] if isinstance(part, (ResistorPart, InductorPart, TransformerPart, PenlightPart, *CAPACITORS)) else part.LABEL
     title = f"{reference} · {name}"
     if kind in SERVO_KINDS:
         pins = []
@@ -305,6 +352,15 @@ def _device_symbol(part, reference):
             pins.append(_Pin((part.id, pin), pin, QPointF(x, y), QPointF(-1, 0)))
         size = SERVO_SIZE
         return _Symbol(title, kind, QRectF(-size, -size, size * 2, size * 2), pins)
+    if isinstance(part, TransformerPart):
+        x, y = TRANSFORMER.right(), TRANSFORMER.bottom()
+        spots = {"P1": (-x, -y), "P2": (-x, y), "S1": (x, -y), "CT": (x, 0), "S2": (x, y)}
+        if part.shares:  # its tap is where the lower voltage is
+            spots["S1" if part.ratio >= 1 else "P1"] = (x if part.ratio >= 1 else -x, 0)
+        pins = [_Pin((part.id, key), key, QPointF(*spots[key]), QPointF(1 if spots[key][0] > 0 else -1, 0), info["label"].split(" ")[0])
+                for key, info in part.terminals().items()]
+        kinds = "tap left" if part.shares and part.ratio < 1 else "tap right" if part.shares else "tapped" if part.tapped else "two"
+        return _Symbol(title, kind, TRANSFORMER.adjusted(0, -10, 0, 10), pins, winds=(kinds, part.props["core"], part.props["dots"] == "Inverted"))
     if kind in _LEAD_ART:
         half = SYMBOL_SIZE / 2
         keys = part.terminals()
@@ -974,6 +1030,11 @@ class CircuitSchematic:
                     painter.rotate(-90)
                     _paint_ground(painter, 0, 0, QColor(colors["ink"]))
                 painter.restore()
+            elif symbol.winds:
+                painter.save()
+                painter.setTransform(symbol.transform(), combine=True)
+                _paint_transformer(painter, QColor(colors["ink"]), symbol.winds)
+                painter.restore()
             elif servo:
                 painter.save()
                 painter.setTransform(symbol.transform(), combine=True)
@@ -1022,6 +1083,10 @@ class CircuitSchematic:
                 if servo:
                     with _along(painter, point, edge) as ahead:
                         _label(painter, _beside(ahead, 3, 31, -13, 11), pin.label, label_ink, size=9,
+                               align=Qt.AlignmentFlag.AlignHCenter)
+                elif symbol.winds:
+                    with _along(painter, edge, point) as ahead:
+                        _label(painter, _beside(ahead, 0, PIN_LENGTH, -12, 11), pin.number, colors["muted"], size=9,
                                align=Qt.AlignmentFlag.AlignHCenter)
                 elif symbol.boxed:
                     span = symbol.body.width()

@@ -17,7 +17,7 @@ using System.Threading;
 using System.Windows.Forms;
 
 [assembly: AssemblyTitle("MCU Simulator")]
-[assembly: AssemblyDescription("MCU Simulator BETA")]
+[assembly: AssemblyDescription("MCU Simulator")]
 [assembly: AssemblyCompany("Naph")]
 [assembly: AssemblyProduct("MCU Simulator by Naph")]
 [assembly: AssemblyVersion("1.0.0.0")]
@@ -25,7 +25,7 @@ using System.Windows.Forms;
 
 internal static class SimulatorLauncher
 {
-    private const string Title = "MCU Simulator BETA";
+    private const string Title = "MCU Simulator";
     private const string SiteVariable = "MCU_SIM_SITE";
     private const string KeepTogether = "Keep WINDOWS.exe inside MCU Flasher's SIMULATOR folder, "
         + "and keep the complete MCU Flasher folder together.";
