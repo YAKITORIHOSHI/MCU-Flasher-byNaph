@@ -60,8 +60,9 @@ def on_tree(segments, point):
 def blocked(a, b, bodies):
     left, right = sorted((a[0], b[0]))
     top, bottom = sorted((a[1], b[1]))
-    return any(x1 < right + NEAR and left - NEAR < x2 and y1 < bottom + NEAR and top - NEAR < y2
-               for x1, y1, x2, y2 in ((x1 + .5, y1 + .5, x2 - .5, y2 - .5) for x1, y1, x2, y2 in bodies))
+    left, top, right, bottom = left - NEAR, top - NEAR, right + NEAR, bottom + NEAR
+    return any(x1 + .5 < right and left < x2 - .5 and y1 + .5 < bottom and top < y2 - .5
+               for x1, y1, x2, y2 in bodies)
 
 
 def _meeting(a, b, c, d):
@@ -173,12 +174,22 @@ def join(anchor, tree, bodies, others, choices=CHOICES, search=None):
         taps = [(a[0] + (b[0] - a[0]) * step / (steps + 1), a[1] + (b[1] - a[1]) * step / (steps + 1))
                 for step in range(1, steps + 1)]
         for spot in (project_on_segment(a, b, exit), *taps, a, b):
-            if not blocked(spot, spot, bodies):
-                spots[spot] = abs(spot[0] - exit[0]) + abs(spot[1] - exit[1])
-    if not spots:
-        spots = {tree[0][0]: 0}
+            spots[spot] = abs(spot[0] - exit[0]) + abs(spot[1] - exit[1])
+    # Test obstacles in score order. Spots beyond the first usable choices cannot be tried.
+    nearest = []
+    for spot in sorted(spots, key=spots.get):
+        if not blocked(spot, spot, bodies):
+            nearest.append(spot)
+            if len(nearest) == choices:
+                break
     routes = [trim(route_wire(anchor, (spot,), bodies, others, separate_tracks=True, steps=search), tree)
-              for spot in sorted(spots, key=spots.get)[:choices]]
+              for spot in nearest or (tree[0][0],)]
+    xs, ys = zip(*(point for route in routes for point in route))
+    left, right = min(xs) - SPACING, max(xs) + SPACING
+    top, bottom = min(ys) - SPACING, max(ys) + SPACING
+    others = [(a, b) for a, b in others if not (
+        a[0] < left and b[0] < left or a[0] > right and b[0] > right
+        or a[1] < top and b[1] < top or a[1] > bottom and b[1] > bottom)]
     return min(routes, key=lambda route: (_turns_back(route, anchor) + sum(
         blocked(a, b, bodies) for a, b in zip(route[1:], route[2:])), cost(route, others)))
 

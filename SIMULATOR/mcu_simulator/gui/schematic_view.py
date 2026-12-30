@@ -201,6 +201,12 @@ def _way_out(points) -> tuple[int, int]:
     return (bx > ax) - (bx < ax), (by > ay) - (by < ay)
 
 
+@lru_cache(maxsize=4096)
+def _mark_rect_at(x, y, dx, dy, reach, half):
+    return QRectF(QPointF(x - (half if dy else 0), y - (half if dx else 0)),
+                  QPointF(x + (half if dy else dx * reach), y + (half if dx else dy * reach))).normalized()
+
+
 _ALIGN = {1: Qt.AlignmentFlag.AlignLeft, -1: Qt.AlignmentFlag.AlignRight}
 
 
@@ -529,8 +535,7 @@ class CircuitSchematic:
         (x, y), (dx, dy) = points[-1], _way_out(points)
         reach, half = (GROUND_SIZE * .8, GROUND_SIZE / 2) if net == self._ground else (
             _flag_width(self._flags[net]) + 14, FLAG_HEIGHT / 2)
-        return QRectF(QPointF(x - (half if dy else 0), y - (half if dx else 0)),
-                      QPointF(x + (half if dy else dx * reach), y + (half if dx else dy * reach))).normalized()
+        return _mark_rect_at(x, y, dx, dy, reach, half)
 
     def _marks_of(self, without=None, pin=None):
         """The room that marks take, which no other wire may run through. A net that is still to be drawn may need all of its marks."""
@@ -620,34 +625,45 @@ class CircuitSchematic:
         if net in self._supply_nets and not self._extend(tree, pending, others, whole=True):
             # Wires for power all over the drawing hide the signals, so its pieces get marks instead.
             tree = Tree(first, [Link(first, self._mark(net, first, others), mark=True)])
-        self._extend(tree, [pin for pin in pending if all(link.pin != pin for link in tree.links)], others)
+        joined = {link.pin for link in tree.links}
+        self._extend(tree, [pin for pin in pending if pin not in joined], others)
         return tree
 
     def _extend(self, tree, pending, others, *, whole=False):
         """Join these pins to the net. With `whole`, stop and say False where one of them would rather have a mark."""
         net = self.pin_nets[tree.root]
 
-        def gap(pin):
+        def gap(pin, runs):
             x, y = self._anchors[pin][-1]
-            runs = tree.segments() or [(self._anchors[tree.root][-1],) * 2]
             return min(abs(px - x) + abs(py - y) for px, py in (project_on_segment(a, b, (x, y)) for a, b in runs))
 
-        pending = list(pending)
-        while pending:
-            pin = min(pending, key=gap)
-            pending.remove(pin)
+        runs = tree.segments()
+        distances = {pin: gap(pin, runs or [(self._anchors[tree.root][-1],) * 2]) for pin in pending}
+        while distances:
+            pin = min(distances, key=distances.get)
+            distance = distances.pop(pin)
             points = None
-            if net not in self._supply_nets or gap(pin) <= NEAR:
-                points = self._auto_link(pin, tree, tree.segments(), others)
+            if net not in self._supply_nets or distance <= NEAR:
+                points = self._auto_link(pin, tree, runs, others)
+            added = []
             if net in self._supply_nets and (points is None or length(points) > FAR or crossings(points, others)
                                              or any(blocked(a, b, self._bodies) for a, b in zip(points[1:], points[2:]))):
                 if whole:
                     return False
                 if not tree.marked:
-                    tree.links.insert(0, Link(tree.root, self._mark(net, tree.root, others), mark=True))
-                tree.links.append(Link(pin, self._mark(net, pin, others), mark=True))
+                    root = self._mark(net, tree.root, others)
+                    tree.links.insert(0, Link(tree.root, root, mark=True))
+                    added.extend(zip(root, root[1:]))
+                points = self._mark(net, pin, others)
+                tree.links.append(Link(pin, points, mark=True))
             else:
                 tree.links.append(Link(pin, points))
+            added.extend(zip(points, points[1:]))
+            if added:
+                for other in distances:
+                    nearest = gap(other, added)
+                    distances[other] = min(distances[other], nearest) if runs else nearest
+                runs = tree.segments()
         return True
 
     def _auto_link(self, pin, tree, runs, others, choices=CHOICES):
@@ -718,13 +734,13 @@ class CircuitSchematic:
         self.arranged = True
         self._finish()
 
-    def _trouble(self, tree, others, only=None):
+    def _trouble(self, tree, others, only=None, bodies=None):
         """How hard the wires of a net, or one of them, are to follow: (what lies on something else, everything as one number)."""
-        bodies = [*self._bodies, *self._marks_of(self.pin_nets[tree.root])]
+        if bodies is None:
+            bodies = [*self._bodies, *self._marks_of(self.pin_nets[tree.root])]
         lies = total = 0
-        for index, link in enumerate(tree.links):
-            if only not in (None, index):
-                continue
+        links = enumerate(tree.links) if only is None else ((only, tree.links[only]),)
+        for index, link in links:
             runs = link.points
             inner = runs[1:-1] if tree.ends_at_root(index) else runs[1:]  # beside its pins it runs in their own room
             lies += overlaps(runs, others) + any(blocked(a, b, bodies) for a, b in zip(inner, inner[1:]))
@@ -747,7 +763,8 @@ class CircuitSchematic:
         if tree.manual:
             return {}
         others = self._others(net)
-        found = {(net, index): self._trouble(tree, others, index)[1] - length([link.points[0], link.points[-1]]) - 2 * BENDS
+        bodies = [*self._bodies, *self._marks_of(net)]
+        found = {(net, index): self._trouble(tree, others, index, bodies)[1] - length([link.points[0], link.points[-1]]) - 2 * BENDS
                  for index, link in enumerate(tree.links) if not link.mark}
         return {(net, None): sum(found.values())} if net in self._supply_nets and found else found
 

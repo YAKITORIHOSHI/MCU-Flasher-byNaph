@@ -1,6 +1,7 @@
 """Find a place for every symbol of the schematic, so that the drawing always flows from left to right."""
 
 from collections import Counter, defaultdict
+from itertools import count
 from statistics import median
 
 from PySide6.QtCore import QPointF, QRectF
@@ -114,9 +115,9 @@ class _Group:
     def _free(occupied, column, wanted, half, band):
         """The closest free place: in this column, or in one further out where this one is full."""
         step, best = 1 if column > 0 else -1, None
-        for far in range(60):
+        for far in count():
             here = column + step * far
-            if best is not None and SIDEWAYS * far >= best[0]:
+            if best is not None and (far == 60 or SIDEWAYS * far >= best[0]):
                 break
             taken = occupied[here]
             gaps = zip([-band, *(bottom for _, bottom in taken)], [*(top for top, _ in taken), band])

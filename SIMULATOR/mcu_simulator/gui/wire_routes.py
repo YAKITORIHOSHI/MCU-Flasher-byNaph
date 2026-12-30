@@ -75,7 +75,9 @@ def route_through(start, finish, waypoints):
 @lru_cache(maxsize=2)
 def _bodies_on_lanes(bodies):
     """What stands on each vertical and each horizontal line. Every wire of a drawing looks at the same bodies."""
-    return {}, {}
+    xs = {lane for left, _, right, _ in bodies for lane in (floor(left / GRID) * GRID, ceil(right / GRID) * GRID)}
+    ys = {lane for _, top, _, bottom in bodies for lane in (floor(top / GRID) * GRID, ceil(bottom / GRID) * GRID)}
+    return ({}, {}), xs, ys
 
 
 def route_wire(first, second, bodies, earlier, *, own=(), pins=(), steps=None, separate_tracks=False):
@@ -101,14 +103,11 @@ def route_wire(first, second, bodies, earlier, *, own=(), pins=(), steps=None, s
         if (x, y) not in ends:
             vertical.append((x, y, y, True))
             horizontal.append((y, x, x, True))
-    for left, top, right, bottom in bodies:
-        xs.update((floor(left / GRID) * GRID, ceil(right / GRID) * GRID))
-        ys.update((floor(top / GRID) * GRID, ceil(bottom / GRID) * GRID))
-
     vertical.sort()
     horizontal.sort()
     block_cache, cost_cache = {}, {}
-    on_lane = _bodies_on_lanes(tuple(bodies))
+    on_lane, body_x, body_y = _bodies_on_lanes(tuple(bodies))
+    crossing_lanes = {}, {}
     # A schematic has room to space its tracks out and to go around instead of across.
     near, crossing_cost = (SPACING - 1, 3 * CROSSING_COST) if separate_tracks else (4, CROSSING_COST)
     apart = APART if separate_tracks else 0
@@ -120,19 +119,20 @@ def route_wire(first, second, bodies, earlier, *, own=(), pins=(), steps=None, s
             axis = 0 if a[0] == b[0] else 1
             lo, hi = (a[1 - axis], b[1 - axis]) if a[1 - axis] < b[1 - axis] else (b[1 - axis], a[1 - axis])
             if (spans := on_lane[axis].get(a[axis])) is None:
-                spans = on_lane[axis][a[axis]] = [(body[1 - axis], body[3 - axis]) for body in bodies
-                                                  if body[axis] < a[axis] < body[axis + 2]]
-            value = 0
-            for start, end in spans:
-                if lo < end and hi > start:
-                    value += 1
+                starts, stops = [], []
+                for body in bodies:
+                    if body[axis] < a[axis] < body[axis + 2]:
+                        starts.append(body[1 - axis])
+                        stops.append(body[3 - axis])
+                spans = on_lane[axis][a[axis]] = sorted(starts), sorted(stops)
+            value = bisect_left(spans[0], hi) - bisect_right(spans[1], lo)
             block_cache[key] = value
         return value
 
     def segment_cost(a, b):
         # Overlapping another trace hides which pin it belongs to, so it costs far more than a
         # detour of the same length, but a long detour still loses to one short shared run.
-        key = (a, b)
+        key = (a, b) if a <= b else (b, a)
         value = cost_cache.get(key)
         if value is None:
             crowding = crossings = overlap = 0
@@ -145,16 +145,25 @@ def route_wire(first, second, bodies, earlier, *, own=(), pins=(), steps=None, s
                 lo, hi = (a[0], b[0]) if a[0] < b[0] else (b[0], a[0])
                 rails, across = horizontal, vertical
             for track, start, end, foreign in _between(rails, coordinate - near, coordinate + near):
+                if not apart and (start == end or start >= hi or end <= lo):
+                    continue
                 shared = min(end, hi) - max(start, lo) + (apart if foreign and abs(track - coordinate) < 4 else 0)
                 if shared > 0:
                     crowding += min(shared, OVERLAP_COST) if foreign else shared
                     if foreign and (abs(track - coordinate) < 4 or not separate_tracks):
                         overlap += shared
+            # The exit lanes are shared by many candidates. Look only at traces that reach them.
+            exits = (ax, bx) if across is horizontal else (ay, by)
+            if coordinate in exits:
+                index = crossing_lanes[across is vertical]
+                if coordinate not in index:
+                    index[coordinate] = [run for run in across if run[1] <= coordinate <= run[2]]
+                across = index[coordinate]
             for track, start, end, foreign in _between(across, lo, hi) if separate_tracks else _within(across, lo, hi):
                 if start < coordinate < end and lo < track < hi:
                     crossings += 1
                 elif foreign and not separate_tracks and start <= coordinate <= end and (
-                        (track, coordinate) if across is vertical else (coordinate, track)) not in ends:
+                        (coordinate, track) if a[0] == b[0] else (track, coordinate)) not in ends:
                     overlap += SPACING  # it would look joined to that wire's end or bend
             value = crossing_cost * crossings + crowding, overlap
             cost_cache[key] = value
@@ -164,9 +173,8 @@ def route_wire(first, second, bodies, earlier, *, own=(), pins=(), steps=None, s
         cost, overlap = segment_cost(a, b)
         return cost + 20 * overlap, 0  # one sum leads the search to the end much sooner than two ranks
 
-    def outline(points):
+    def outline(points, blocked):
         """A route's score without the other wires, which can only add to it."""
-        blocked = sum(segment_block(a, b) for a, b in _segments(points))
         full = _simplify([*first, *points, *reversed(second)])
         length = sum(abs(a[0] - b[0]) + abs(a[1] - b[1]) for a, b in _segments(full))
         reversals = (len(points) > 1 and
@@ -175,16 +183,18 @@ def route_wire(first, second, bodies, earlier, *, own=(), pins=(), steps=None, s
             blocked += reversals  # a schematic wire never runs back through its own symbol
         return blocked, length + BEND_COST * (len(full) + 2 * reversals), full
 
-    def score(points, blocked, cost, full):
+    def score(points, blocked, cost, full, incumbent=None):
         overlap = 0
         for a, b in _segments(full if separate_tracks else points):
             extra, shared = segment_cost(a, b)
             cost += extra
             overlap += shared
+            if incumbent is not None and (blocked, overlap, cost) > incumbent:
+                break
         return blocked, overlap, cost
 
-    lanes_x = sorted({ax, bx, *map(snap, xs)})
-    lanes_y = sorted({ay, by, *map(snap, ys)})
+    lanes_x = sorted({ax, bx, *map(snap, xs)} | body_x)
+    lanes_y = sorted({ay, by, *map(snap, ys)} | body_y)
     # Each candidate starts with its length between the exits, which its cost can undercut only by the two exits.
     candidates = [(abs(x - ax) + abs(x - bx) + abs(by - ay), index, ((ax, ay), (x, ay), (x, by), (bx, by)))
                   for index, x in enumerate(lanes_x)]
@@ -195,18 +205,25 @@ def route_wire(first, second, bodies, earlier, *, own=(), pins=(), steps=None, s
     for length, index, points in sorted(candidates):
         if best and best[:2] == (0, 0) and length - exits > best[2]:
             break  # A clear route is shorter than all that follow.
-        points = _simplify(points)
-        blocked, cost, full = outline(points)
+        a, b, c, d = points
+        if a == b or b == c or c == d:
+            points = _simplify(points)
+        blocked = sum(segment_block(a, b) for a, b in _segments(points))
+        if best is not None and blocked > best[0]:
+            continue
+        blocked, cost, full = outline(points, blocked)
         if best is None or (blocked, 0, cost, index) < best[:4]:
-            best = min(best or (inf,), (*score(points, blocked, cost, full), index, points))
+            best = min(best or (inf,), (*score(points, blocked, cost, full, best[:3] if best else None), index, points))
     blocked, overlap, _, _, interior = best
     if blocked or overlap:
         detour = _clear_detour((ax, ay), (bx, by), bodies, segment_block, lanes=(lanes_x, lanes_y),
                                trace_cost=segment_cost if separate_tracks else weighed, steps=steps and islice(steps, WIRE_STEPS))
         if detour is None and blocked:
             detour = _clear_detour((ax, ay), (bx, by), bodies, segment_block)
-        if detour and score(detour, *outline(detour)) < best[:3]:
-            interior = detour
+        if detour:
+            count = sum(segment_block(a, b) for a, b in _segments(detour))
+            if score(detour, *outline(detour, count)) < best[:3]:
+                interior = detour
     return _simplify([*first, *interior, *reversed(second)])
 
 
