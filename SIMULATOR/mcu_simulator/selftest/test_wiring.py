@@ -2656,6 +2656,45 @@ def check_own_current(app) -> None:
         close_fixture(window)
 
 
+def check_burning_label(app) -> None:
+    """An LED just over its rating has no label on the map, and one over its damage limit has one. Other warnings stay."""
+    window = ghost_window()
+    try:
+        window._replace_project(new_project())  # a supply alone runs it
+        scene, engine = window.scene, window.engine
+        supply, led, resistor = (window._add_part(kind, QPointF(570 + 150 * index, 110))
+                                 for index, kind in enumerate(("dc-supply", "led", "resistor")))
+        window._set_supply_control(supply, "voltage", 7)
+        for start, end in (((supply, "V+"), (resistor, "1")), ((resistor, "2"), (led, "A")), ((led, "K"), (supply, "GND"))):
+            assert scene.wire(start, end)
+        window._play()
+
+        def waits(seen) -> None:
+            until = time.monotonic() + 10
+            while not seen():
+                assert time.monotonic() < until, (engine.alerts, scene._stress_badges)
+                window._refresh_live()
+                time.sleep(.01)
+
+        waits(lambda: led in engine.alerts)
+        for _turn in range(10):  # it stays that way, and Diagnostics still says so
+            window._refresh_live()
+            assert engine.alerts[led][0] == "Overcurrent" and not scene._stress_badges, (engine.alerts, scene._stress_badges)
+            time.sleep(.02)
+        assert not scene.part_items[led].heat and [one.owner for one in window.diagnostics._live] == [led], window.diagnostics._live
+        window._set_supply_control(supply, "voltage", 9)
+        waits(lambda: led in scene._stress_badges)
+        assert scene._stress_badges[led].text() == "Burning · Overcurrent" and not scene.part_items[led].burned
+        window._set_supply_control(supply, "voltage", 7)
+        waits(lambda: led not in scene._stress_badges)
+        assert not engine.part(led).broken and engine.alerts[led][0] == "Overcurrent", "It cools down without its label"
+        window._set_supply_control(supply, "current_limit", .01)
+        waits(lambda: supply in scene._stress_badges)
+        assert "limit" in scene._stress_badges[supply].text(), "The label of a supply over its limits stays"
+    finally:
+        close_fixture(window)
+
+
 def check_trimmers(app) -> None:
     """The small trimmers of a module turn with a drag and a scroll, also in a run, and show what they set."""
     window = ghost_window()
@@ -4677,7 +4716,7 @@ CHECKS = (
     check_added_parts, check_buzzers, check_keypads, check_choosing_keys, check_trigger_keys, check_text,
     check_trimmers,
     check_map_layout,
-    check_own_current,
+    check_own_current, check_burning_label,
     check_rightward_wiring,
     check_rotated_led_wiring,
     check_connections,

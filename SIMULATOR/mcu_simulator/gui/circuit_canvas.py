@@ -887,7 +887,7 @@ class CircuitScene(QGraphicsScene):
 
     # ── live updates ─────────────────────────────────────────────────────────
     def refresh_stress(self, alerts, exposure):
-        """Warn beside a part while it is overloaded. A part that has broken shows burn marks and no label."""
+        """Warn beside a part while it burns. A part that has broken shows burn marks and no label."""
         open_resistors = set()
         burning = set()
         for uid, item in chain(self.part_items.items(), self.boards.items()):

@@ -39,7 +39,7 @@ from .power import (ATTINYS, BOARD_AMPS, KEEPS_RUNNING, MICROBITS, SERVO_KINDS, 
                     resolve_power, supply_loads)
 from .soft_i2c import SoftI2C
 from .spi import SpiBus
-from .stress import stress_readings
+from .stress import BURNING, stress_readings
 from .uart import LineReader, LineSender
 from .usb_rail import (ESP_RESTART_SECONDS, RESTART_SECONDS, STEP, USB_VOLTS, led_drive, logic_volts,
                        usb_rails)
@@ -473,10 +473,20 @@ class SimulatorEngine:
         return {uid: part.alert() for uid, part in self.parts.items() if isinstance(part, DCSupply) and part.warning}
 
     @property
-    def alerts(self):
-        """Every warning to show beside a board or part, by its id."""
+    def _power_alerts(self):
         return self.undervolt | self.overloads | {uid: state.short_alert(self.board_keys[uid]) for uid, state in self.board_power.items()
-                                 if state.shorted} | self.stress_alerts
+                                                  if state.shorted}
+
+    @property
+    def alerts(self):
+        """Every warning about a board or part, by its id."""
+        return self._power_alerts | self.stress_alerts
+
+    @property
+    def map_alerts(self):
+        """The warnings that the map shows. A part above its rating but not yet above its damage limit gets no label."""
+        return self._power_alerts | {uid: alert for uid, alert in self.stress_alerts.items()
+                                     if alert[2] or alert[0].startswith(BURNING)}
 
     def usb_reading(self, uid):
         """The live voltage and current of the board's USB supply, in a text of constant length."""

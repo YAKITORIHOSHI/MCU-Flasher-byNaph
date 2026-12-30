@@ -96,7 +96,7 @@ The owner set the limits: 0.5 A for the Uno, as its real fuse allows, and 2 A fo
 - **Analog readings** of a divider on the same rail stay correct, because the Uno measures against its own supply.
 - The warning from `sim/usb_rail.py::UsbRail.alert` stays a little after each dip, so it can be read. It tells the person to use an external supply.
 
-**Undervolt never damages anything**, and it ends by itself when the load is gone. A reset also gives the Uno a cold fuse. Do not mix it with the burning warnings. `sim/engine.py::SimulatorEngine.alerts` joins both only to show them.
+**Undervolt never damages anything**, and it ends by itself when the load is gone. A reset also gives the Uno a cold fuse. Do not mix it with the burning warnings. `sim/engine.py::SimulatorEngine.alerts` joins both only to show them, and the map shows `sim/engine.py::SimulatorEngine.map_alerts`.
 
 A part with its power pins on a DC supply takes nothing from USB. That is the fix the person is led to, with GND joined.
 

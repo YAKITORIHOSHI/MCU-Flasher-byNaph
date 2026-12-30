@@ -17,9 +17,9 @@ This is a part of `simulator-user-rules`. The parts themselves are in `simulator
 ### Show a warning only while a part burns, and no label on a broken part
 
 - **Asked:** 2026-12-22, "don't put the label on the overloaded/damage components just add warning if the component was burning before it actually breaks".
-- **Where:** `gui/circuit_canvas.py::CircuitScene.refresh_stress` shows the badge, and `gui/damage_art.py::StressMarks` draws the heat and then the scorch marks.
-- **Guard:** `selftest/test_gui.py::main`.
-- **Ours:** the toolbar counts burned out parts, and hovering the badge gives the measured value.
+- **Where:** `sim/engine.py::SimulatorEngine.map_alerts` picks what the map shows, `gui/circuit_canvas.py::CircuitScene.refresh_stress` shows the badge, and `gui/damage_art.py::StressMarks` draws the heat and then the scorch marks.
+- **Guard:** `selftest/test_gui.py::main`, `selftest/test_wiring.py::check_burning_label` and `selftest/test_parts.py::test_passive_stress`.
+- **Ours:** a part that is above its rating, but not yet above its damage limit, gets no label on the map. The Diagnostics tab and the AI's commands still name it. The labels of undervolt, of a bench supply over its limits and of a short circuit are about the supply and stay. The toolbar counts burned out parts, and hovering the badge gives the measured value.
 
 ### A broken part stays broken until the simulation is reset
 

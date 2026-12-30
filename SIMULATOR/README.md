@@ -256,7 +256,7 @@ On an ESP32 board use any two pins for `Wire` and `SPI`, as on a real one.
   | micro:bit | 20 mA |
   | ATtiny85, 45, 25 | 5 mA |
 
-- A part over its limits shows a warning, heats up and then breaks. It stays broken until **Reset** or **Stop**.
+- A part over its limits shows a warning, heats up and then breaks. It stays broken until **Reset** or **Stop**. One that is only above its rating is named on the **Diagnostics** tab, without a label on the map.
 - A supply wired straight to ground takes the board down until that wire is gone.
 - An input pin that nothing drives reads HIGH and LOW at random, as on a real board. A pull-up or pull-down resistor, or `INPUT_PULLUP`, holds it.
 - The **AC supply** gives 0 to 250 V RMS at 1 to 400 Hz. The + and − on its wires change sides with it.

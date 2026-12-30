@@ -18,6 +18,7 @@ from .power import ATTINYS, input_label, input_limits, usb_amps
 
 
 PIN_AMPS = .04  # the ATmega328P's and ESP32's absolute maximum for one pin
+BURNING = "Burning · "  # begins the title of a warning above the damage limit
 SPIKE = .02  # of the time: what is shorter does not wear a transistor out by its voltage
 PIN_SHORT_AMPS = .2  # estimate: what a pin's own transistor lets through into a short circuit
 
@@ -38,7 +39,7 @@ class Stress:
     def alert(self, broken=False):
         title = "Damaged" if broken else self.title
         if not broken and self.reading > self.limit + 1e-6:
-            title = f"Burning · {title}"
+            title = BURNING + title
         message = (f"{self.terminal} measured {self.reading:.3g} {self.unit}. "
                    f"Warning above {self.warning:g} {self.unit}. Damage above {self.limit:g} {self.unit}.")
         if broken:

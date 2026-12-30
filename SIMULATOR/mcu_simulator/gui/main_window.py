@@ -2440,7 +2440,7 @@ class MainWindow(FramedWindow, QMainWindow):
                                                               for uid, board in self.scene.boards.items() if board.esp})
             uno_cycles = max((uno.machine.cpu.cycles for uno in self.engine.unos.values() if uno.machine), default=0)
             alerts = self.engine.alerts
-            self.scene.refresh_stress(alerts, self.engine.stress_exposure)
+            self.scene.refresh_stress(self.engine.map_alerts, self.engine.stress_exposure)
             self._refresh_damage_status()
             if not self._frame_timer.isActive():
                 self._refresh_canvas(cycles)
