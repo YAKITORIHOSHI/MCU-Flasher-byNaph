@@ -45,7 +45,7 @@ class TemperaturePart(_ProbePart):
     """TMP36: 10 mV for each °C, and 0.5 V at 0 °C."""
     KIND, LABEL = "tmp36", "Temperature sensor TMP36"
     SIZE = (50, 65)
-    SUPPLY_MIN, LOAD_AMPS = 2.7, 50e-6
+    SUPPLY_MIN, SUPPLY_BURNS, LOAD_AMPS = 2.7, 7.0, 50e-6
     READINGS = "OUT",
     LIVE = "celsius", "show_control"
     celsius = PropDef("float", 24.0, "Temperature (°C)", minimum=-40.0, maximum=125.0, step=.5)
@@ -179,7 +179,7 @@ class IrDistancePart(_FieldSensor):
     """Sharp GP2Y0A21YK: the nearer something is, the higher its voltage, from 10 to 80 cm."""
     KIND, LABEL = "ir-distance", "IR distance sensor GP2Y0A21"
     SIZE = (200, 105)
-    SUPPLY_MIN, LOAD_AMPS = 4.5, .030
+    SUPPLY_MIN, SUPPLY_BURNS, LOAD_AMPS = 4.5, 7.0, .030
     READINGS = "VO",
     FIELD = 10, 80, 5
     distance = PropDef("float", 30.0, "Distance cm", minimum=0.0, maximum=110.0, step=.5)

@@ -9,24 +9,26 @@ from __future__ import annotations
 from ..pinhub import INPUT_HIGH_VOLTS
 from ..solver import laws
 from .base import CATALOG, PoweredPart
-from .integrated import ICModel, LogicIC
-
-REACH = .001  # volts beyond a threshold at which a chip acts, so that rounding does not send it back and forth
+from .integrated import REACH, ICModel, LogicIC
 
 ANALOG_MODELS = (
     ICModel("TIMER_NE555", "555 timer", tuple("GND TRIG OUT RESET CTRL THRES DISCH VCC".split()), "timer",
-            ((2, 3, 4, 5, 6, 7),), supply_range=(4.5, 18.0), most_amps=.2, own=(-.0005, .0007)),
+            ((2, 3, 4, 5, 6, 7),), supply_range=(4.5, 18.0), burns=18.0, most_amps=.2,
+            own=(-.0005, .0007)),
     ICModel("TIMER_NE556", "556 dual timer", tuple("1DISCH 1THRES 1CTRL 1RESET 1OUT 1TRIG GND 2TRIG 2OUT 2RESET 2CTRL "
                                                    "2THRES 2DISCH VCC".split()), "timer",
-            ((6, 5, 4, 3, 2, 1), (8, 9, 10, 11, 12, 13)), supply_range=(4.5, 18.0), most_amps=.2, own=(-.001, .0014)),
+            ((6, 5, 4, 3, 2, 1), (8, 9, 10, 11, 12, 13)), supply_range=(4.5, 18.0), burns=18.0, most_amps=.2,
+            own=(-.001, .0014)),
     ICModel("OPAMP_LM741", "741 op-amp", tuple("NULL1 IN− IN+ V− NULL2 OUT V+ NC".split()), "amplifier",
-            supply="V+", supply_range=(4.5, 36.0), ground="V−"),
+            supply="V+", supply_range=(4.5, 36.0), burns=36.0, most_amps=None, ground="V−"),
     ICModel("COMPARATOR_LM393", "LM393 comparator", tuple("1OUT 1IN− 1IN+ GND 2IN+ 2IN− 2OUT VCC".split()), "comparator",
-            ((1, 3, 2), (7, 5, 6)), supply_range=(2.0, 36.0), most_amps=.02, own=(.0004, .00002)),
+            ((1, 3, 2), (7, 5, 6)), supply_range=(2.0, 36.0), burns=36.0, takes=(36.0, 36.0), most_amps=.02,
+            own=(.0004, .00002)),
     ICModel("COMPARATOR_LM339", "LM339 comparator",
             tuple("2OUT 1OUT VCC 1IN− 1IN+ 2IN− 2IN+ 3IN− 3IN+ 4IN− 4IN+ GND 4OUT 3OUT".split()), "comparator",
-            ((2, 5, 4), (1, 7, 6), (14, 9, 8), (13, 11, 10)), supply_range=(2.0, 36.0), most_amps=.02, own=(.0008, .00002)),
-    ICModel("OPTOCOUPLER_4N35", "4N35 optocoupler", tuple("A K NC E C B".split()), "optocoupler", supply=None),
+            ((2, 5, 4), (1, 7, 6), (14, 9, 8), (13, 11, 10)), supply_range=(2.0, 36.0), burns=36.0,
+            takes=(36.0, 36.0), most_amps=.02, own=(.0008, .00002)),
+    ICModel("OPTOCOUPLER_4N35", "4N35 optocoupler", tuple("A K NC E C B".split()), "optocoupler", supply=None, most_amps=None),
     ICModel("EXPANDER_PCF8574", "PCF8574 port expander",
             tuple("A0 A1 A2 P0 P1 P2 P3 GND P4 P5 P6 P7 /INT SCL SDA VCC".split()), "expander", supply_range=(2.5, 6.0)),
 )
@@ -54,55 +56,76 @@ class AnalogIC(LogicIC):
     def _supply(self) -> float:
         """What the chip runs from, or 0 while that is not enough."""
         volts = 0.0 if self.broken else self.hub.supply_voltage(self.id, implicit=False)
-        low, high = self.MODEL.supply_range
-        return min(volts, high) if volts >= low else 0.0
+        return min(volts, self.MODEL.burns) if volts >= self.MODEL.supply_range[0] else 0.0
 
     def _volts(self, pin) -> float:
-        return self.hub.volts((self.id, self.terminal_name(pin)))
+        return self.hub.volts_now((self.id, self.terminal_name(pin)))
 
     def _wired(self, pin) -> bool:
         return (self.id, self.terminal_name(pin)) in self.hub.wired
 
 
 class TimerIC(AnalogIC):
-    """The 555: a flip-flop that TRIG sets below a third of the supply and THRES clears above two thirds."""
+    """The 555: a flip-flop that TRIG sets below half of what is at CTRL and THRES clears above it. RESET wins over TRIG, and that
+    over THRES."""
     SUPPLY_WARNS = 16.0
+    BEATS = True
+    RESETS_AT = .7  # volts
+    PATHS = 6  # of each half, three of them switched
+    # A HIGH output keeps 1.7 V from VCC at 100 mA and 1.2 V without a load, and a LOW one lies .5 V above GND at 50 mA.
+    HIGH_LOSS, LOW_OHMS, IDLE_OHMS = laws.simple_diode(1.25, 3.5), 10.0, 20_000.0
 
     def transistors(self):
-        return range(2, 3 * len(self.MODEL.channels), 3)
+        return [self.PATHS * number + path for number in range(len(self.MODEL.channels)) for path in (2, 3, 4)]
 
     def conductors(self):
-        """The three resistors of 5 kΩ, which set both thresholds at CTRL, and the transistor at DISCH."""
-        return tuple(path for _, _, _, control, _, discharge in self.MODEL.channels for path in (
-            ("VCC", str(control), 5000.0, 0.0), (str(control), "GND", 10_000.0, 0.0), (str(discharge), "GND", 15.0, 0.0)))
+        """The three resistors of 5 kΩ, which set both thresholds at CTRL, the transistor at DISCH, and the two at the output."""
+        return tuple(path for _, out, _, control, _, discharge in self.MODEL.channels for path in (
+            ("VCC", str(control), 5000.0, 0.0), (str(control), "GND", 10_000.0, 0.0), (str(discharge), "GND", 15.0, 0.0),
+            ("VCC", str(out), 1.0, self.HIGH_LOSS), (str(out), "GND", self.LOW_OHMS, 0.0), (str(out), "GND", self.IDLE_OHMS, 0.0)))
+
+    def shows(self, pin):
+        return next((self._bits.get(out, 0) for _, out, *_ in self.MODEL.channels if str(out) == pin and self._supply()), None), None
+
+    def lets_through(self, name) -> bool:
+        return False  # no output of it repeats an input
 
     def _evaluate(self, changed=None):
-        vcc, outputs, switches = self._supply(), {}, {}
+        vcc, switches = self._supply(), {}
         if not vcc:
             self._forget()
         for number, (trigger, out, reset, control, threshold, _) in enumerate(self.MODEL.channels if vcc else ()):
             upper, state = self._volts(control), self._bits.get(out, 0)
-            if self._wired(reset) and self._volts(reset) < .7:
+            if self._wired(reset) and self._volts(reset) < self.RESETS_AT:
                 state = 0
             elif self._volts(trigger) < upper / 2:
                 state = 1
             elif self._volts(threshold) > upper:
                 state = 0
             self._bits[out] = state
-            outputs[str(out)] = state, vcc - 1.5
-            switches[3 * number + 2] = 1 - state
-        self._give(outputs, switches=switches or dict.fromkeys(self.transistors(), 0))
+            first = self.PATHS * number
+            switches |= {first + 2: 1 - state, first + 3: state, first + 4: 1 - state}
+        self._give({}, switches=switches or dict.fromkeys(self.transistors(), 0))
         self.hub.watch(self.id)
 
-    def thresholds(self):
-        found = {}
-        for trigger, out, _, control, threshold, _ in self.MODEL.channels if self._outputs else ():
+    def compares(self):
+        return tuple(group for trigger, _, reset, control, threshold, _ in self.MODEL.channels
+                     for group in ((str(trigger), str(threshold), str(control)), (str(reset),)))
+
+    def watches(self):
+        for trigger, out, reset, control, threshold, _ in self.MODEL.channels if self._supply() else ():
             upper = self._volts(control)
-            if self._bits.get(out):
-                found[str(threshold)] = upper + REACH
+            if self._wired(reset):
+                held = self._volts(reset) < self.RESETS_AT
+                yield str(reset), None, 0.0, self.RESETS_AT + (REACH if held else -REACH), 1 if held else -1
+                if held:
+                    continue
+            if not self._bits.get(out):
+                yield str(trigger), str(control), .5, -REACH, -1
+            elif self._volts(threshold) > upper:  # only TRIG holds its output HIGH
+                yield str(trigger), str(control), .5, REACH, 1
             else:
-                found[str(trigger)] = upper / 2 - REACH
-        return found
+                yield str(threshold), str(control), 1.0, REACH, 1
 
 
 class ComparatorIC(AnalogIC):
@@ -129,14 +152,14 @@ class ComparatorIC(AnalogIC):
                                  for number, (_, plus, minus) in enumerate(self.MODEL.channels)})
         self.hub.watch(self.id)
 
-    def thresholds(self):
-        if not self._supply():
-            return {}
-        found = {}
-        for number, (_, plus, minus) in enumerate(self.MODEL.channels):
-            beyond = 1.5 * REACH if self.switches[number] == 1 else -1.5 * REACH
-            found |= {str(plus): self._volts(minus) + beyond, str(minus): self._volts(plus) - beyond}
-        return found
+    def compares(self):
+        return tuple((str(plus), str(minus)) for _, plus, minus in self.MODEL.channels)
+
+    def watches(self):
+        for number, (_, plus, minus) in enumerate(self.MODEL.channels if self._supply() else ()):
+            if not isinstance(self.switches[number], tuple):  # else it passes the pulses of a PWM output on
+                side = -1 if self.switches[number] else 1
+                yield str(minus), str(plus), 1.0, 1.5 * side * REACH, side
 
 
 class AmplifierIC(AnalogIC):
@@ -236,7 +259,7 @@ class OptocouplerIC(AnalogIC):
     @staticmethod
     def transfer(amps) -> float:
         """The current that this much in the LED frees: as much at 10 mA, and a smaller share with less light, or with much more."""
-        return amps * 1.15 * (amps / (amps + .0015)) / (1 + amps / .4) if amps > OptocouplerIC.LIGHT_AMPS else 0.0
+        return amps * 1.3 * (amps / (amps + .0015)) / (1 + amps / .4) if amps > OptocouplerIC.LIGHT_AMPS else 0.0
 
     def on_current(self, pins, flow, strength, nominal, cycles):
         if pins != ("1", "2"):

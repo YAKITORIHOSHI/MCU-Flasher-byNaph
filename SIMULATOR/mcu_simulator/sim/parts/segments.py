@@ -90,6 +90,7 @@ class ClockDisplayPart(PoweredPart):
         elif byte & 0xF0 == 0xE0:
             self.level = (byte & 15) + 1
         self._first = False
+        self.takes_else()
         return True
 
     def i2c_read(self, ack=True):

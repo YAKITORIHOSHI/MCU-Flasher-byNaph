@@ -607,6 +607,8 @@ ADVICE = {
     "Peak overcurrent": ("OVERCURRENT", "Use a larger resistor.", ""),
     "Base current": ("OVERCURRENT", "Put 1 kΩ between the pin and the base.", ""),
     "Overvoltage": ("OVERVOLTAGE", "Use a supply with a lower voltage, or a regulator before it.", ""),
+    "Signal too high": ("OVERVOLTAGE", "Put a level shifter in between, or two resistors that divide the voltage, such as 1 kΩ and 2 kΩ.",
+                        "An input stands little more than the supply of its own chip."),
     "Gate voltage": ("OVERVOLTAGE", "Drive the gate with a lower voltage.", ""),
     "Reverse voltage": ("REVERSED", "Swap its two legs, or use a diode for a higher voltage.", ""),
     "Reverse polarity": ("REVERSED", "Swap its plus and minus.", "Most parts survive this only for a moment."),

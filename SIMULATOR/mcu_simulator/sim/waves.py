@@ -63,7 +63,7 @@ class Wave:
         step = [(net, _DRIVEN(net), _SEEN(net)) for net in nets], [(group, group.state()) for group in groups]
         if branches != self.branches:
             self.branches, self.alike = branches, 0
-        steady = not hub._watching and not any(group.period for group in groups) and (
+        steady = not any(group.period or group.watchers for group in groups) and (
             not groups or CLOCK_HZ < SHORT_PHASE * self.phases * self.gives[1])
         if not steady or not self._is_alike(step):
             self.alike, self.steps[supply.phase] = 0, step
@@ -102,6 +102,7 @@ class Wave:
         changed = []
         for net, driven, (level, pwm, analog, rail, strength, shorted, passive, loose) in nets:
             net.source, net.high, net.ref, net.phase, net.nominal, net.rise, net.wave = driven
+            net.since = now
             if hub._set(net, level, pwm, analog, rail, strength, shorted, passive, loose):
                 changed.append(net)
         for branch, strength, nominal in self.lights:

@@ -579,7 +579,7 @@ class PirPart(_FieldSensor):
     and for how long OUT stays HIGH."""
     KIND = "pir"
     LABEL = "PIR motion sensor"
-    LOAD_AMPS = .0005
+    LOAD_AMPS = 65e-6
     READINGS = "OUT",
     SUPPLY_MIN, SUPPLY_MAX = 4.5, 20.0
     FAR = 700

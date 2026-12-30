@@ -147,9 +147,10 @@ Give a button or a switch a key of your keyboard, and press that instead of clic
 Leave the board out, place a battery, a **DC supply**, an **AC supply** or the **Function generator**, and press **Play**. The multimeter, the oscilloscope, Inspector, **Diagnostics** and saving work as they do with one.
 
 - Every part follows the typical curve of its datasheet: diodes and LEDs with their exponential curve, transistors with a gain that falls at high current, op-amps with their speed and their limits, coils and motors with the voltage that they give back.
-- We compare 71 circuits with SPICE, the program that engineers use for this. Steady voltages agree within a few thousandths of a volt, and waves, ripple and spikes within 1.2 %. A few differ on purpose, where SPICE's part is ideal and ours has the limits of the real one: without a diode, a coil's spike ends where the transistor breaks down.
+- A test measures every kind of part and every board against the numbers of its datasheet.
+- We compare 81 circuits with SPICE, the program that engineers use for this. Steady voltages agree within a few thousandths of a volt, and waves, ripple and spikes within 1.2 %. A few differ on purpose, where SPICE's part is ideal and ours has the limits of the real one: without a diode, a coil's spike ends where the transistor breaks down.
 - For plus and minus around a middle, as an op-amp likes it, put two supplies or batteries in a row and wire the middle to the GND of a **Function generator** or a board. Without either, the lowest minus is the ground.
-- Simplified: a stepper's coils are resistances, a regulator lets no ripple through, the outputs of logic chips and boards have a fixed resistance, only a lamp's filament changes with its heat, and two equal parts are exactly equal.
+- Simplified: a stepper's coils are resistances, a regulator lets no ripple through, the outputs of logic chips and boards hold their voltage and only warn when they give too much, only a lamp's filament changes with its heat, and two equal parts are exactly equal.
 - A running circuit has a processor core of its own, so moving the map does not slow it down. A circuit that is too much for that core runs slower than real time, and its values stay right.
 
 ## AI
@@ -265,6 +266,7 @@ On an ESP32 board use any two pins for `Wire` and `SPI`, as on a real one.
   | ATtiny85, 45, 25 | 5 mA |
 
 - A part over its limits shows a warning, heats up and then breaks. It stays broken until **Reset** or **Stop**. One that is only above its rating is named on the **Diagnostics** tab, without a label on the map.
+- A pin that gives more than 40 mA, a logic chip that gives more than 25 mA, and a 5 V signal at a 3.3 V pin have a warning too.
 - A supply wired straight to ground takes the board down until that wire is gone.
 - An input pin that nothing drives reads HIGH and LOW at random, as on a real board. A pull-up or pull-down resistor, or `INPUT_PULLUP`, holds it.
 - The **AC supply** gives 0 to 250 V RMS at 1 to 400 Hz. The + and − on its wires change sides with it.

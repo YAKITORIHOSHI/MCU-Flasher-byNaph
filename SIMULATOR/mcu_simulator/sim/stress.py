@@ -14,12 +14,15 @@ from .parts.integrated import ACSupply, LogicIC
 from .parts.motors import MotorPart, RelayPart
 from .parts.transistors import NmosPart, Transistor
 from .pinhub import MCU, board_pin, native_pin
-from .power import ATTINYS, input_label, input_limits, usb_amps
+from .power import ATTINYS, MICROBITS, input_label, input_limits, usb_amps
 
 
 PIN_AMPS = .04  # the ATmega328P's and ESP32's absolute maximum for one pin
 BURNING = "Burning · "  # begins the title of a warning above the damage limit
 SPIKE = .02  # of the time: what is shorter does not wear a transistor out by its voltage
+WEAK_PIN_AMPS = .015  # the nRF52833's, which the micro:bit has
+CHIP_AMPS = .2  # what all pins of an ATmega328P or an ATtiny may give or take together
+SIGNAL_BREAKS = 7.0  # volts from an output. A pin's own limit is lower, but an output gives too little current to break it at once
 PIN_SHORT_AMPS = .2  # estimate: what a pin's own transistor lets through into a short circuit
 
 
@@ -84,6 +87,14 @@ def stress_readings(engine):
         highest, lowest = volts
         record(uid, "Reverse polarity", terminal, -lowest, .1, .5, "V reverse")
         record(uid, "Overvoltage", terminal, highest, warning, limit, "V")
+
+    def driven(end, ground) -> float:
+        """The volts at which an output or a supply holds this pin by itself. What comes through a resistor brings too little
+        current to harm an input, whose own diodes lead it away."""
+        net, ground = hub.nets.get(hub.term_net.get(end)), hub.nets.get(ground)
+        if net is None or ground is None or net.source is None or net.passive or net.loose is not None or net.ref != ground.ref:
+            return 0.0
+        return net.high if net.pwm is not None else net.source
 
     def short_amps(positive, sources):
         supplies = (engine.parts.get(uid) for uid in sources)
@@ -194,21 +205,34 @@ def stress_readings(engine):
                     record(uid, "Overcurrent", f"Contact COM{name}", abs(engine.measure().edge((uid, f"COM{name}")).mean()),
                            part.MOST_AMPS, 1.5 * part.MOST_AMPS, "A")
             ground = nets.get((uid, "GND"))
-            max_vcc = part.SUPPLY_MAX if isinstance(part, PoweredPart) else part.MODEL.supply_range[1]
-            label = part.MODEL.supply if isinstance(part, LogicIC) else "VCC"
-            check_voltage(uid, label, (part.supply_volts,) * 2 if isinstance(part, AmplifierIC) else rail(nets.get((uid, "VCC")), ground), getattr(part, "SUPPLY_WARNS", max_vcc), max_vcc)
+            if isinstance(part, PoweredPart):
+                most, burns, label = part.SUPPLY_MAX, part.SUPPLY_BURNS or part.SUPPLY_MAX, "VCC"
+                takes = (max(most, getattr(part, "INPUT_MAX", 0.0)),) * 2
+            else:
+                model, volts = part.MODEL, part.supply_volts
+                most, burns, label = model.supply_range[1], model.burns, model.supply
+                # A diode leads from each input to the supply, unless the chip is made for signals above it.
+                takes = model.takes or (volts + .5 if volts >= model.supply_range[0] else burns, burns)
+            check_voltage(uid, label, (part.supply_volts,) * 2 if isinstance(part, AmplifierIC) else rail(nets.get((uid, "VCC")), ground), getattr(part, "SUPPLY_WARNS", most), burns)
             if (vccb := nets.get((uid, "VCCB"))) is not None:
-                check_voltage(uid, "VCCB", rail(vccb, ground), 5.5, 5.5)
-            if known_rails or alternating:
-                tolerance = max(max_vcc, getattr(part, "INPUT_MAX", 0.0))
-                for pin, role in part.terminals().items():
-                    if pin not in ("VCC", "VCCB", "GND") and not pin.startswith(("NO", "NC", "COM")):  # a relay's contacts stand 250 V
-                        name = role["label"] if isinstance(part, LogicIC) else pin
-                        check_voltage(uid, name, rail(nets.get((uid, pin)), ground), tolerance, tolerance)
+                check_voltage(uid, "VCCB", rail(vccb, ground), 5.5, 6.5)
+            beyond = ()
+            if vccb is not None:  # the other side of a level shifter goes by its own supply
+                beyond = [pin for pin, role in part.terminals().items() if role["label"].split(" · ")[-1].startswith("B")]
+                other = part.hub.supply_voltage(uid, "VCCB", implicit=False)
+            for pin, role in part.terminals().items():
+                if pin in beyond:
+                    record(uid, "Signal too high", role["label"], driven((uid, pin), ground), (other or 6.0) + .5, 6.5, "V")
+                elif pin not in ("VCC", "VCC2", "VCCB", "GND") and not pin.startswith(("NO", "NC", "COM")):  # a relay's contacts stand 250 V
+                    name = role["label"] if isinstance(part, LogicIC) else pin
+                    if known_rails or alternating:
+                        check_voltage(uid, name, rail(nets.get((uid, pin)), ground), *takes)
+                    record(uid, "Signal too high", name, driven((uid, pin), ground), *takes, "V")
         elif isinstance(part, BuzzerPart):
             warning, limit = part.RATED_VOLTS
             volts = rail(nets.get((uid, "S")), nets.get((uid, "GND")))
-            record(uid, "Overvoltage", "S", max(map(abs, volts)), warning, limit, "V")
+            across = (abs(branch.peak(lambda volts, amps: abs(volts))) for branch in hub.part_branches.get(uid, ()))
+            record(uid, "Overvoltage", "S", max(*map(abs, volts), *across), warning, limit, "V")
         elif isinstance(part, SlideSwitchPart):
             record(uid, "Overcurrent", "Contact", abs(engine.measure().edge(uid).mean()) * 1000, part.RATED_AMPS * 1000, part.RATED_AMPS * 2000, "mA")
         elif part.KIND == "multimeter" and part.in_series:
@@ -232,14 +256,23 @@ def stress_readings(engine):
             check_voltage(uid, input_label(key, pin), rail(hub.term_net.get((MCU, board_pin(uid, pin))), ground),
                           high, limit)
         avr = CHIP_BOARDS.get(key)
-        top = hub.logic_volts.get(uid, 5.0) if key in ATTINYS else 5.0
+        top = hub.logic_volts.get(uid, 5.0) if key in ATTINYS else 5.0 if key == "uno" else 3.3
+        warns, breaks = (top + .25, top + .5) if avr else (3.6, 3.6)
+        most = (WEAK_PIN_AMPS if key in MICROBITS else PIN_AMPS) * 1000
+        gives, takes = 0.0, 0.0
         for pin in avr.PINS if avr else engine.esp_boards[uid].gpio_pins:
             name = pin_name(key, pin)
             terminal = board_pin(uid, pin)
-            net = hub.nets[hub.term_net[(MCU, terminal)]]
-            if net.shorted and hub.mcu[terminal]["mode"] == "out":
-                record(uid, "Overcurrent", name, PIN_SHORT_AMPS * 1000, PIN_AMPS * 1000, PIN_AMPS * 1000, "mA")
+            net, driving = hub.nets[hub.term_net[(MCU, terminal)]], hub.mcu[terminal]["mode"] == "out"
+            if net.shorted and driving:
+                record(uid, "Overcurrent", name, PIN_SHORT_AMPS * 1000, most, most, "mA")
+            elif driving and (amps := hub.net_amps(net) * 1000):
+                record(uid, "Overcurrent", name, abs(amps), most, 2 * most, "mA")
+                gives, takes = gives + max(0.0, amps), takes + max(0.0, -amps)
             if known_rails or alternating:
                 volts = rail(hub.term_net.get((MCU, board_pin(uid, pin))), ground)
-                check_voltage(uid, name, volts, top + .25 if avr else 3.6, top + .5 if avr else 3.6)
+                check_voltage(uid, name, volts, warns, breaks)
+            record(uid, "Signal too high", name, driven((MCU, terminal), ground), warns, SIGNAL_BREAKS, "V")
+        if avr and key not in MICROBITS:
+            record(uid, "Overcurrent", "All pins together", max(gives, takes), CHIP_AMPS * 1000, 2 * CHIP_AMPS * 1000, "mA")
     return readings

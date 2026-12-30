@@ -19,6 +19,7 @@ MOST_SHAPES = 32  # sets of what drives a group whose equations are kept, becaus
 STILL_VOLTS = 2e-6  # a cycle that ends this close to where it began repeats itself
 LEAPS = 160_000  # cycles, 10 ms: of a shorter period only one now and then is worked out, and the change over it goes on until the next
 MOST_DEFERRED = 480_000  # cycles, 30 ms: how far such a group may lie behind while nobody reads it
+RESPONSE = 16  # cycles, 1 µs: how soon a chip acts again whose own act brought its input back
 AIR_SIEMENS = 1e-8  # how a loose wire picks up charge around it: 100 MΩ, so any usual resistor outweighs it
 AIR_VOLTS = 5.0
 
@@ -34,6 +35,7 @@ class Equations:
         def end(net):
             return (rows[net], len(index)) if net in rows else (apart.get(net.ref), index[net])
 
+        self.end = end
         place = {branch: number for number, branch in enumerate(self.branches)}
         self.core = solver.Core(len(rows) + len(apart), len(index), [
             (*end(branch.a), *end(branch.b), *branch.path(place)) for branch in self.branches], loads)
@@ -87,8 +89,9 @@ class Equations:
 class Charging:
     """A group with a store, which follows its charges through time."""
 
-    def __init__(self, nets, branches):
+    def __init__(self, nets, branches, watchers=()):
         self.nets, self.branches = tuple(nets), tuple(branches)
+        self.watchers = tuple(watchers)  # the parts that act once a voltage here gets to one of their thresholds
         self.stores = tuple((k, branch) for k, branch in enumerate(branches) if branch.store is not None)
         self.time = 0
         self.still = False
@@ -108,7 +111,10 @@ class Charging:
         self._next = None  # the voltages that follow in a kept cycle, and in how many cycles of the clock
         self._scoped, self._drawn = {}, 0  # the inputs of oscilloscopes, and up to when they saw everything
         self._glimpsed = None  # the time of the last look between two steps of an AC supply
-        self._ends = ()  # the parts' terminals that wait for a voltage
+        self._asked = False  # whether it knows what its watchers wait for since something changed
+        self._ends = ()  # their terminals
+        self._calm = False  # whether a whole cycle that repeats itself has nothing that they wait for
+        self._acted = None  # when one of them acted last, and for which terminal
         self._ahead = None  # the time of the state that was worked out in advance
         self.due = self.end = None  # when a net gets to the threshold of a part, and that part's terminal
 
@@ -129,7 +135,8 @@ class Charging:
         self._rouse()
         for k, branch in self.stores:
             self.core.one[k], self.core.two[k] = branch.store.charge(branch.index)
-        self.still, self._ahead, self.due = False, None, None
+        self.still = False
+        self.unsure()
 
     def _rouse(self) -> None:
         if self._asleep is not None:
@@ -145,12 +152,27 @@ class Charging:
 
     def sees(self, now) -> bool:
         """Whether it knows already what happens until then."""
-        return self.still or self.due is not None or self._ahead is not None and self._ahead[0] >= now or not self._ends
+        if not self._asked:
+            return not self.watchers
+        return self.due is not None or not self._ends or self._calm or self.still and not self.period or (
+            self._ahead is not None and self._ahead[0] >= now)
+
+    def unsure(self) -> None:
+        """A part waits for something else now."""
+        self._asked, self.due, self._ahead = False, None, None
 
     def drop(self, now) -> None:
         """Give up on the time until now."""
-        self.due = self._ahead = None
+        self.unsure()
         self.time = self.core.time = now
+
+    def volts(self, net) -> float:
+        """The voltage of a net of this group, or of one beside it that something drives, at the moment that the group got to."""
+        row, source = self._equations.end(net)
+        return (self.core.nodes[row] if row is not None else 0.0) + self.core.given[source]
+
+    def knows(self, net) -> bool:
+        return self.core is not None and (net.source is None or (net.nid, net.ref) in self._shape[0])
 
     def follow(self, hub, held, now) -> bool:
         """Take over what drives the group from now on. False when that is what it did already."""
@@ -163,7 +185,7 @@ class Charging:
             self._record()
         if shape == self._shape and volts == self._volts:
             if phase is not None:  # both steps at the top of a wave have the same voltage
-                self._slopes(held, now)
+                self._slopes(held)
                 self.core.pieces = 0
             same, self.phase = phase == self.phase, phase
             return not same
@@ -195,7 +217,8 @@ class Charging:
         core.time, core.pieces, core.traces = now, 0, 0
         if not swings:  # an AC supply only moves on a little, so its steps stay long
             core.step = min(core.step, FIRST_STEP)
-        self._before = self._change = self._ahead = self.due = self._told = None
+        self._before = self._change = self._told = None
+        self.unsure()
         self._leap, self._leapt, self._turns, self._guess, self.period, jumps = 2, 0, 0, None, 0, 0
         for source, net in enumerate(held):
             core.shape[source], core.level[source], core.slope[source] = solver.STEADY, net.source, 0.0
@@ -221,13 +244,14 @@ class Charging:
             else:
                 core.switch(k, int((on[0] if isinstance(on, tuple) else on) > 0))
         core.jumps = jumps
-        self._slopes(held, now)
+        self._slopes(held)
         return True
 
-    def _slopes(self, held, now) -> None:
+    def _slopes(self, held) -> None:
+        """Each step of an AC supply began when it came, also where something else in the circuit changes in the middle of it."""
         for source, net in enumerate(held):
             if net.phase is not None and net.wave is None:
-                self.core.slope[source], self.core.begin[source], self.core.width[source] = net.rise, now, net.lasts
+                self.core.slope[source], self.core.begin[source], self.core.width[source] = net.rise, net.since, net.lasts
 
     # ── time ─────────────────────────────────────────────────────────────────
     def look(self) -> None:
@@ -253,26 +277,55 @@ class Charging:
         for branch, flow in zip(self.branches, flows):
             branch.record(flow, self.phase, start, self._volts, self.time - start)
 
-    def expect(self, thresholds, until) -> None:
-        """Work out when the first of these is reached: [(row of the net, volts, the terminal that waits for it), ...]."""
-        self.due = self.end = self._ahead = None
-        self._ends = tuple(end for _, _, end in thresholds[:8])
-        core = self.core
-        core.watched = len(self._ends)
-        if not thresholds or not self.nodes or self.still or until <= self.time:
+    def expect(self, watches, until) -> None:
+        """Work out when a watcher first gets what it waits for, as in `sim/parts/base.py::Part.watches`:
+        [(its terminal, the net there, another net or None, how much of that one counts, volts, 1 for above or -1 for below), ...]."""
+        self.unsure()
+        self._asked, self._calm = True, False
+        self._ends = tuple([end for end, *_ in watches])
+        if not watches:
             return
-        for w, (row, volts, _) in enumerate(thresholds[:8]):
-            core.watch_row[w], core.watch_volts[w] = row, volts
-            core.watch_side[w] = 1 if self.nodes[row] < volts else -1
+        self._rouse()
+        core = self.core
+        if len(watches) > len(core.watch_row):
+            core.room(2 * len(watches))
+        nothing = -1, core.sources
+        for w, (_, net, other, share, volts, side) in enumerate(watches):
+            (row, source), (row_b, source_b) = (nothing if at is None else self._equations.end(at) for at in (net, other))
+            core.wait(w, -1 if row is None else row, source, -1 if row_b is None else row_b, source_b, share, volts, side)
+        core.watched = len(watches)
         core.save(0)
-        core.pieces = core.traces = 0
-        hit = core.advance(until, LONGEST_STEP, True)
-        core.save(1)
-        self._ahead = core.time, hit
-        if hit >= 0:
-            self.due, self.end = core.time, self._ends[hit]
+        now, hit = core.time, core.beyond()
+        if hit >= 0 and self._acted != (now, self._ends[hit]):
+            self.due, self.end = now, self._ends[hit]
+        elif not self.still or self.period:
+            alone = not self.period and self.phase is None
+            core.quiet = int(not alone)
+            if alone:
+                core.pieces = core.traces = 0
+            if self.still:
+                until = max(until, now + self.period)
+            if hit >= 0:  # it just acted, and that brought its input back
+                core.watched = 0
+                core.advance(now + RESPONSE, LONGEST_STEP, True)
+                core.watched = len(watches)
+            hit = core.advance(until, LONGEST_STEP, True) if core.time < until else -1
+            core.quiet = 0
+            if alone:
+                core.save(1)
+                self._ahead = core.time, hit
+            elif hit < 0:
+                self._ahead, self._calm = (core.time, hit), self.still
+            if hit >= 0:
+                self.due, self.end = core.time, self._ends[hit]
         core.load(0)
         core.watched = 0
+
+    def act(self, now) -> None:
+        """Get to the moment at which a watcher has what it waits for."""
+        self.advance(now, exact=True)
+        self._acted = now, self.end
+        self.unsure()
 
     def advance(self, now, *, exact=False) -> bool:
         """Follow the charges up to now. Without ``exact`` a last piece shorter than a step waits for the next call."""
@@ -294,10 +347,11 @@ class Charging:
                 now - self.time < min(self._leap * self.period, MOST_DEFERRED)):
             return False  # it goes on as it did, until somebody looks or there is a leap to make
         ahead, self._ahead = self._ahead, None
-        if ahead is not None and self.time < ahead[0] <= now and not self.period:
-            core.load(1)
-        elif ahead is not None:
-            core.pieces = core.traces = 0
+        if ahead is not None and not self.period and self.phase is None:
+            if self.time < ahead[0] <= now:
+                core.load(1)
+            else:
+                core.pieces = core.traces = 0
         if self.period:
             moved = self._through_cycles(now, exact)
         else:

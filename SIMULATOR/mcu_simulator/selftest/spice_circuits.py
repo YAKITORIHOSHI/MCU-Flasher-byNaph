@@ -52,6 +52,39 @@ B3 x vn I=max(V(x,vn)-V(vp,vn)+1,0)*.5-max(1-V(x,vn),0)*.5
 E1 y vn x vn 1
 Ro y out 75
 .ends
+.model SHIGH SW(VT=.5 VH=.1 RON=1 ROFF=1e10)
+.model SLOW SW(VT=.5 VH=.1 RON=10 ROFF=1e10)
+.model SDIS SW(VT=.5 VH=.1 RON=15 ROFF=1e10)
+.model SPULL SW(VT=.5 VH=.1 RON=35 ROFF=1e10)
+.model D555 D(IS=7.8357e-17 RS=3.5 N=1.60079)
+* A 555 after the block diagram of its data sheet: two comparators, a latch that TRIG sets first, and what is at its pins
+.subckt timer trig out reset ctrl thres dis vcc
+R1 vcc ctrl 5k
+R2 ctrl half 5k
+R3 half 0 5k
+B1 s 0 V=V(reset)<.7 ? 0 : (V(trig)<V(half) ? 1 : (V(thres)>V(ctrl) ? 0 : (V(q)>.5 ? 1 : 0)))
+R4 s q 1k
+C1 q 0 50p
+E1 n 0 VALUE={1-V(q)}
+S1 dis 0 n 0 SDIS
+S2 vcc h q 0 SHIGH
+D1 h out D555
+S3 out 0 n 0 SLOW
+R5 out 0 20k
+.ends
+.subckt comparator plus minus out
+B1 s 0 V=V(minus)>V(plus) ? 1 : 0
+R1 s q 1k
+C1 q 0 20p
+S1 out 0 q 0 SPULL
+.ends
+* An inverter with a Schmitt trigger, from 0 to 5 V
+.subckt schmitt in out
+B1 s 0 V=V(q)>2.5 ? (V(in)>5*2.38/4.5 ? 0 : 5) : (V(in)<5*1.4/4.5 ? 5 : 0)
+R1 s q 1k
+C1 q 0 20p
+B2 out 0 V=V(q)>2.5 ? 5 : 0
+.ends
 """
 
 
@@ -112,6 +145,15 @@ def spice(pid, kind, props, wiring):
         return f"M{pid} {pid}d {n['G']} {pid}s {pid}s {model} L=1u W=1u\nR{pid}d {pid}d {n['D']} {rd}\nR{pid}s {pid}s {n['S']} {rs}\nR{pid}g {n['G']} {n['S']} 100meg\nD{pid} {a} {k} DBODY"
     if kind == "ic-lm741":
         return f"X{pid} {n['3']} {n['2']} {n['6']} {n['VCC']} {n['GND']} opamp"
+    if kind == "ic-ne555":
+        return f"X{pid} {' '.join(n.get(pin, pid + pin) for pin in ('2', '3', '4', '5', '6', '7'))} {n['VCC']} timer"
+    if kind == "ic-ne556":
+        return "\n".join(f"X{pid}{half} {' '.join(n.get(pin, pid + pin) for pin in legs)} {n['VCC']} timer" for half, legs in enumerate(
+            (("6", "5", "4", "3", "2", "1"), ("8", "9", "10", "11", "12", "13"))))
+    if kind == "ic-lm393":
+        return f"X{pid} {n['3']} {n['2']} {n['1']} comparator"
+    if kind == "ic-74hc14":
+        return f"X{pid} {n['1']} {n['2']} schmitt"
     if kind == "lm317":
         return (f"C{pid} {n['OUT']} 0 1u\nB{pid} {n['IN']} {n['OUT']} I=1.2*tanh(max(V({n['IN']},{n['OUT']}),0)/.5)*(1+tanh((1.25-V({n['OUT']},{n['ADJ']}))*200))/2\n"
                 f"I{pid} {n['IN']} {n['ADJ']} 50u")
@@ -142,7 +184,15 @@ AC = lambda volts, a="v", hertz=60: ("ac-supply", {"voltage": volts, "frequency"
 FG = lambda wave, hertz, amp, offset, a="v": ("function-generator", {"waveform": wave, "frequency": hertz, "amplitude": amp, "offset": offset}, f"V~:{a} GND:0")
 OP = lambda plus, minus, out, vcc="v", gnd="0": ("ic-lm741", None, f"3:{plus} 2:{minus} 6:{out} VCC:{vcc} GND:{gnd}")
 
-# name: (parts, what to look at). A steady circuit looks at "v(node)" and "i(part)", waves at (reading, node, from, to) with rms, mean, max, min, pp or at.
+T = lambda trig, out, thres, dis, ctrl="k": ("ic-ne555", None, f"VCC:v GND:0 4:v 2:{trig} 3:{out} 6:{thres} 7:{dis} 5:{ctrl}")
+T2 = lambda one, two: ("ic-ne556", None, "VCC:v GND:0 4:v 10:v " + " ".join(f"{pin}:{node}" for legs, nodes in (("65213", one), (("8", "9", "12", "13", "11"), two))
+                                                                              for pin, node in zip(legs, nodes)))  # TRIG, OUT, THRES, DISCH and CTRL of each half
+CMP = lambda plus, minus, out: ("ic-lm393", None, f"VCC:v GND:0 3:{plus} 2:{minus} 1:{out}")
+SERVO = lambda knob: dict(s=S5, a=R(270e3, "v", "d"), b=R(6800, "d", "c"), c=CE(100, "c", "0"), k=CE(10, "k", "0"), u=T2(("c", "o", "c", "d", "k"), ("o", "q", "w", "w", "m")),
+                          r=R(22000, "v", "w"), f=CE(100, "w", "0"), g=CE(10, "m", "0"), h=R(1000, "v", "m"), l=R(910, "m", "0"), p=R(1600, "m", "x"),
+                          y=R(max(.1, 100 * (100 - knob)), "v", "x"), z=R(max(.1, 100 * knob), "x", "0"))  # the owner's servo tester, with its knob at so many percent
+
+# name: (parts, what to look at). A steady circuit looks at "v(node)" and "i(part)", waves at (reading, node, from, to) with rms, mean, max, min, pp, hertz, width or at.
 STEADY = {
     "LED red 220R 5V": (dict(s=S5, r=R(220, "v", "a"), d=LED("red", "a", "0")), "v(a) i(r)"),
     "LED red 1k 5V": (dict(s=S5, r=R(1000, "v", "a"), d=LED("red", "a", "0")), "v(a) i(r)"),
@@ -218,7 +268,20 @@ WAVES = {
     "op-amp square-wave oscillator": (dict(s=S12, a=R(10000, "v", "p"), b=R(10000, "p", "0"), h=R(10000, "o", "p"), r=R(10000, "o", "n"), c=CE(100, "n", "0"), u=OP("p", "n", "o")), .05, [("hertz", "o", .02, .05), ("pp", "n", .02, .05)]),
     "op-amp integrator, 1 kHz square": (dict(s=S12, g=FG("square", 1000, 2, 5, "i"), a=R(14000, "v", "p"), b=R(10000, "p", "0"), r=R(10000, "i", "n"), c=CE(10, "n", "o"), rf=R(1e6, "n", "o"), u=OP("p", "n", "o")), .1, [("pp", "o", .09, .1)]),
     "op-amp low-pass, two poles 1 kHz": (dict(s=S12, g=FG("sine", 1000, 2, 5, "i"), r1=R(10000, "i", "a"), r2=R(10000, "a", "p"), c1=CE(22, "a", "o"), c2=CE(11, "p", "0"), u=OP("p", "o", "o")), .02, [("pp", "o", .015, .02), ("mean", "o", .015, .02)]),
+    "555 astable": (dict(s=S5, a=R(1000, "v", "d"), b=R(47000, "d", "c"), c=CE(100, "c", "0"), k=CE(10, "k", "0"), u=T("c", "o", "c", "d")), .2, [("hertz", "o", .05, .2), ("mean", "o", .05, .2), ("pp", "c", .05, .2)]),
+    "555 on a 9 V battery with an LED": (dict(s=("battery-9v", None, "V+:v GND:0"), a=R(1000, "v", "d"), b=R(47000, "d", "c"), c=CE(100, "c", "0"), k=CE(10, "k", "0"), u=T("c", "o", "c", "d"), r=R(100, "o", "x"), l=LED("red", "x", "0")), .3, [("hertz", "o", .15, .3), ("max", "x", .15, .3), ("min", "v", .15, .3)]),
+    "555 through 10uF into 100R": (dict(s=S5, a=R(1000, "v", "d"), b=R(10000, "d", "c"), c=CE(100, "c", "0"), k=CE(10, "k", "0"), u=T("c", "o", "c", "d"), q=EL(10, "o", "p"), z=R(100, "p", "0")), .1, [("hertz", "o", .02, .1), ("max", "p", .06, .1), ("min", "p", .06, .1)]),
+    "556, one half moves the other's CTRL": (dict(s=S5, a=R(10000, "v", "d"), b=R(68000, "d", "c"), c=EL(.1, "c", "0"), k=CE(10, "k", "0"), u=T2(("c", "o", "c", "d", "k"), ("w", "q", "w", "y", "m")), g=R(10000, "o", "m"), e=EL(1, "m", "0"), h=R(10000, "v", "y"), j=R(100000, "y", "w"), f=CE(10, "w", "0")), .2, [("hertz", "o", .04, .2), ("pp", "m", .1, .2), ("hertz", "q", .1, .2)]),
+    "556 servo tester, knob at 0": (SERVO(0), .3, [("hertz", "q", .05, .3), ("width", "q", .05, .3)]),
+    "556 servo tester, knob at 100": (SERVO(100), .3, [("hertz", "q", .05, .3), ("width", "q", .05, .3)]),
+    "555 one-shot started through 10nF": (dict(s=S5, g=FG("square", 100, 5, 2.5, "g"), t=CE(10, "g", "t"), p=R(10000, "v", "t"), d=D("t", "v", "diode-signal"), a=R(33000, "v", "w"), c=CE(100, "w", "0"), k=CE(10, "k", "0"), u=T("t", "o", "w", "w")), .1, [("hertz", "o", .02, .1), ("mean", "o", .02, .1)]),
+    "LM393 oscillator": (dict(s=S5, a=R(10000, "v", "p"), b=R(10000, "p", "0"), h=R(10000, "o", "p"), l=R(1000, "v", "o"), r=R(10000, "o", "n"), c=CE(100, "n", "0"), u=CMP("p", "n", "o")), .05, [("hertz", "o", .01, .05), ("pp", "n", .01, .05)]),
+    "LM393 cuts a triangle": (dict(s=S5, g=FG("triangle", 400, 3, 2.5, "t"), a=R(10000, "v", "p"), b=R(12000, "p", "0"), l=R(1000, "v", "o"), u=CMP("p", "t", "o")), .05, [("hertz", "o", .01, .05), ("mean", "o", .01, .05)]),
+    "74HC14 oscillator": (dict(s=S5, u=("ic-74hc14", None, "VCC:v GND:0 1:c 2:o"), r=R(10000, "o", "c"), c=CE(100, "c", "0")), .03, [("hertz", "o", .005, .03), ("mean", "o", .005, .03), ("pp", "c", .005, .03)]),
 }
+
+
+SWITCHING = {"ic-ne555", "ic-ne556", "ic-lm393", "ic-74hc14"}  # chips that act at a threshold, so both sides look at them more often
 
 
 def netlist(parts, control):
@@ -256,6 +319,9 @@ def reading(rows, how, start, end):
         return (sum((b - a) * (x * x + x * y + y * y) / 3 for (a, x), (b, y) in zip(rows, rows[1:])) / span) ** .5
     middle = (max(v for _, v in rows) + min(v for _, v in rows)) / 2
     rises = [a for (a, x), (b, y) in zip(rows, rows[1:]) if x <= middle < y]
+    if how == "width":  # of its pulses, in milliseconds on average
+        falls = [a for (a, x), (b, y) in zip(rows, rows[1:]) if x > middle >= y and a > rises[0]]
+        return 1000 * sum(fall - rise for rise, fall in zip(rises, falls)) / min(len(rises), len(falls))
     return (len(rises) - 1) / (rises[-1] - rises[0]) if len(rises) > 1 else 0  # hertz
 
 
@@ -286,6 +352,8 @@ def solve_wave(item):
     name, (parts, seconds, looks) = item
     nodes = list(dict.fromkeys(look[1] for look in looks))
     fast = min([seconds / 4000, *(1 / p[1]["frequency"] / 200 for p in parts.values() if p[0] == "function-generator")])
+    if any(kind in SWITCHING for kind, *_ in parts.values()):
+        fast = min(fast, 1e-6)
     log, rows = run(netlist(parts, f"tran {fast} {seconds} 0 {fast} uic\nset wr_singlescale\nwrdata w.txt " + " ".join(f"v({n})" for n in nodes)))
     if not rows or rows[-1][0] < seconds * .999:
         sys.exit(f"{name}: {log[-1500:]}")

@@ -12,7 +12,7 @@ sys.path[:0] = [str(HERE.parent), str(HERE)]
 from sim.engine import SimulatorEngine
 from sim.parts import create_part
 from sim.stress import stress_readings
-from spice_circuits import ANSWERS, STEADY, WAVES, reading
+from spice_circuits import ANSWERS, STEADY, SWITCHING, WAVES, reading
 
 # Where another answer than ngspice's is meant, with what the Simulator gives.
 KNOWN = {
@@ -67,6 +67,8 @@ def test_waves() -> None:
         seen = list(dict.fromkeys(node for _, node, _, _ in looks))
         hertz = max([1 / seconds, *(props["frequency"] for kind, props, _ in parts.values() if kind in ("function-generator", "ac-supply"))])
         count = min(round(seconds / max(8 / 16e6, min(seconds / 3000, 1 / hertz / 40, .001))), 20_000)
+        if any(kind in SWITCHING for kind, *_ in parts.values()):
+            count = round(seconds / 1.5e-5)
         ground = nodes.get("0", [None])[0]
         rows = [(0.0, *[0.0] * len(seen))]
         for _ in range(count):

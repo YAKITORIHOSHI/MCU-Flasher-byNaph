@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from bisect import bisect_left, bisect_right
 from collections import deque
+from functools import partial
 from itertools import islice
 from math import sin, sqrt, tau
 from operator import itemgetter
@@ -81,7 +82,7 @@ class FunctionGeneratorPart(ACSupply):
 
     @property
     def _targets(self):
-        turns = [(step + .5) / AC_PHASES for step in range(AC_PHASES)]
+        turns = [step / AC_PHASES for step in range(AC_PHASES)]  # so that a triangle reaches its tips
         shape = {"square": lambda at: 1 if at < .5 else -1, "sine": lambda at: sin(tau * at),
                  "triangle": lambda at: 4 * at if at < .25 else 2 - 4 * at if at < .75 else 4 * at - 4}[self.props["waveform"]]
         return tuple(self.props["offset"] + self.props["amplitude"] / 2 * shape(at) for at in turns)
@@ -95,16 +96,16 @@ class FunctionGeneratorPart(ACSupply):
         period = CLOCK_HZ / self.props["frequency"]
         return SHAPES[self.props["waveform"]], self.props["offset"], self.props["amplitude"] / 2, period, now - self._angle * period
 
-    def tick(self, dt, cycles):
+    def due(self, dt, cycles):
         if not self.levels:
-            return
+            return []
         turns = dt * self.props["frequency"]
         half = AC_PHASES // 2
         edges = (0, half) if self.props["waveform"] == "square" else range(AC_PHASES)
         in_order = self.props["frequency"] * len(edges) <= ORDERED and self._engine is not None and self._engine.has_clock
         follows = in_order or turns * AC_PHASES <= 64
         if follows != (self.wave is None):  # what remembers something then gets the whole wave, and not only some of its steps
-            self.wave = None if follows else self._shape(cycles)
+            self.wave = None if follows else self._shape(cycles - dt * CLOCK_HZ)
             self.hub.outputs_changed(self.id, (self.SOURCE,))
         if in_order:
             # A sketch measures it, so every step comes at its own time, during the cycles that follow.
@@ -121,31 +122,22 @@ class FunctionGeneratorPart(ACSupply):
                             phase += self._swept // 2 % half
                         self._engine.add_scheduled(self.id, begin + round((at - start) / each), lambda phase=phase: self._go(phase))
             self._angle, self._until = end % 1.0, finish
-        elif follows:
-            super().tick(dt, cycles)
-        elif self.hub.remembers((self.id, "V~")):
-            self._angle = (self._angle + turns) % 1.0  # a group with a store follows the whole wave by itself
-        else:
-            # A group without a capacitor or a coil gives the same answer to a step whenever that comes. So it goes through a
-            # few of them in each tick, spread over the whole wave, and a meter still sees all of it.
-            self.ordered = False
-            try:
-                for left in reversed(range(MOST_STEPS)):
-                    self.hub.moment = cycles - round(left * dt * CLOCK_HZ / MOST_STEPS)
-                    self._swept = (self._swept + 17) % AC_PHASES
-                    self._go(self._swept)
-            finally:
-                self.hub.moment = None
-            self._angle = (self._angle + turns) % 1.0
+            return []
+        if follows:
+            return super().due(dt, cycles)
+        self._angle = (self._angle + turns) % 1.0
+        if self.hub.remembers((self.id, "V~")):
+            return []  # a group with a store follows the whole wave by itself
+        # A group without a capacitor or a coil gives the same answer to a step whenever that comes. So it goes through a
+        # few of them in each tick, spread over the whole wave, and a meter still sees all of it.
+        self.ordered = False
+        steps = [(self._swept + 17 * (turn + 1)) % AC_PHASES for turn in range(MOST_STEPS)]
+        self._swept = steps[-1]
+        return [(cycles - round((MOST_STEPS - 1 - turn) * dt * CLOCK_HZ / MOST_STEPS), partial(self._go, step)) for turn, step in enumerate(steps)]
 
     def on_clock_reset(self):
         super().on_clock_reset()
         self._until, self.wave = 0, None
-
-    def _go(self, phase):
-        if self.levels:
-            self.phase = phase
-            self.hub.swing(self)
 
     def state(self):
         amps, volts = (0.0, 0.0) if not (paths := self.hub.part_branches.get(self.id) if self.live else ()) else (

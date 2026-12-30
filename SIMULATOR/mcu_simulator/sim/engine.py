@@ -15,7 +15,7 @@ from collections import defaultdict, deque
 from dataclasses import replace
 from functools import partial
 from heapq import heappop
-from operator import and_
+from operator import and_, itemgetter
 from pathlib import Path
 
 from .boards import CHIP_BOARDS
@@ -138,11 +138,13 @@ class SimulatorEngine:
         self.hub.on_mcu_input = self._on_hub_input
         self.hub.on_load_changed = self._refresh_supply_loads
         self.hub.on_threshold = self._on_threshold
+        self.hub.plans = lambda: self.has_clock
         self.hub.measure = self.measure
         self.parts: dict[str, object] = {}
         self.part_order: list[str] = []
         self.wires: list[tuple] = []
         self._part_ticks, self._calm_ticks = {}, {}
+        self._alternating = {}  # the supplies whose voltage swings
         self._calm_seconds = 0.0  # since the calm parts ticked last
         self._spi_lines = []  # (SPI port, display, level shifters between them)
         self.inbox: deque = deque()
@@ -685,10 +687,9 @@ class SimulatorEngine:
         self.parts[part.id] = part
         self.part_order.append(part.id)
         if getattr(type(part), "tick", Part.tick) is not Part.tick:
-            if isinstance(part, ACSupply):  # it brings the circuit to now step by step, so nothing else may do that at once
-                self._part_ticks = {part.id: part.tick, **self._part_ticks}
-            else:
-                (self._calm_ticks if part.CALM else self._part_ticks)[part.id] = part.tick
+            (self._calm_ticks if part.CALM else self._part_ticks)[part.id] = part.tick
+        if isinstance(part, ACSupply):
+            self._alternating[part.id] = part
         self.hub.register_part(part)
         self._wiring_dirty = True
         if hasattr(part, "on_attached"):
@@ -711,6 +712,7 @@ class SimulatorEngine:
             self.part_order.clear()
             self._part_ticks.clear()
             self._calm_ticks.clear()
+            self._alternating.clear()
             if board_keys is not None:
                 self.configure_boards(board_keys)
         else:
@@ -731,6 +733,7 @@ class SimulatorEngine:
             self.part_order.remove(part_id)
         self._part_ticks.pop(part_id, None)
         self._calm_ticks.pop(part_id, None)
+        self._alternating.pop(part_id, None)
         self.stress_alerts.pop(part_id, None)
         self._stress_exposure.pop(part_id, None)
         self.wires = [w for w in self.wires
@@ -1554,8 +1557,11 @@ class SimulatorEngine:
         self._tick_parts(previous)
 
     def _tick_parts(self, previous):
-        self._advance_power()
+        """Bring the circuit from the last look to now: first what moves by itself, in order, and then everything that looks at it."""
         cycles = self.cpu_cycles()
+        self._swing((cycles - previous) / self.freq, cycles)
+        self.hub.reach()
+        self._advance_power()
         if not 0 <= cycles - self._drifted < DRIFT_STEP:
             self._drifted = cycles
             self.hub.drift()
@@ -1571,6 +1577,21 @@ class SimulatorEngine:
             except Exception:
                 pass
         self.hub.charge()
+
+    def _swing(self, seconds, cycles) -> None:
+        """Let the alternating supplies go through the steps of this time, all of them in turn."""
+        steps = [step for supply in self._alternating.values() for step in supply.due(seconds, cycles)] if seconds > 0 else []
+        if len(self._alternating) > 1:
+            steps.sort(key=itemgetter(0))
+        try:
+            for moment, step in steps:
+                self.hub.moment = moment
+                try:
+                    step()
+                except Exception:  # as below, one part cannot stop the rest
+                    pass
+        finally:
+            self.hub.moment = None
 
     def _rewire_if_dirty(self) -> None:
         if self._wiring_dirty:

@@ -1,6 +1,7 @@
 """Pinouts and ideal digital behavior for the bundled IC packages."""
 
 from dataclasses import dataclass
+from functools import cached_property, partial
 from itertools import product
 from math import copysign, inf, prod, sin, sqrt, tau
 
@@ -11,6 +12,7 @@ from ..transient import CLOCK_HZ
 from .base import CATALOG, Part, PropDef
 
 
+REACH = 1e-5  # volts beyond a threshold at which a chip acts, so that rounding does not send it back and forth
 OVERLOAD_SECONDS = 1.5  # keeps the warning readable, since a motor starts in a tenth of a second
 
 
@@ -240,9 +242,10 @@ class ACSupply(Part):
     def on_clock_reset(self):
         self._angle, self.phase = 0.0, 0
 
-    def tick(self, dt, cycles):
+    def due(self, dt, cycles) -> list:
+        """The steps of its wave that came in this time: [(cycle, what to do), ...]. `sim/engine.py` takes those of all supplies in turn."""
         if not self.levels:
-            return
+            return []
         angle = self._angle + dt * self.props["frequency"]
         first, last = int(self._angle * AC_PHASES) + 1, int(angle * AC_PHASES)
         steps = range(max(first, last + 1 - 10 * AC_PHASES), last + 1)
@@ -253,14 +256,13 @@ class ACSupply(Part):
             self._swept = (self._swept + MOST_STEPS - 1) % AC_PHASES
             behind = 0
         self.ordered = behind > 0
-        try:
-            for step in steps:
-                self.hub.moment = round(cycles - (angle * AC_PHASES - step) * behind)
-                self.phase = step % AC_PHASES
-                self.hub.swing(self)
-        finally:
-            self.hub.moment = None
         self._angle = angle % 1.0
+        return [(round(cycles - (angle * AC_PHASES - step) * behind), partial(self._go, step % AC_PHASES)) for step in steps]
+
+    def _go(self, phase):
+        if self.levels:
+            self.phase = phase
+            self.hub.swing(self)
 
     def state(self):
         volts = sqrt(sum(volts ** 2 for volts in self.levels) / AC_PHASES)
@@ -280,6 +282,11 @@ class ACSupply(Part):
 SUPPLIES = (DCSupply, ACSupply)
 
 
+# Typical input thresholds of Nexperia's data sheets, at 4.5 V. Two with a Schmitt trigger wait for much more, so a slow voltage
+# switches them once and one of them oscillates with a resistor and a capacitor.
+HC, SCHMITT, HCT, LVC, BIPOLAR = (2.1 / 4.5, 2.4 / 4.5), (1.4 / 4.5, 2.38 / 4.5), (1.2, 1.6), (.42, .48), (1.9, 2.2)
+
+
 @dataclass(frozen=True)
 class ICModel:
     asset: str
@@ -289,16 +296,20 @@ class ICModel:
     channels: tuple = ()
     supply: str | None = "VCC"
     supply_range: tuple[float, float] = (2.0, 6.0)
+    burns: float = 7.0  # volts at its supply, the absolute maximum of its data sheet
+    takes: tuple[float, float] | None = None  # volts that an input stands whatever the supply is, and those that break it
     ground: str = "GND"
-    most_amps: float | None = None  # what one output stands, where the chip drives more than a signal
+    most_amps: float | None = .025  # what one output stands
     own: tuple[float, float] = (0.0, 0.0)  # amperes that it takes for itself, and how much more for each volt. CMOS takes none
+    turns: tuple[float, float] = HC  # where an input that was HIGH reads LOW, and one that was LOW reads HIGH, as shares of the supply
+    ttl: bool = False  # or in volts
 
     @property
     def kind(self):
         return "ic-" + self.asset.rsplit("_", 1)[-1].lower()
 
 
-def _gate(asset, label, operation, channels, *, count=14, vcc=None, ground=None):
+def _gate(asset, label, operation, channels, *, count=14, vcc=None, ground=None, turns=HC, takes=None):
     pins = ["NC"] * count
     pins[(vcc or count) - 1] = "VCC"
     pins[(ground or count // 2) - 1] = "GND"
@@ -306,7 +317,7 @@ def _gate(asset, label, operation, channels, *, count=14, vcc=None, ground=None)
         pins[output - 1] = f"{index}Y"
         for offset, pin in enumerate(inputs):
             pins[pin - 1] = f"{index}{chr(ord('A') + offset)}"
-    return ICModel(asset, label, tuple(pins), operation, channels)
+    return ICModel(asset, label, tuple(pins), operation, channels, turns=turns, takes=takes)
 
 
 _QUAD = ((3, (1, 2)), (6, (4, 5)), (8, (9, 10)), (11, (12, 13)))
@@ -324,29 +335,32 @@ MODELS = (
     _gate("NAND3_74HC10", "74HC10 NAND", "nand", _TRIPLE),
     _gate("NAND4_74HC20", "74HC20 NAND", "nand", _DUAL),
     _gate("NAND8_74HC30", "74HC30 NAND", "nand", ((8, (1, 2, 3, 4, 5, 6, 11, 12)),)),
-    _gate("NAND_SCHMITT_74HC132", "74HC132 NAND", "nand", _QUAD),
+    _gate("NAND_SCHMITT_74HC132", "74HC132 NAND", "nand", _QUAD, turns=SCHMITT),
     _gate("NOR_74HC02", "74HC02 NOR", "nor", ((1, (2, 3)), (4, (5, 6)), (10, (8, 9)), (13, (11, 12)))),
     _gate("NOR3_74HC27", "74HC27 NOR", "nor", _TRIPLE),
     _gate("NOR4_74HC4002", "74HC4002 NOR", "nor", ((1, (2, 3, 4, 5)), (13, (9, 10, 11, 12)))),
     _gate("NOT_74HC04", "74HC04 NOT", "nor", _HEX),
-    _gate("NOT_SCHMITT_74HC14", "74HC14 NOT", "nor", _HEX),
+    _gate("NOT_SCHMITT_74HC14", "74HC14 NOT", "nor", _HEX, turns=SCHMITT),
     _gate("OR_74HC32", "74HC32 OR", "or", _QUAD),
     _gate("OR3_74HC4075", "74HC4075 OR", "or", ((6, (3, 4, 5)), (9, (1, 2, 8)), (10, (11, 12, 13)))),
     _gate("XOR_74HC86", "74HC86 XOR", "xor", _QUAD),
     _gate("XNOR_74HC7266", "74HC7266 XNOR", "xnor", ((3, (1, 2)), (4, (5, 6)), (10, (8, 9)), (11, (12, 13)))),
     _gate("LEVEL_IN_74HC4050", "74HC4050 buffer", "or", ((2, (3,)), (4, (5,)), (6, (7,)),
-          (10, (9,)), (12, (11,)), (15, (14,))), count=16, vcc=1),
+          (10, (9,)), (12, (11,)), (15, (14,))), count=16, vcc=1, takes=(15.0, 16.0)),
     ICModel("BUFFER_74HC125", "74HC125 buffer", tuple("/1OE 1A 1Y /2OE 2A 2Y GND 3Y 3A /3OE 4Y 4A /4OE VCC".split()),
-            "buffer", _BUFFER),
+            "buffer", _BUFFER, most_amps=.035),
     ICModel("LEVEL_OUT_74AHCT125", "74AHCT125 buffer", tuple("/1OE 1A 1Y /2OE 2A 2Y GND 3Y 3A /3OE 4Y 4A /4OE VCC".split()),
-            "buffer", _BUFFER, supply_range=(4.5, 5.5)),
-    ICModel("LEVEL_IN_74LVC245", "74LVC245 transceiver", tuple(_TRANSCEIVER), "transceiver", supply_range=(1.65, 3.6)),
-    ICModel("LEVEL_OUT_74HCT245", "74HCT245 transceiver", tuple(_TRANSCEIVER), "transceiver", supply_range=(4.5, 5.5)),
+            "buffer", _BUFFER, supply_range=(4.5, 5.5), turns=HCT, ttl=True, takes=(5.5, 7.0)),
+    ICModel("LEVEL_IN_74LVC245", "74LVC245 transceiver", tuple(_TRANSCEIVER), "transceiver", supply_range=(1.65, 3.6), burns=6.5, takes=(5.5, 6.5),
+            most_amps=.05, turns=LVC),
+    ICModel("LEVEL_OUT_74HCT245", "74HCT245 transceiver", tuple(_TRANSCEIVER), "transceiver", supply_range=(4.5, 5.5), most_amps=.035,
+            turns=HCT, ttl=True),
     ICModel("REGISTER_IN_74HC165", "74HC165 register", tuple("/PL CP D4 D5 D6 D7 /Q7 GND Q7 DS D0 D1 D2 D3 /CE VCC".split()), "shift-in"),
-    ICModel("REGISTER_OUT_74HC595", "74HC595 register", tuple("QB QC QD QE QF QG QH GND QH′ /SRCLR SRCLK RCLK /OE SER QA VCC".split()), "shift-out"),
+    ICModel("REGISTER_OUT_74HC595", "74HC595 register", tuple("QB QC QD QE QF QG QH GND QH′ /SRCLR SRCLK RCLK /OE SER QA VCC".split()), "shift-out",
+            most_amps=.035),
     ICModel("LEVEL_BIDIR_TXS0108E", "TXS0108E shifter",
             tuple("A1 VCCA A2 A3 A4 A5 A6 A7 A8 OE GND B8 B7 B6 B5 B4 B3 B2 VCCB B1".split()),
-            "translator", supply="VCCA", supply_range=(1.4, 3.6)),
+            "translator", supply="VCCA", supply_range=(1.4, 3.6), burns=4.6, most_amps=.05),
     ICModel("FLIPFLOP_74HC73", "74HC73 JK flip-flop", tuple("/1CP /1R 1K VCC /2CP /2R 2J /2Q 2Q 2K GND 1Q /1Q 1J".split()), "jk"),
     ICModel("FLIPFLOP_74HC74", "74HC74 D flip-flop", tuple("/1R 1D 1CP /1S 1Q /1Q GND /2Q 2Q /2S 2CP 2D /2R VCC".split()), "dff"),
     ICModel("LATCH_74HC75", "74HC75 latch", tuple("/1Q 1D 2D E34 VCC 3D 4D /4Q 4Q 3Q /3Q GND E12 /2Q 2Q 1Q".split()), "transparent"),
@@ -354,10 +368,10 @@ MODELS = (
     ICModel("ADDER_74HC283", "74HC283 adder", tuple("S2 B2 A2 S1 A1 B1 CIN GND COUT S4 B4 A4 S3 A3 B3 VCC".split()), "adder"),
     ICModel("COUNTER_74HC4017", "74HC4017 counter", tuple("Q5 Q1 Q0 Q2 Q6 Q7 Q3 GND Q8 Q4 Q9 CO /CE CP MR VCC".split()), "decade"),
     ICModel("DECODER_CD4511", "CD4511 decoder", tuple("B C /LT /BL LE D A VSS e d c b a g f VDD".split()), "segments",
-            supply="VDD", supply_range=(3.0, 18.0), ground="VSS"),
+            supply="VDD", supply_range=(3.0, 18.0), burns=20.0, ground="VSS"),
     ICModel("DRIVER_L293D", "L293D motor driver",
             tuple("EN12 IN1 OUT1 GND GND OUT2 IN2 VCC2 EN34 IN3 OUT3 GND GND OUT4 IN4 VCC1".split()), "bridge",
-            supply="VCC1", supply_range=(4.5, 36.0), most_amps=.6),
+            supply="VCC1", supply_range=(4.5, 36.0), burns=36.0, takes=(7.0, 7.5), most_amps=.6, turns=BIPOLAR, ttl=True),
 )
 
 _GATES = {"and": all, "nand": lambda bits: not all(bits), "or": any, "nor": lambda bits: not any(bits),
@@ -365,8 +379,11 @@ _GATES = {"and": all, "nand": lambda bits: not all(bits), "or": any, "nor": lamb
 
 
 class LogicIC(Part):
+    WATCHES = True
+
     def __init__(self, pid, props=None):
         super().__init__(pid, props)
+        self._read = {}  # input: how it read last
         self._outputs = {}
         self._values, self._vcc = {}, 0.0  # what the gates gave last, and their supply then
         self._forget()
@@ -382,7 +399,7 @@ class LogicIC(Part):
     def _forget(self):
         """What a chip knows is gone without its supply."""
         self._shift = self._latch = self._count = 0
-        self._bits, self._clocks = {}, {}
+        self._bits, self._clocks, self._read = {}, {}, {}
 
     def terminal_name(self, pin):
         pins = self.MODEL.pins
@@ -432,7 +449,35 @@ class LogicIC(Part):
         return self.hub.nets[self.hub.term_net[(self.id, self.terminal_name(pin))]]
 
     def _level(self, pin):
-        return self.hub.input_level(self._net(pin))
+        """How an input reads. Between its two thresholds it stays as it was."""
+        net = self._net(pin)
+        if net.loose is not None or net.pwm is not None:
+            return self.hub.input_level(net)
+        steady = net.source is not None and net.phase is None and net.wave is None
+        volts = net.source if steady else self.hub.volts_now((self.id, self.terminal_name(pin)))
+        self._read[pin] = level = int(volts > self._turns_at(self._read.get(pin, 0)))
+        return level
+
+    def _turns_at(self, level) -> float:
+        """The voltage at which an input that reads this now reads something else."""
+        low, high = self.MODEL.turns
+        return (low if level else high) * (1.0 if self.MODEL.ttl else self.hub.supply_voltage(self.id, implicit=False))
+
+    @cached_property
+    def _inputs(self) -> tuple:
+        found = {pin: None for _, inputs in self.MODEL.channels for pin in inputs} if self.MODEL.operation in _GATES else {
+            pin: None for pin in range(1, len(self.MODEL.pins) + 1) if self.terminal_name(pin).isdecimal() and self.MODEL.pins[pin - 1] != "NC"}
+        return tuple(found)
+
+    def compares(self):
+        return tuple((str(pin),) for pin in self._inputs)
+
+    def watches(self):
+        """Its inputs behind a resistor and a capacitor. All others only change at once, and then it hears of it anyway."""
+        for pin in self._inputs:
+            if self.hub.remembers((self.id, str(pin))):
+                level = self._read.get(pin, 0)
+                yield str(pin), None, 0.0, self._turns_at(level) + (-REACH if level else REACH), -1 if level else 1
 
     def listens(self, pin):
         """An input that nothing drives switches its gate at random, which matters once the gate's output is wired."""
@@ -467,10 +512,9 @@ class LogicIC(Part):
         operation = self.MODEL.operation
         values = {}
         pulses = {}
-        low, high = self.MODEL.supply_range
-        if not self.broken and vcc >= low:
+        if not self.broken and vcc >= self.MODEL.supply_range[0]:
             # Above its rating a chip keeps switching until the stress model breaks it.
-            values = self._levels(operation, min(vcc, high), changed)
+            values = self._levels(operation, min(vcc, self.MODEL.burns), changed)
         elif self._outputs:
             self._forget()
         outputs = {}
@@ -494,7 +538,7 @@ class LogicIC(Part):
         """The gate's output as 0 or 1, or as (duty, frequency) while a PWM signal passes it."""
         nets = [self._net(pin) for pin in inputs]
         pulsing = {net.nid: net.pwm for net in nets if net.pwm is not None}
-        levels = {net.nid: self.hub.input_level(net) for net in nets if net.pwm is None}
+        levels = {net.nid: self._level(pin) for net, pin in zip(nets, inputs) if net.pwm is None}
         if not pulsing:
             return int(bool(gate([levels[net.nid] for net in nets])))
         # shortcut: two PWM inputs count as independent, use waveforms for outputs of one timer that stay in step.
@@ -669,6 +713,4 @@ for model in MODELS:
     CATALOG[model.kind] = type(model.asset, (BridgeIC if model.operation == "bridge" else LogicIC,), {
         "KIND": model.kind, "LABEL": model.label, "SIZE": size, "MODEL": model,
         "FAST_SIGNALS": model.operation in ("shift-in", "shift-out"),
-        # The HC4050's inputs accept signals above its own supply.
-        "INPUT_MAX": 15.0 if model.kind == "ic-74hc4050" else 5.5,
     })

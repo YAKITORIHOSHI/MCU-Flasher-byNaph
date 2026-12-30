@@ -69,8 +69,8 @@ This is a part of `simulator-user-rules`. The parts themselves are in `simulator
 - **Asked:** 2026-12-23, "how actual a electricity flows from each component. Pull up and down resistor was not working fine."
 - **Where:** `sim/circuit.py::solve` and `sim/pinhub.py::PinHub`.
 - **Guard:** `selftest/test_components.py::test_inputs` and `selftest/test_components.py::test_resistors`.
-- **Also:** 2026-12-29, "Some users won't use the App for MCU but only for electronics/electrical simulation only so we need to make this accurate as much as possible." Every part follows the curve of its datasheet, and `selftest/test_accuracy.py::test_steady_circuits` and `selftest/test_accuracy.py::test_waves` compare 71 circuits with SPICE. A circuit needs no board: it starts, runs, is measured and saved without one. See `simulator-solver`.
-- **Also:** 2026-12-30, about a servo that trembled behind an NE556 while its knob stood still: "there was a problem on circuitry. So I need you to rundown on the components again!" The pulses are as even as those of a real one, `selftest/test_chips.py::test_servo_tester`.
+- **Also:** 2026-12-29, "Some users won't use the App for MCU but only for electronics/electrical simulation only so we need to make this accurate as much as possible." Every part follows the curve of its datasheet, and `selftest/test_accuracy.py::test_steady_circuits` and `selftest/test_accuracy.py::test_waves` compare 81 circuits with SPICE. A circuit needs no board: it starts, runs, is measured and saved without one. See `simulator-solver`.
+- **Also:** 2026-12-30, about a servo that trembled behind an NE556 while its knob stood still: "there was a problem on circuitry. So I need you to rundown on the components again!" The pulses are as even as those of a real one, `selftest/test_chips.py::test_servo_tester`. The same day: "Don't be selective and rundown others too not just that servo thing". So `selftest/test_every_part.py::main` measures every kind of part and every board against its data sheet, and fails when a kind has no check.
 
 ### A loose input is unsteady, and the app doesn't say so
 

@@ -32,7 +32,7 @@ class IrReceiverPart(PoweredPart):
     LOAD_AMPS = .0004
     READINGS = "OUT",
     FAST_SIGNALS = True
-    SUPPLY_MIN = 2.7
+    SUPPLY_MIN, SUPPLY_BURNS = 2.7, 6.0
 
     def __init__(self, pid, props=None):
         super().__init__(pid, props)

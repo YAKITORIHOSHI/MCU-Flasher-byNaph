@@ -37,7 +37,7 @@ Start from the part that is most like the new one:
 
 ## Test
 
-In `selftest/test_parts.py`, without a window:
+Give it a check in `selftest/test_every_part.py`, with the figures of its data sheet: the test fails for a kind without one. Then in `selftest/test_parts.py`, without a window:
 
 - It works when wired correctly, directly and through a resistor.
 - It does nothing when power or ground is missing.

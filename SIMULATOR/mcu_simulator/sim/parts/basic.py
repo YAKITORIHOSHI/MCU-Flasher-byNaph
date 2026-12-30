@@ -4,6 +4,7 @@ buzzer, LDR."""
 from __future__ import annotations
 
 from collections import deque
+from math import inf
 from typing import NamedTuple
 
 from ..circuit import LED_DROP
@@ -444,9 +445,9 @@ class ResistorPart(Part):
             value = float(value)
         except (ValueError, TypeError, OverflowError):
             return None
-        if cls.ohms.minimum <= value <= cls.ohms.maximum:
-            return round(value, 2)
-        return None
+        if not value > 0 or value == inf:
+            return None
+        return round(min(cls.ohms.maximum, max(cls.ohms.minimum, value)), 2)
 
     @property
     def resistance(self) -> float:
@@ -627,7 +628,10 @@ class BuzzerPart(Part):
     TONE = 0  # Hz that it makes by itself. A passive one only follows its signal
     SIZE = (100, 118)
     RATED_VOLTS = (25.0, 30.0)  # warning, damage
-    SOUND_AMPS = .004  # while it sounds
+    OHMS = 100_000.0  # a piezo lets hardly any direct current through
+    SOUND_AMPS = .004  # that it takes on top of that while it sounds
+    SHOWS_WAVE = True
+    STARTS = 2.0  # volts from its signal to its ground that count as on
 
     def __init__(self, pid: str, props=None):
         super().__init__(pid, props)
@@ -642,14 +646,21 @@ class BuzzerPart(Part):
         return {"S": {"kind": "digital", "label": "Signal (+)"},
                 "GND": {"kind": "power", "label": "GND (−)"}}
 
+    def _grounded(self) -> bool:
+        """Whether its GND has a wire. Without one it counts as grounded, so that a single wire is enough."""
+        return self.hub is not None and (self.id, "GND") in self.hub.wired
+
+    def conductors(self):
+        return (("S", "GND", self.OHMS, 0.0),) if self._grounded() else ()
+
     def on_net(self, pin_name, net, cycles):
-        ground = self.hub.nets[self.hub.term_net[(self.id, "GND")]]
-        signal = self.hub.nets[self.hub.term_net[(self.id, "S")]]
-        if len(ground.members) > 1 and (ground.level != 0 or ground.pwm is not None):
-            self.on_clock_reset()
-            return
-        self._pwm = signal.pwm if signal.pwm and signal.pwm[1] else None
-        level = int(bool(signal.level)) if self._pwm is None else 0
+        ground, signal = (self.hub.nets[self.hub.term_net[self.id, pin]] for pin in ("GND", "S"))
+        if not self._grounded() or ground.source == 0.0:
+            self._pwm = signal.pwm if signal.pwm and signal.pwm[1] else None
+            level = int(bool(signal.level)) if self._pwm is None else 0
+        else:  # a transistor switches its other leg
+            self._pwm = None
+            level = int(self.hub.volts((self.id, "S")) - self.hub.volts((self.id, "GND")) > self.STARTS)
         if level and not self._level:
             self._rises.append(cycles)
         self._level = level
@@ -659,11 +670,19 @@ class BuzzerPart(Part):
         """What it sounds now. An active buzzer has its own tone, a passive one needs a changing signal."""
         if self.broken:
             return 0.0
+        low, high = self._swing()
         if self.TONE:
-            return self.TONE if self._level or self._pwm and self._pwm[0] > 0 or self.pulsed else 0.0
+            return self.TONE if high > self.STARTS or self.pulsed or not self._grounded() and (self._level or self._pwm and self._pwm[0] > 0) else 0.0
         if self._pwm is not None:
             return self._pwm[1] if 0 < self._pwm[0] < 1 else 0.0
+        if high - low > self.STARTS / 2:
+            return self.hub.beat((self.id, "S"), (self.id, "GND"))
         return self.pulsed
+
+    def _swing(self) -> tuple[float, float]:
+        """The lowest and the highest volts across it in what repeats itself now."""
+        seen = [volts for branch in self.hub.part_branches.get(self.id, ()) for flow in branch.flows for share, volts, _ in flow if share > 0] if self.live else []
+        return (min(seen), max(seen)) if seen else (0.0, 0.0)
 
     @property
     def pulsed(self) -> float:
@@ -688,7 +707,7 @@ class ActiveBuzzerPart(BuzzerPart):
     LABEL = "Active buzzer"
     TONE = 2300.0
     RATED_VOLTS = (5.5, 8.0)
-    SOUND_AMPS = .025
+    OHMS, SOUND_AMPS = 200.0, 0.0  # 25 mA at 5 V
 
 
 BUZZERS = (BuzzerPart, ActiveBuzzerPart)

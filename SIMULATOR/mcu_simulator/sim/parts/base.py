@@ -50,7 +50,8 @@ class Part:
     ONLY_WORDS = False  # a note for whoever reads the map, and no component of the circuit
     SHOWS_WAVE = False  # what it tells comes from Branch.mean() or flows, and not from Branch.means alone
     TOGETHER = False  # its paths only make sense together, as those of a transformer
-    WATCHES = False  # acts at the moment when a charging net gets to one of its thresholds()
+    WATCHES = False  # acts at the moment when a voltage gets to one of its thresholds, see watches()
+    BEATS = False  # and follows each pulse of a PWM output, also where no capacitor needs it
 
     def __init__(self, pid: str, props: dict | None = None):
         self.id = pid
@@ -141,9 +142,14 @@ class Part:
         """What conducts between two of its terminals: (from, to, ohms, volts lost on the way, as in a diode)."""
         return ()
 
-    def thresholds(self) -> dict[str, float]:
-        """{pin: the voltage at which it acts next}, a little beyond that so that rounding cannot hide it."""
-        return {}
+    def compares(self):
+        """The pins whose voltages decide what it does, in groups of those that it compares with each other."""
+        return ()
+
+    def watches(self):
+        """What it waits for: (pin, other pin or None, share, volts, side), ... It acts once the pin has more than that share of
+        the other one's voltage and these volts, or less where the side is -1. By then it has to do something else."""
+        return ()
 
     def load_amps(self, volts: float) -> float:
         """What it draws from ``volts`` at its supply pins, on top of what conducts through it."""
@@ -219,6 +225,7 @@ class PoweredPart(Part):
 
     SUPPLY_MIN = 3.0
     SUPPLY_MAX = 5.5
+    SUPPLY_BURNS = None  # volts that break it, where its datasheet names more than it should get
 
     def terminals(self) -> dict[str, dict]:
         voltage = "5 V" if self.SUPPLY_MIN >= 4.5 else "3.3 V or 5 V"
@@ -236,3 +243,8 @@ class PoweredPart(Part):
     @property
     def powered(self) -> bool:
         return self.supply_voltage > 0
+
+    def takes_else(self) -> None:
+        """Its lights went on or off, so its supply has to look at its load again."""
+        if self.hub is not None:
+            self.hub.turned = True

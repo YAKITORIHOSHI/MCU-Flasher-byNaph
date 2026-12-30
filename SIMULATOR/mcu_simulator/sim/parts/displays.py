@@ -263,7 +263,7 @@ class Hd44780Part(PoweredPart):
     LIGHT_AMPS = .020  # its backlight, at full brightness
     HEIGHT = 210
     FAST_SIGNALS = True
-    SUPPLY_MIN = 4.5
+    SUPPLY_MIN, SUPPLY_BURNS = 4.5, 7.0
     shadow = 0.0
     cols = PropDef("choice", "16", "Columns", choices=["16", "20"])
     rows = PropDef("choice", "2", "Rows", choices=["2", "4"])
@@ -545,6 +545,8 @@ class I2cLcdPart(Hd44780Part):
         if not self.powered:
             return False
         before, self._port = self._port, byte
+        if (before ^ byte) & 0x08:
+            self.takes_else()
         if before & 0x04 and not byte & 0x04:
             self._latch()
         return True
@@ -644,6 +646,8 @@ class TftPart(SpiDevice, PoweredPart):
             if not self.powered and (self.display_on or self._command):
                 self._restart()
             return
+        if pin_name == self.LIGHT_PIN:
+            self.takes_else()
         SpiDevice.on_net(self, pin_name, net)
 
     def changed(self, name, level) -> None:

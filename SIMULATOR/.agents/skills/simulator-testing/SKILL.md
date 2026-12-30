@@ -34,10 +34,11 @@ On Windows the Python is `python.exe` in the local runtime named by `sim/host.py
 | `selftest/test_parts.py` | Nets, power, undervolt, damage, every part | Python only |
 | `selftest/test_components.py` | Every part, driven by a real Uno program | Python only, slow without the fast core |
 | `selftest/test_chips.py` | Timers, flip-flops, counters, op-amp, comparators, optocoupler, L293D, PCF8574 and regulators in the circuits of their datasheets | Python only |
+| `selftest/test_every_part.py` | Every kind of part and every board against the numbers of its data sheet: voltages, currents, thresholds, truth tables, timing, limits, polarity, and the same with short and with long looks. Fails for a kind without a check. Give it kinds or groups for a part of it, and `--table FILE` for a list of all | Python only |
 | `selftest/test_new_parts.py` | Transistors, regulators, batteries, motors, relays, sensors, segments, infrared, generator and oscilloscope, and a sketch with IRremote and Adafruit's LED Backpack | Python only |
 | `selftest/test_more_parts.py` | Inductor, bulb, light sensors, DIP and tilt switches, keypads, TMP36, soil and gas sensors, TIP120, small MOSFETs, bare relays, vibration and stepper motors, USB cable, NeoPixels, distance sensors, SD card, touch TFT, and sketches with Adafruit_NeoPixel, Stepper, VL53L1X, SD, Adafruit_ILI9341 and XPT2046_Touchscreen | Python only |
 | `selftest/test_solver.py` | The circuit solver against the answers of spice-lite in `selftest/spice_reference.json`, diodes in series, and how many tries a supply's limit takes | Python only |
-| `selftest/test_accuracy.py` | 71 circuits against ngspice, whose answers are in `selftest/spice_circuits.json`: voltages, waves and spikes. Then supplies above and below ground, what chips and contacts carry, and speed. Give it names, such as `waves`, for a part of it. `selftest/spice_circuits.py` holds the circuits | Python only. Making the answers again needs ngspice |
+| `selftest/test_accuracy.py` | 81 circuits against ngspice, whose answers are in `selftest/spice_circuits.json`: voltages, waves and spikes. Then supplies above and below ground, what chips and contacts carry, and speed. Give it names, such as `waves`, for a part of it. `selftest/spice_circuits.py` holds the circuits | Python only. Making the answers again needs ngspice |
 | `selftest/test_diagnostics.py` | What Diagnostics finds, and that it is silent about circuits that work, then its tab | Python, and PySide6 for the tab |
 | `selftest/test_graphics_card.py` | The map drawn by the graphics card against the one drawn by the processor: every kind of part, displays, charges, both themes, and starts without a card. `KEEP=FOLDER` saves the pictures | PySide6. On Linux `xvfb-run`, which gives it a hidden screen. On Windows it opens a window |
 | `selftest/test_own_core.py` | The circuit in a process of its own: the window's copy of every kind of part, Play, Stop, input, memories, speed, and what happens when the process or the window ends or hangs. Give it names, such as `parts`, for a part of it | Python only |
@@ -60,7 +61,7 @@ On Windows the Python is `python.exe` in the local runtime named by `sim/host.py
 | You changed | Run |
 | --- | --- |
 | Anything | `selftest/test_skills.py` |
-| `sim/pinhub.py`, `sim/power.py`, `sim/usb_rail.py`, `sim/stress.py`, `sim/dc_load.py`, `sim/circuit.py`, `sim/diagnostics.py`, `sim/parts/` | `selftest/test_solver.py`, `selftest/test_accuracy.py`, `selftest/test_diagnostics.py`, `selftest/test_parts.py`, `selftest/test_new_parts.py`, `selftest/test_more_parts.py`, `selftest/test_chips.py`, then `selftest/test_gui.py` and `selftest/test_wiring.py` |
+| `sim/pinhub.py`, `sim/power.py`, `sim/usb_rail.py`, `sim/stress.py`, `sim/dc_load.py`, `sim/circuit.py`, `sim/diagnostics.py`, `sim/parts/` | `selftest/test_solver.py`, `selftest/test_accuracy.py`, `selftest/test_diagnostics.py`, `selftest/test_parts.py`, `selftest/test_new_parts.py`, `selftest/test_more_parts.py`, `selftest/test_chips.py`, `selftest/test_every_part.py`, then `selftest/test_gui.py` and `selftest/test_wiring.py` |
 | `sim/solver/`, `sim/transient.py`, `sim/waves.py`, `sim/metering.py` | The same, and `selftest/test_accuracy.py` first, once with the plain core and once with the fast one |
 | `sim/avr/` | `selftest/test_cpu.py`, `selftest/test_attiny.py`, `selftest/test_alu_flags.py`, `selftest/test_parts.py`, once with the plain core and once with the fast one |
 | `sim/arm/`, `sim/boards.py`, `sim/native.py` | `selftest/test_microbit.py`, once with the plain core and once with the fast one |
@@ -86,6 +87,7 @@ On Windows the Python is `python.exe` in the local runtime named by `sim/host.py
 
 - A window test runs with the circuit in its own process, as the app does. One that has to reach into the running circuit sets MCU_SIM_CORE to `window` before it makes its window, as `selftest/test_graphics_card.py` does. Run `selftest/test_gui.py` and `selftest/test_wiring.py` both ways after a change to the engine.
 - The other window tests set MCU_SIM_EDITOR to `plain`, so they start faster and need no WebEngine. Only `selftest/test_editor.py` runs Monaco.
+- The numbers of a data sheet go in `selftest/test_every_part.py`. Write them down there yourself, and do not take them from the part's code.
 - Behavior of a part or of power goes in `selftest/test_parts.py`, where it runs in a second and needs no window.
 - What a person sees or drags goes in `selftest/test_wiring.py` or `selftest/test_gui.py`. Send real mouse and key events to the widget, not calls to private methods.
 - Test the rule and not the number of pixels, unless the pixels are the rule.

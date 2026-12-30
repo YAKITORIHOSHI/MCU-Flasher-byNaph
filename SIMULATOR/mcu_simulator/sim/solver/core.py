@@ -93,7 +93,7 @@ class Core:
         self.loss = floats(PIECES)
         self.quiet = 0  # while somebody only takes a look ahead
         self.watched = 0
-        self.watch_row, self.watch_volts, self.watch_side = ints(8), floats(8), ints(8)
+        self.room(8)
         # Up to two nets whose every step an oscilloscope sees, how many of them, and how many steps it saw.
         self.trace_row, self.traced, self.traces = ints(2), 0, 0
         self.trace_time, self.trace_volts = floats(TRACE), floats(2 * TRACE)
@@ -104,6 +104,17 @@ class Core:
                 self.resist(k, self.p[k * WIDE], self.p[k * WIDE + 1])
             self._start(k)
         self._plan()
+
+    def room(self, many):
+        """Make place for so many watches. Each waits for one end to lie ``watch_volts`` above ``watch_gain`` times another, or below."""
+        ints, floats = (lambda: array("i", [0]) * many), (lambda: array("d", [0.0]) * many)
+        self.watch_row, self.watch_from, self.watch_other, self.watch_other_from = ints(), ints(), ints(), ints()
+        self.watch_gain, self.watch_volts, self.watch_side, self.watch_was = floats(), floats(), floats(), floats()
+
+    def wait(self, w, row, source, other, other_source, gain, volts, side):
+        """What the watch with this number waits for: above that for a ``side`` of 1, below it for -1. A row of -1 is only its source."""
+        self.watch_row[w], self.watch_from[w], self.watch_other[w], self.watch_other_from[w] = row, source, other, other_source
+        self.watch_gain[w], self.watch_volts[w], self.watch_side[w] = gain, volts, side
 
     def _start(self, k):
         """Where to look first on a curve: a regulator that hardly opens, and everything else at rest."""
@@ -897,15 +908,27 @@ class Core:
                           for piece in range(self.pieces)])
         return found, total
 
+    def _over(self, w):
+        """By how many volts this watch has what it waits for, or below zero how many are missing."""
+        row, other = self.watch_row[w], self.watch_other[w]
+        volts = (self.nodes[row] if row >= 0 else 0.0) + self.given[self.watch_from[w]] - self.watch_volts[w]
+        volts -= self.watch_gain[w] * ((self.nodes[other] if other >= 0 else 0.0) + self.given[self.watch_other_from[w]])
+        return volts * self.watch_side[w]
+
     def _crossed(self):
-        """The first watched net that has reached its voltage, or -1."""
+        """The first watch that has what it waits for, or -1."""
         for w in range(self.watched):
-            if (self.nodes[self.watch_row[w]] - self.watch_volts[w]) * self.watch_side[w] >= 0:
+            if self._over(w) >= 0:
                 return w
         return -1
 
+    def beyond(self):
+        """The same at this very moment, before any time goes on."""
+        self._sources(0.0)
+        return self._crossed()
+
     def advance(self, until, longest, whole):
-        """Go on to this cycle, or to where a watched net reaches its voltage. Returns the number of that watch, or -1.
+        """Go on to this cycle, or to where a watch gets what it waits for. Returns the number of that watch, or -1.
 
         Each step is as long as its error allows. Without ``whole`` a last piece that is shorter than a step waits.
         """
@@ -920,6 +943,8 @@ class Core:
                     break
                 step = left
             self._keep()
+            for w in range(self.watched):
+                self.watch_was[w] = self._over(w)
             planned = step
             while True:
                 found = self._go(step)
@@ -963,12 +988,9 @@ class Core:
         self.traces += 1
 
     def _approach(self, hit, step):
-        """Find the step at whose end a watched net has just reached its voltage."""
+        """Find the step at whose end a watch just got what it waits for."""
         low, high = 0, step
-        count = self.count
-        row, volts, side = self.watch_row[hit], self.watch_volts[hit], self.watch_side[hit]
-        below = (self.kept[4 * count + row] - volts) * side
-        above = (self.nodes[row] - volts) * side
+        below, above = min(0.0, self.watch_was[hit]), self._over(hit)
         for turn in range(24):
             if high - low <= 1 or above < 1e-7:
                 break
@@ -976,7 +998,7 @@ class Core:
             middle = min(high - 1, max(low + 1, low + int((high - low) * share + 1)))
             self._return(True)
             self._go(middle)
-            value = (self.nodes[row] - volts) * side
+            value = self._over(hit)
             if value >= 0:
                 high, above = middle, value
             else:

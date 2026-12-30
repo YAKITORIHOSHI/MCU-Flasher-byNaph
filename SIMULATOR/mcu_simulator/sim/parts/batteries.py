@@ -25,12 +25,23 @@ class BatteryPart(Part):
     def pin_drive(self, pin):
         return (0 if pin == "GND" and self.grounded else None), None
 
+    @property
+    def setpoint(self) -> float:
+        return self.VOLTS
+
+    @property
+    def shorted(self) -> bool:
+        """Whether a wire joins its two ends."""
+        return self.live and self.is_on and not self.broken and self.hub.term_net[self.id, "V+"] == self.hub.term_net[self.id, "GND"]
+
     def spec(self):
         return f"{self.VOLTS:g} V"
 
     @property
     def amps(self) -> float:
         """What it delivers, or below zero what others push into it."""
+        if self.live and self.shorted:
+            return self.VOLTS / self.OHMS
         return sum(branch.means[1] for branch in self.hub.part_branches.get(self.id, ())) if self.live else 0.0
 
     def state(self):

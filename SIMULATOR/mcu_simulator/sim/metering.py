@@ -288,7 +288,7 @@ class Currents:
         if part.STACKS:
             state = part.state()
             return Reading(state["volts"], state["amps"], state["volts"] * state["amps"], gives=True)
-        if (waves := self._waves_of.get(uid)) and (not isinstance(part, LogicIC) or isinstance(part, OptocouplerIC)):
+        if (waves := self._waves_of.get(uid)) and not (isinstance(part, LogicIC) and not isinstance(part, OptocouplerIC) or isinstance(part, BuzzerPart) and not part.TONE):
             shown = [(volts.shown(), amps.shown(), volts.mean(amps)) for _, volts, amps in waves]
             (volts, ac), _, _ = max(shown, key=lambda row: abs(row[0][0]))
             if isinstance(part, CapacitorPart):  # it gives back what it took, so a whole cycle only costs what its own resistance loses
@@ -301,7 +301,7 @@ class Currents:
             return Reading(volts, sum(abs(row[1][0]) if row[1][1] else row[1][0] * (1 if branch.pins[0] == waves[0][0].pins[0] else -1)
                                       for (branch, *_), row in zip(waves, shown)), abs(sum(row[2] for row in shown)), ac)
         if isinstance(part, BuzzerPart):
-            volts, amps = self.hub.volts((uid, "S")), part.SOUND_AMPS if part.active else 0.0
+            volts, amps = self.hub.volts((uid, "S")) - self.hub.volts((uid, "GND")), part.SOUND_AMPS if part.active else 0.0
             if part.pulsed:  # the sketch switches it on and off
                 volts = self.hub.nets[self.hub.term_net[uid, "S"]].nominal / 2
         elif isinstance(part, AmplifierIC):

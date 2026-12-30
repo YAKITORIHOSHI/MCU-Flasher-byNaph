@@ -88,7 +88,7 @@ class TiltSensorPart(ContactPart):
     LIVE = "tilt", "show_control"
     READINGS = "1", "2"
     OPENS = 45.0
-    RATED_AMPS = .02
+    RATED_AMPS = .015
     tilt = PropDef("float", 0.0, "Tilt (°)", minimum=0.0, maximum=90.0, step=1.0)
     show_control = PropDef("bool", False, "Show control")
 

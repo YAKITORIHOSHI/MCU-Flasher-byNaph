@@ -8,10 +8,10 @@ cdef class Core:
     cdef public double solved, error
     cdef public int[::1] kind, mate, on, row_a, from_a, row_b, from_b
     cdef public int[::1] order, lower_from, lower_row, lower_slot, upper_from, upper_col, upper_slot, targets, diagonal, spots
-    cdef public int[::1] watch_row, watch_side, shape, trace_row
+    cdef public int[::1] watch_row, watch_from, watch_other, watch_other_from, shape, trace_row
     cdef public double[::1] p, g, gx, push, steep, volts, amps, x, y, one, two, old_one, old_two, kept, nodes, right, hold
     cdef public double[::1] base, rest, given, level, slope, high, width, period, gate_width, gate_period, begin, trace_time, trace_volts, saved
-    cdef public double[::1] matrix, sum_v, sum_a, lengths, loss, watch_volts
+    cdef public double[::1] matrix, sum_v, sum_a, lengths, loss, watch_gain, watch_volts, watch_side, watch_was
 
     cpdef void resist(self, int k, double siemens, double volts)
     @cython.locals(row=int)
@@ -86,9 +86,13 @@ cdef class Core:
     cdef void _trace(self) noexcept
     @cython.locals(total=double, piece=int, k=int)
     cpdef flows(self)
+    cpdef void wait(self, int w, int row, int source, int other, int other_source, double gain, double volts, double side)
+    @cython.locals(row=int, other=int, volts=double)
+    cdef double _over(self, int w) noexcept
     @cython.locals(w=int)
     cdef int _crossed(self) noexcept
-    @cython.locals(left="long long", step="long long", planned="long long", edge=double, found=bint, hit=int, at=int)
+    cpdef int beyond(self)
+    @cython.locals(left="long long", step="long long", planned="long long", edge=double, found=bint, hit=int, at=int, w=int)
     cpdef int advance(self, long long until, long long longest, bint whole)
 
 cdef double _grown(double exponent) noexcept

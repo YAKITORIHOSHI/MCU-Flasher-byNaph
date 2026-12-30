@@ -1059,7 +1059,7 @@ def test_supply_stress():
     eng.advance_stress(.1)
     check("powered devices keep working and warn while they burn",
           all(eng.stress_alerts[p.id][0] == "Burning · Overvoltage" for p in parts)
-          and servo.powered and gate.pin_drive("3") == (1, 6))
+          and servo.powered and gate.pin_drive("3") == (1, 7))
     eng.advance_stress(6)
     supply.set_prop("voltage", 5)
     eng.refresh_power()

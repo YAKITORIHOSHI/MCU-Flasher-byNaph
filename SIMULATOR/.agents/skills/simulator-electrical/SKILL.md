@@ -111,6 +111,12 @@ Shown in the Inspector and not taken from USB today, because they draw little: d
 
 A contact has one too: a DIP or tilt switch burns when it carries more than its rating. Every part that has a rating needs a reading here. If it has none, it can never burn, and the owner asked for damage "on every component".
 
+Pins and chips go by their data sheets:
+
+- **Supply:** a warning above the recommended range and damage above the absolute maximum, `sim/parts/integrated.py::ICModel.burns` and `sim/parts/base.py::PoweredPart.SUPPLY_BURNS`. A 74HC warns above 6 V and breaks above 7 V.
+- **Outputs:** `sim/parts/integrated.py::ICModel.most_amps`, 25 mA for a 74HC, 35 mA for its buffers and registers. A board's pin warns above 40 mA and breaks above 80 mA, a micro:bit's at 15 and 30 mA, and all pins of an Uno together at 200 and 400 mA.
+- **Signals above the supply:** "Signal too high" for 5 V at a 3.3 V pin or at a chip on 3.3 V, unless the chip is made for it, `sim/parts/integrated.py::ICModel.takes`. An output gives too little current to break the pin at once, so this only warns up to 7 V, while a supply wired straight to the pin breaks it. What comes through a resistor is harmless and says nothing.
+
 ## Diagnostics
 
 `sim/diagnostics.py::diagnose` finds what is wrong before Play. It builds the circuit once more beside the engine, gives everything its power, sets the pins of the boards HIGH and LOW in turn, and reads the same limits as `sim/stress.py::stress_readings`. So a new part with a supply range, a rating or conductors is checked without any code there.

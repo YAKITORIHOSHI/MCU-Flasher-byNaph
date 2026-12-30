@@ -41,7 +41,9 @@ A part with a store keeps its state between two groups: `sim/parts/base.py::Part
 - A group that nobody reads may lie behind for `sim/transient.py::MOST_DEFERRED`. A read brings it up to now, so call `sim/transient.py::Charging.look` before you use its voltages.
 - An AC supply gives its wave in steps of the hub. Each step tells the core its slope and how long that holds, or the source would run on in a straight line when the next step is late. That once put hundreds of volts on a capacitor behind a rectifier.
 - `sim/waves.py::Wave` keeps a whole AC cycle once four were alike, and puts it back. What works out the same paths in between calls `sim/waves.py::Wave.disturb`.
-- **What a circuit does must not depend on how often it is looked at.** A slow window looks ten times in a second, a fast one five hundred times. `sim/engine.py::SimulatorEngine.run_idle` cuts the time into looks of a millisecond, and `sim/pinhub.py::PinHub._reach` lets a chip act at the very moment when a voltage gets to its threshold. After each such act it works out the next threshold of every group that the act touched, also of one for which nobody waited before. Without that the second half of a 556 ended its pulse with the next look, and a servo trembled while its knob stood still. `selftest/test_chips.py::test_servo_tester` holds it.
+- **What a circuit does must not depend on how often it is looked at.** A slow window looks ten times in a second, a fast one five hundred times. `sim/engine.py::SimulatorEngine.run_idle` cuts the time into looks of a millisecond, and `sim/pinhub.py::PinHub.reach` lets a chip act at the very moment when a voltage gets to its threshold. After each such act it works out the next threshold of every group that the act touched, also of one for which nobody waited before. Without that the second half of a 556 ended its pulse with the next look, and a servo trembled while its knob stood still. `selftest/test_chips.py::test_servo_tester` holds it, and `selftest/test_every_part.py::seen_rarely` runs every kind of part with short and with long looks.
+- **What a chip waits for** comes from the chip: `sim/parts/base.py::Part.compares` names the pins that it reads, and `sim/parts/base.py::Part.watches` the thresholds, as a share of another pin's voltage and some volts. The core compares them at the end of each step and finds the moment in between by itself, `sim/transient.py::Charging.expect`. This also holds for a group without a capacitor beside an AC supply or a generator, for a threshold that itself moves, and for the 74HC14 and 74HC132, which oscillate with a resistor and a capacitor.
+- **AC supplies and generators go first.** `sim/engine.py::SimulatorEngine._swing` takes their steps in the order of time, and `sim/pinhub.py::Net.since` says when a step began, so whatever switches in the middle of a step sees the voltage of that moment and not the step from its start again.
 - Switch every path that turns at the same moment in one go, `sim/pinhub.py::PinHub._answer`. One after the other, a bridge conducts in a state that it never has.
 
 ## When it finds no answer
@@ -67,13 +69,16 @@ A part with a store keeps its state between two groups: `sim/parts/base.py::Part
 
 ## Two supplies, and below ground
 
-Two supplies or batteries in series give plus and minus, as an op-amp needs. `sim/pinhub.py::PinHub._ground_stacks` finds which net is the ground: the one that a board or a generator holds, or else the minus of the lowest supply. Volts below ground are negative numbers everywhere, so compare with a minus and never with 0.
+Two supplies or batteries in series give plus and minus, as an op-amp needs. `sim/pinhub.py::PinHub._ground_stacks` finds which net is the ground: the one that a board or a generator holds, or else the minus of the lowest supply. That also holds for two supplies with their plus on one net: only the lower minus is the ground, and the other one floats. Volts below ground are negative numbers everywhere, so compare with a minus and never with 0.
 
 ## What is still simplified
 
 Say so when somebody asks how exact it is.
 
-- **Outputs of boards and logic ICs** are a voltage behind a fixed resistance.
+- **Outputs of boards and logic ICs** hold their voltage whatever they give. A real pin has about 25 Ω and a 74HC output about 40 Ω, so an LED at one takes up to a tenth less in reality. Too much current gives a warning and then burns, see `simulator-electrical`.
+- **Inputs** have no diode to the supply. A signal above it warns and does not feed the chip backward. An Uno's inputs switch at one voltage, 2.2 V, and have no gap between LOW and HIGH.
+- **Chips have no delay.** A comparator, a 555 and a gate answer at once. Nobody adds up the current of all outputs of a chip against the limit of its supply pins.
+- **PWM at a comparator's input** counts as two states of the timer, and a filtered one as its average.
 - **78xx regulators** lose a fixed voltage at least, and let no ripple through.
 - **Stepper coils** are resistances, and **MOSFETs** have no charge in their gate.
 - **A bench supply's current limit** does not see the charging of a capacitor, nor a load across two stacked supplies. Behind a coil it counts a switching transistor with its average over a cycle, and a coil on AC with its impedance, `sim/dc_load.py::DCLoad`.
