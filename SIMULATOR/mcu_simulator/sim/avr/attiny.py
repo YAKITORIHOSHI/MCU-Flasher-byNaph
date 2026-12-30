@@ -270,7 +270,7 @@ class Timer1(p.AVRTimer):
             return None, None
         if pwm:
             duty = min(1.0, ocr / self.top) if self.top else 0.0
-            return 1.0 - duty if com == 3 else duty, None
+            return 1.0 - duty if com == 3 else duty, self.base_freq / (self.div * (self.top + 1))
         if com == 1 and ocr <= self.top:  # the pin changes at every match
             return None, self.base_freq / (2 * self.div * (self.top + 1))
         return None, None

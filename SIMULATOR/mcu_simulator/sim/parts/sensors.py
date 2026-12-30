@@ -27,6 +27,7 @@ class _ServoMotor(PoweredPart):
     CUTOFF_VOLTS = 3.5
     HOLD_UP = .020
     SPIN_UP = .030
+    PWM_HZ = 980  # below this a servo takes the pulses of a PWM signal as they are. An Uno has up to 977 Hz by itself, an ESP32 1000
 
     def __init__(self, pid: str, props=None):
         super().__init__(pid, props)
@@ -194,9 +195,11 @@ class ServoPart(_ServoMotor):
     DEGREES_PER_SECOND = 360.0
 
     def _command_pwm(self, duty: float, freq: float, cycles: int) -> None:
-        # Preserve analogWrite support by reading its duty as a 20 ms pulse train.
-        pulse_us = duty / freq * 1_000_000 if abs(freq - 50.0) < 5 else duty * 20_000
-        self._command_pulse(pulse_us, cycles)
+        if freq < self.PWM_HZ:
+            if 100 <= self.pulse_us <= 3000:  # as for pulses that a sketch makes itself
+                self._command_pulse(self.pulse_us, cycles)
+        else:  # Preserve an ESP32's analogWrite support by reading its duty as a 20 ms pulse train.
+            self._command_pulse(duty * 20_000, cycles)
 
     def _command_pulse(self, pulse_us: float, cycles: int) -> None:
         ratio = (pulse_us - self.MIN_PULSE_US) / (self.MAX_PULSE_US - self.MIN_PULSE_US)
@@ -260,7 +263,7 @@ class ContinuousServoPart(_ServoMotor):
 
     def _command_pwm(self, duty: float, freq: float, cycles: int) -> None:
         pulse_us = duty / freq * 1_000_000
-        rpm = self._pulse_rpm(pulse_us) if abs(freq - 50.0) < 5 and 500 <= pulse_us <= 2500 else 0.0
+        rpm = self._pulse_rpm(pulse_us) if freq < self.PWM_HZ and 500 <= pulse_us <= 2500 else 0.0
         self._drive(rpm, cycles, None)
 
     def _read_edges(self, level, cycles: int) -> None:

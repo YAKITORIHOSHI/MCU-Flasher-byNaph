@@ -317,10 +317,10 @@ class AVRTimer:
         self.com_a = 0
         self.com_b = 0
         self.pwm = False
-        # reported PWM state per channel for parts: duty (0..1) or None
+        # reported PWM state per channel for parts: duty (0..1) or None, and its frequency
         self.duty_a: float | None = None
         self.duty_b: float | None = None
-        self.freq_a: float | None = None  # toggle-mode square frequency
+        self.freq_a: float | None = None  # also of a pin that only toggles
         self.freq_b: float | None = None
         self._driving = set()  # the channels that hold their pin, which another timer or the SPI can use too
         hooks = cpu.write_hooks
@@ -455,6 +455,7 @@ class AVRTimer:
                     freq = self.base_freq / (2 * self.div * period)
             elif self.div and self.pwm and com and top > 0:
                 duty = min(1.0, ocr / top if self.dual else (ocr + 1) / (top + 1))
+                freq = self.base_freq / (self.div * period)
                 if com == 3:  # inverting
                     duty = 1.0 - duty
             if ch == "a":

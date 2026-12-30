@@ -12,17 +12,20 @@ import time
 from itertools import product
 from math import exp
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent))
 
 from sim import waves
+from sim.avr import peripherals as p
 from sim.engine import SimulatorEngine
 from sim.esp32 import ESP_BOARDS
 from sim.parts import create_part
 from sim.pinhub import MCU, board_pin
 from sim.power import input_limits
+from sim.tools import AvrAssembler
 
 G, V = (MCU, "GND"), (MCU, "5V")
 SDA, SCL = 18, 19
@@ -874,6 +877,41 @@ def test_fast_signals():
     assert switched(.5, .5, 2).part("l").volts == 0, "a slow blink stays sharp"
 
 
+def test_hardware_pwm():
+    """A servo, a buzzer and an LED on timer 1 itself, without a library: the registers are all that the sketch writes."""
+    def on_timer1(parts, wires, control_a, control_b, compare, top=0):
+        values = (p.TCCR1A, control_a), (p.TCCR1B, control_b), (p.ICR1H, top >> 8), (p.ICR1L, top & 255), \
+            (p.OCR1AH, compare >> 8), (p.OCR1AL, compare & 255)
+        source = "\n".join(["sbi 0x04, 1", *(f"ldi r16, {value}\nsts {address}, r16" for address, value in values), "end:", "rjmp end"])
+        engine = bench(parts, wires)
+        with TemporaryDirectory() as folder:
+            program = Path(folder) / "timer1.bin"
+            program.write_bytes(AvrAssembler().assemble_to_bytes(source, 1024))
+            engine.load_firmware(str(program))
+        run(engine, .8)
+        return engine.parts["x"]
+
+    def servo(kind, *registers):
+        return on_timer1({"x": (kind, None)}, [(9, ("x", "SIG")), *power("x")], *registers)
+
+    # Non-inverting on pin 9, fast PWM up to ICR1 at 2 MHz: 39999 is 50 Hz and 19999 is 100 Hz.
+    for us, angle in (1000, 44), (1500, 93), (2000, 141):
+        for top in 39_999, 19_999:
+            found = servo("servo", 0x82, 0x1A, us * 2 - 1, top)
+            assert round(found.angle) == angle and round(found.pulse_us) == us, (us, top, found.angle, found.pulse_us)
+    slow = servo("servo", 0x81, 0x05, 12)  # analogWrite() with the slowest prescaler: 31 Hz
+    assert round(slow.pulse_us) == 1536 and round(slow.angle) == 96, (slow.pulse_us, slow.angle)
+    assert servo("servo", 0x81, 0x03, 5).angle == 90, "a pulse of 40 µs is none for a servo"
+    assert servo("servo", 0x82, 0x1A, 9999, 39_999).angle == 90, "and one of 5 ms neither"
+    assert servo("servo-360", 0x82, 0x1A, 1399, 39_999).state()["rpm"] > 95
+    assert servo("servo-360", 0x82, 0x1A, 2999, 39_999).state()["rpm"] == 0
+    # What analogWrite(9, 102) does.
+    hum = on_timer1({"x": ("buzzer", None)}, [(9, ("x", "S")), (G, ("x", "GND"))], 0x81, 0x03, 102)
+    assert round(hum.state()["frequency"]) == 490, hum.state()
+    led = on_timer1({"x": ("led", None), "r": ("resistor", {"ohms": 220})}, [*through("r", 9, ("x", "A")), (G, ("x", "K"))], 0x81, 0x03, 102)
+    assert abs(led.state()["brightness"] - .4) < .005, led.state()
+
+
 def test_two_unos():
     """Two Unos run in step: one times the other's pulse and reads its serial text, and each has its own reset."""
     peer = lambda pin: (MCU, board_pin("mcu-2", pin))
@@ -1002,7 +1040,7 @@ def main() -> int:
     tests = {**{name: lambda name=name: test_sketch(name) for name in CASES}, "resistors": test_resistors,
              "inputs": test_inputs, "shorts": test_shorts, "RGB mix": test_rgb_mix, "gates": test_gates, "AC": test_ac,
              "capacitors": test_capacitors, "supply behind parts": test_supply_behind_parts,
-             "repeated wave": test_repeated_wave, "supply beside USB": test_supply_beside_usb, "multimeter": test_multimeter, "fast signals": test_fast_signals,
+             "repeated wave": test_repeated_wave, "supply beside USB": test_supply_beside_usb, "multimeter": test_multimeter, "fast signals": test_fast_signals, "hardware PWM": test_hardware_pwm,
              "DHT limits": test_dht_limits, "memory": test_memory, "display pins": test_display_pins, "shifted display": test_shifted_display, "ESP32 limit": test_esp_limit, "ESP32 buses": test_esp_buses, "display speed": test_display_speed, "two Unos": test_two_unos}
     for name in sys.argv[1:] or tests:
         try:

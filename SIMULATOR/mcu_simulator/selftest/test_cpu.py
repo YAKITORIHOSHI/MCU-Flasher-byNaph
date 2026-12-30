@@ -612,6 +612,16 @@ def test_eight_bit_modes():
                   and values[600:600 + period] == values[600 - period:600], f"{max(values)}")
             freq = machine.pin_info(pin)["freq"]
             check("  and its toggled pin", freq == (FREQ / 2 / period if toggles else None), f"{freq}")
+            if mode not in (0, 2):
+                cpu.write_data(control_a, 0x80 | mode & 3)
+                info = machine.pin_info(pin)
+                check("  and its PWM frequency", info["freq"] == FREQ / period and info["duty"] > 0, f"{info}")
+    machine = t.ATtiny85(bytearray(t.ATtiny85.FLASH_BYTES))
+    machine.reset()
+    for register, value in (t.DDRB, 2), (t.OCR1C, 199), (t.OCR1A, 50), (t.TCCR1, 0x61):
+        machine.cpu.write_data(register, value)
+    info = machine.pin_info(1)
+    check("ATtiny85 timer 1 gives its PWM frequency", (info["freq"], round(info["duty"], 2)) == (FREQ / 200, .25), f"{info}")
 
 
 def test_timer2_tone_toggle():
