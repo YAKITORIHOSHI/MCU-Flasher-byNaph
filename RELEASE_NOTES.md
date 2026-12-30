@@ -658,7 +658,9 @@ them, see the [README](README.md).
   board runs too. A button or a switch can have a key of the
   keyboard, such as Q, which presses it while the circuit runs. Texts, pasted pictures and drawings
   explain a circuit on its map. A running circuit has a processor
-  core of its own, so drawing and moving the map does not slow it down. The Inspector and a multimeter
+  core of its own, so drawing and moving the map does not slow it down. Wires and parts follow
+  the pointer in a circuit with hundreds of them too, and the project saves itself every ten
+  seconds, also while the AI works on it. The Inspector and a multimeter
   show volts, amperes and watts. ESP32 boards have WiFi, with a router that leads to the
   internet (web servers, HTTPS, Firebase), and Bluetooth Low Energy. **Print** saves the
   circuit, its schematic and the list of components as a PDF. Several boards, two of the same

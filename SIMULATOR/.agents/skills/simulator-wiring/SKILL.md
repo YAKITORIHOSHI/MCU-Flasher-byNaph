@@ -31,7 +31,7 @@ The canvas is an open map. This is an owner's rule, so never bring back a scroll
 What a person can count on:
 
 - A wire stays attached when its part moves, turns or is mirrored.
-- Bends placed by hand stay, also those of `gui/circuit_canvas.py::CircuitScene.lead_wire`. Automatic wires find a new way around parts after a drop.
+- Bends placed by hand stay, also those of `gui/circuit_canvas.py::CircuitScene.lead_wire`. Automatic wires find a new way around parts after a drop, if the drop reaches them.
 - A double-click on a wire leads another one away from there, and a joint can be dragged along its wire. `gui/circuit_canvas.py::CircuitScene._line_through` picks the two wires that are one line, `gui/wire_routes.py::slide_along` keeps the joint on it, and `gui/wire_routes.py::follow_joint` takes the branch along.
 - A crossing is not a connection. It is drawn as a bridge, also between two wires of one net. A junction is a connection and has a dot.
 - Supply nets are red and ground nets are black unless the person picks a color. Signals and buttons never change a wire's color. Only the charge markers show what flows.
@@ -47,7 +47,15 @@ One place decides what the pointer is on, so that the picture and the click agre
 - Projects from before can hold the place of a name. `gui/schematic.py` reads it and drops it.
 - Wires lie over the boards and under the parts. A wire draws all of itself from pin to pin, so nothing else may draw a piece of one.
 
-Routing is in `gui/wire_routes.py`. `gui/wire_routes.py::route_wire` finds the path and the cost constants above it decide between short, straight and uncrossed. A piece on top of a wire from another pin counts more than any length or bend, and then `gui/wire_routes.py::_clear_detour` looks for a way around. It runs for every wire after each drop, so keep it fast. `gui/wire_routes.py::SEARCH_STEPS` limits that search for the whole map: circuits with 10 to 24 wires take 3 to 100 ms, and 230 random wires about two seconds.
+A circuit that an assistant made can have hundreds of wires, so `gui/circuit_canvas.py::CircuitScene._lay_wires` works out only what a change reaches:
+
+- While the pointer moves something, `moving` keeps it to the wires that move. Joints are looked for, and the other wires asked, when it rests.
+- After an edit `gui/wire_routes.py::Nearby` compares the map with `gui/wire_routes.py::Settled`, from the edit before. A wire keeps its way when nothing came onto it and nothing went that may have made it longer. `fresh` leads them all anew, as `arrange` does.
+- `gui/wire_routes.py::WirePaths` draws again only the wires that moved and those that they cross or join. The result is the same as from the start, which `selftest/test_wiring.py::check_moving_in_a_large_circuit` compares.
+- Which pieces lie under a part is worked out when a charge first moves there, `gui/canvas_items.py::WireItem.hidden`. Nothing asks for it in a stopped circuit.
+- Reading a circuit sets `resting` until all parts are there, so the wires are laid once and not after each part.
+
+Routing is in `gui/wire_routes.py`. `gui/wire_routes.py::route_wire` finds the path and the cost constants above it decide between short, straight and uncrossed. A piece on top of a wire from another pin counts more than any length or bend, and then `gui/wire_routes.py::_clear_detour` looks for a way around. It runs for every wire that a drop reaches, so keep it fast. `gui/wire_routes.py::SEARCH_STEPS` limits that search for the whole map: circuits with 10 to 24 wires take 3 to 100 ms, and 230 random wires about two seconds.
 
 ## The schematic
 

@@ -2464,20 +2464,32 @@ class WireItem(Repainted, QGraphicsItem):
         moved, self._flow = flow != self._flow, flow
         return moved
 
+    def uncover(self) -> None:
+        """Something moved. Which pieces of the wire lie under a part is asked again when a charge moves on it."""
+        self._hidden, self._on_card = None, (None, None)
+
+    def hidden(self) -> list[tuple]:
+        """The pieces of the wire that run under a part, where its charges cannot be seen either."""
+        if self._hidden is None:
+            self.lie_under(self.scene().parts_over_wires())
+        return self._hidden
+
     def lie_under(self, parts) -> None:
-        """Remember which pieces of the wire run under a part, where its charges cannot be seen either."""
-        self._on_card = None, None
         self._hidden, line = [], self._bounds.adjusted(self.MARKER_PADDING, self.MARKER_PADDING, -self.MARKER_PADDING, -self.MARKER_PADDING)
-        over = [(area, to_part) for box, area, to_part in parts if box.intersects(line.adjusted(-1, -1, 1, 1))]
-        if not over:
-            return
-        for end, start, x, y, along_x, along_y in self._straight_pieces():
-            steps = max(1, round((end - start) / 5))
+        line.adjust(-1, -1, 1, 1)
+        over = [part for part in parts if part[0].intersects(line)]
+        for end, start, x, y, along_x, along_y in self._straight_pieces() if over else ():
+            length = end - start
+            piece = QRectF(QPointF(x, y), QPointF(x + length * along_x, y + length * along_y)).normalized().adjusted(-1, -1, 1, 1)
+            here = [(area, to_part) for box, area, to_part in over if box.intersects(piece)]
+            if not here:
+                continue
+            steps = max(1, round(length / 5))
             for step in range(steps):
-                far = (end - start) * (step + .5) / steps
+                far = length * (step + .5) / steps
                 spot = QPointF(x + far * along_x, y + far * along_y)
-                if any(area.contains(to_part.map(spot)) for area, to_part in over):
-                    first, last = start + (end - start) * step / steps, start + (end - start) * (step + 1) / steps
+                if any(area.contains(to_part.map(spot)) for area, to_part in here):
+                    first, last = start + length * step / steps, start + length * (step + 1) / steps
                     if self._hidden and first - self._hidden[-1][1] < 1e-6:
                         self._hidden[-1] = self._hidden[-1][0], last
                     else:
@@ -2504,7 +2516,7 @@ class WireItem(Repainted, QGraphicsItem):
         first, last = self.MARKER_MARGIN, self._path_length - self.MARKER_MARGIN
         for end, start, x, y, along_x, along_y in self._straight_pieces():
             here = max(start, first)
-            for hides, shows in (*self._hidden, (last, last)):
+            for hides, shows in (*self.hidden(), (last, last)):
                 if (until := min(end, last, hides)) > here:
                     yield here, until, x + (here - start) * along_x, y + (here - start) * along_y, along_x, along_y
                 here = max(here, shows)
@@ -2564,7 +2576,7 @@ class WireItem(Repainted, QGraphicsItem):
                     badge = badges[bits.sign(math.floor(number * spacing / self.MARKER_SPACING))]
                     number += step
                 if left <= at_x <= right and top <= at_y <= bottom and not any(
-                        first < distance - spacing < last for first, last in self._hidden):
+                        first < distance - spacing < last for first, last in self.hidden()):
                     painter.drawPixmap(QPointF(at_x - half_width, at_y - 6), badge)
 
     def _paint_trace(self, painter: QPainter, path: QPainterPath, color: QColor, width: float = 2.6):

@@ -281,6 +281,7 @@ class PartsPanel(QWidget):
         holder_layout.addStretch(1)
         self.groups: tuple = ()
         self._updaters: list = []
+        self._made: dict = {}  # the part, its card and what brings the card up to date
         self.cards: dict = {}
         self._marked: tuple = ()
         self._editable = True
@@ -290,16 +291,14 @@ class PartsPanel(QWidget):
         # QScrollArea::setWidget turns autoFillBackground on; keep the glass visible.
         theme.no_background(self._holder)
 
-    def _clear(self) -> None:
+    def _take_all(self, kept) -> None:
+        """Take everything out of the panel, and throw away what will not come back."""
         while self._lay.count():
-            item = self._lay.takeAt(0)
-            w = item.widget()
-            if w is not None:
+            w = self._lay.takeAt(0).widget()
+            if w is not None and w not in kept:
                 w.hide()
                 w.setParent(None)
                 w.deleteLater()
-        self._updaters = []
-        self.cards = {}
 
     @property
     def parts(self) -> list:
@@ -307,27 +306,37 @@ class PartsPanel(QWidget):
         return [part for _, parts in self.groups for part in parts]
 
     def sync(self, groups) -> None:
-        """Show ``(heading, parts)`` groups. The cards are rebuilt only when the parts or their places changed."""
+        """Show ``(heading, parts)`` groups. A part that stays keeps its card, because an assistant adds one part after another
+        and a card takes longer to make than most parts."""
         # Reopening a schematic can reuse the IDs with new component instances.
         groups = tuple((heading, tuple(parts)) for heading, parts in groups)
         if groups == self.groups:
             return
         self.groups = groups
-        self._clear()
+        made = {part.id: made for part in self.parts if (made := self._made.get(part.id)) is not None and made[0] is part}
+        self._take_all({card for _, card, _ in made.values()})
+        self._made, self._updaters, self.cards = {}, [], {}
         for heading, parts in groups:
             if heading:
                 label = QLabel(heading)
                 label.setProperty("simRole", "section")
                 self._lay.addWidget(label)
             for part in parts:
-                self.cards[part.id] = card = self._make_card(part)
-                if self.keys_of is not None and (keys := self.keys_of(part.id)) is not None:
-                    card.layout().addWidget(keys)
-                    self._updaters.append(keys.refresh)
-                if "show_control" in part.props:
-                    self._add_show_control(card, part)
-                if part.terminals() and not part.ONLY_JOINS and not isinstance(part, (MultimeterPart, OscilloscopePart, *WIRELESS)):
-                    self._add_reading(card, part)
+                everyone, self._updaters = self._updaters, []
+                if part.id in made:
+                    _, card, self._updaters = made[part.id]
+                else:
+                    card = self._make_card(part)
+                    if self.keys_of is not None and (keys := self.keys_of(part.id)) is not None:
+                        card.layout().addWidget(keys)
+                        self._updaters.append(keys.refresh)
+                    if "show_control" in part.props:
+                        self._add_show_control(card, part)
+                    if part.terminals() and not part.ONLY_JOINS and not isinstance(part, (MultimeterPart, OscilloscopePart, *WIRELESS)):
+                        self._add_reading(card, part)
+                self._made[part.id] = part, card, self._updaters
+                self.cards[part.id] = card
+                self._updaters = everyone + self._updaters
                 self._lay.addWidget(card)
         marked, self._marked = self._marked, ()
         self.mark(marked)

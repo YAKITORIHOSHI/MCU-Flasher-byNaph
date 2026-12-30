@@ -56,7 +56,8 @@ Two Boards/
 - **New** creates a project with an empty circuit. **Ghost Sketch** is a temporary one, and saving it asks for a folder.
 - **Existing** opens a project, or a sketch in any of the languages below, which is copied into a new project. **Recent** and **Open windows** go back to a project. **Cloud** has two sections: your simulator projects, with every board's sketch, and the sketches of your MCU Flasher account.
 - The title bar shows whether the open project is a **Cloud project** or a **Local project**. **Cloud** in the top bar is about the open project: upload it once, then push your changes, pull newer ones or go back to an older version. Downloaded projects are in `Cloud/SIMULATOR`, and MCU Flasher's sketches in `Cloud/MCU`.
-- Saving a new project starts in your Documents folder.
+- Saving a new project starts in your Documents folder. From then on the project saves itself every ten seconds, with the code of every board, also while the AI works on it. Point at **Local project** or **Cloud project** in the title bar to see when that last happened. If it says **Not saved**, the same place tells you why.
+- A project that you never saved has no folder yet, so closing it still asks. Should the Simulator or the computer stop before that, the next start offers the project again.
 - When you delete a board, the Simulator asks whether to keep its sketch. A kept one stays in the menu above the code, for another board.
 - The menu above the code chooses the sketch of the board: one from this project, a new one, or **Add a sketch project…** for a copy of any other sketch. The original stays as it is.
 - Projects from before still open. Saving one puts its sketches into folders.

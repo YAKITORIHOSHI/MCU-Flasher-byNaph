@@ -26,10 +26,12 @@ from PySide6.QtGui import QColor, QContextMenuEvent, QIcon, QImage, QKeyEvent, Q
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import (
     QApplication, QCheckBox, QComboBox, QDoubleSpinBox, QGraphicsSceneContextMenuEvent, QLabel, QLineEdit, QMessageBox, QPushButton,
-    QStyleOptionGraphicsItem,
+    QSlider, QStyleOptionGraphicsItem,
 )
+from shiboken6 import isValid
 
 from gui import parts_table, schematic, schematic_view, theme
+from gui.assistant import Channel
 from gui.assistant_commands import Commands
 from gui.canvas_items import (BOARD_ART, BitTrain, BoardItem, ICItem, POWER_WIRE_COLOR, WireItem, _flow_badge, _resolution, make_part_item, on_pitch,
                               supply_reading)
@@ -3545,7 +3547,11 @@ def check_part_card(app) -> None:
                     part.set_prop("folder", "C:/Users/somebody/Documents/_MCUFlasherByNaph_src/Cloud/OS/.components/sd_card")
                 card.show_part(None)
                 card.show_part(part)
-                app.processEvents()
+                first = card.height()  # an assistant can keep the window from its next look at the card for long
+                for _ in range(3):
+                    app.processEvents()
+                assert abs(card.height() - card._room().height()) <= 2 and first >= card.height() - 20, (  # a text may still wrap
+                    kind, first, card.height(), card._room(), "The rows did not fit")
                 holder = card.panel._holder
                 assert holder.minimumSizeHint().width() <= card.width() <= view.viewport().width(), (
                     kind, holder.minimumSizeHint().width(), card.width())
@@ -4799,6 +4805,173 @@ def check_dragged_map(app) -> None:
         close_fixture(window)
 
 
+def check_moving_in_a_large_circuit(app) -> None:
+    """"When I try to move a wire or something, it lags so much but I can drag the simulator map just fine": a move works out
+    only what moves, however many parts the assistant placed, and the drawing is the same as one from the start."""
+    window = ghost_window()
+    scene, view = window.scene, window.view
+    try:
+        columns, rows = 12, 10
+        scene.resting = True
+        for number in range(columns * rows):
+            part = create_part("resistor", f"res{number:03d}")
+            with window.engine_thread.lock:
+                window.engine.add_part(part)
+            scene.add_part(part, QPointF(600 + 120 * (number % columns), 90 * (number // columns)))
+        for number in range(columns * rows - 1):
+            scene._insert_wire((f"res{number:03d}", "2"), (f"res{number + 1:03d}", "1"))
+        for number in range(0, columns * (rows - 1), 2):
+            scene._insert_wire((f"res{number:03d}", "1"), (f"res{number + columns:03d}", "1"))
+        scene.resting = False
+        scene._route_wires()
+        scene.changed.emit()
+        view.fitInView(scene.part_items["res040"].sceneBoundingRect().adjusted(-300, -200, 300, 200), Qt.AspectRatioMode.KeepAspectRatio)
+        QTest.qWait(300)
+
+        def as_from_the_start():
+            paths, dots, bridges = wire_paths(scene._routes, scene.wire_signatures, scene._junctions)
+            assert all(item._path == paths[uid] and item._bridges == bridges.get(uid) and item._junctions == tuple(dots.get(uid, ()))
+                       for uid, item in scene.wire_items.items()), "The wires are drawn in another way than from the start"
+
+        drawn, whole = [], []
+        trace, joints, lay = WireItem.set_trace, scene._find_joints, scene._lay_wires
+        times = []
+
+        def timed(*args):
+            began = time.perf_counter()
+            lay(*args)
+            times.append(time.perf_counter() - began)
+
+        def drag(spot, steps):
+            area = view.viewport()
+            at = lambda place: view.mapFromScene(place)
+            QTest.mousePress(area, Qt.MouseButton.LeftButton, pos=at(spot))
+            with patch.object(QApplication, "mouseButtons", staticmethod(lambda: Qt.MouseButton.LeftButton)):
+                for step in range(1, 13):
+                    place = QPointF(area.mapToGlobal(at(spot + steps * step)))
+                    QApplication.sendEvent(area, QMouseEvent(QEvent.Type.MouseMove, QPointF(at(spot + steps * step)), place, Qt.MouseButton.NoButton,
+                                                             Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier))
+                    QTest.qWait(20)
+            as_from_the_start()
+            moving = len(drawn), len(whole), sorted(times)
+            QTest.mouseRelease(area, Qt.MouseButton.LeftButton, pos=at(spot + steps * 12))
+            QTest.qWait(60)
+            as_from_the_start()
+            return moving
+
+        with patch.object(WireItem, "set_trace", lambda self, *args: (drawn.append(self.uid), trace(self, *args))), patch.object(
+                scene, "_find_joints", lambda: (whole.append(1), joints())[1]), patch.object(scene, "_lay_wires", timed):
+            routes = dict(scene._routes)
+            runs = [(uid, QPointF(a[0], (a[1] + b[1]) / 2)) for uid, route in routes.items() for a, b in zip(route, route[1:])
+                    if a[0] == b[0] and abs(a[1] - b[1]) > 30]
+            uid, spot = next((uid, spot) for uid, spot in runs if view.viewport().rect().contains(view.mapFromScene(spot))
+                             and scene.item_at_part(spot) is None and (under := scene._trace_at(spot)) is not None and under.uid == uid)
+            scene.wire_items[uid].setSelected(True)
+            count, searched, took = drag(spot, QPointF(3, 0))
+            assert scene._routes[uid] != routes[uid] and all(scene._routes[other] == route for other, route in routes.items() if other != uid)
+            assert took and not searched and count < 12 * 20, (count, searched, "A moved wire drew the others again")
+            assert took[len(took) // 2] < .012, f"A move of a wire took {1000 * took[len(took) // 2]:.0f} ms"
+
+            for seen in (drawn, whole, times):
+                seen.clear()
+            scene.clearSelection()
+            routes = dict(scene._routes)
+            part = scene.part_items["res040"]
+            before = part.pos()
+            count, searched, took = drag(part.mapToScene(part.body().boundingRect().center()), QPointF(2, 3))
+            assert part.pos() != before and took and not searched, (part.pos(), before, len(took), searched, "The part did not move")
+            assert took[len(took) // 2] < .012, f"A move of a part took {1000 * took[len(took) // 2]:.0f} ms"
+            other = [uid for uid, route in scene._routes.items() if route != routes[uid]]
+            assert len(other) < len(routes) / 4, (len(other), "Letting go led the wires on the rest of the map another way")
+            assert {uid for uid, ends in scene.wire_signatures.items() if "res040" in (ends[0][0], ends[1][0])} <= set(other)
+
+        # A part on the way of a wire is still avoided, and once it goes the wire is as short as it was.
+        window._replace_project(new_project())
+        scene = window.scene
+        for name, x in (("left", 0), ("right", 600)):
+            window.engine.add_part(end := create_part("resistor", name))
+            scene.add_part(end, QPointF(x, 0))
+        window.engine.add_part(block := create_part("ic-ne555", "block"))
+        scene.add_part(block, QPointF(260, 300))
+        wire = scene.wire(("left", "2"), ("right", "1"))
+        straight = scene._routes[wire]
+        item = scene.part_items["block"]
+        item.setPos(QPointF(260, -30))
+        scene._route_wires()
+        body = item.mapRectToScene(item.routing_body())
+        around = scene._routes[wire]
+        assert len(straight) == 2 < len(around) and not any(
+            body.adjusted(1, 1, -1, -1).intersects(QRectF(QPointF(*a), QPointF(*b)).normalized().adjusted(-.1, -.1, .1, .1))
+            for a, b in zip(around, around[1:])), around
+        item.setPos(QPointF(260, 300))
+        scene._route_wires()
+        assert scene._routes[wire] == straight, "The wire kept its way around a part that is gone"
+    finally:
+        close_fixture(window)
+
+
+def check_cards_that_stay(app) -> None:
+    """An assistant adds one part after another. The Inspector keeps the cards that it has, and they still show the readings."""
+    window = ghost_window()
+    try:
+        first = window._add_part("led")
+        cards = window._inspector_page.cards
+        card = cards[first]
+        second = window._add_part("pot")
+        window._add_part("dc-supply")
+        cards = window._inspector_page.cards
+        assert cards[first] is card and second in cards, "The card was made again"
+        window._open_page(window._inspector_page)
+        window._set_properties(second, {"percent": 40.0})
+        window._refresh_live()
+        assert cards[second].findChild(QSlider).value() == 40 and any("40%" in label.text() for label in cards[second].findChildren(QLabel))
+        window.scene.wire((first, "A"), (MCU, "13"))
+        assert window._inspector_page.cards[first] is card and card.isVisible(), "It only moved under its board"
+        window._delete_part(first)
+        QTest.qWait(50)
+        assert first not in window._inspector_page.cards and not (isValid(card) and card.isVisible())
+    finally:
+        close_fixture(window)
+
+
+def check_hand_before_assistant(app) -> None:
+    """A person drags a wire while an assistant deletes a part. The command comes right after the drag, which it would have ended."""
+    window = ghost_window()
+    scene, view = window.scene, window.view
+    try:
+        left, right, other = (window._add_part("resistor", QPointF(x, y)) for x, y in ((600, 100), (800, 220), (600, 320)))
+        wire = scene.wire((left, "2"), (right, "1"))
+        view.fitInView(scene.wire_items[wire].sceneBoundingRect().adjusted(-120, -120, 120, 120), Qt.AspectRatioMode.KeepAspectRatio)
+        with TemporaryDirectory() as folder:
+            channel = Channel(window, Path(folder))
+            try:
+                route = scene._routes[wire]
+                a, b = next((a, b) for a, b in zip(route, route[1:]) if a[0] == b[0] and abs(a[1] - b[1]) > 30)
+                spot, area = view.mapFromScene(QPointF(a[0], (a[1] + b[1]) / 2)), view.viewport()
+                QTest.mousePress(area, Qt.MouseButton.LeftButton, pos=spot)
+                with patch.object(QApplication, "mouseButtons", staticmethod(lambda: Qt.MouseButton.LeftButton)):
+                    channel._accept("one.json", ["delete", other])
+                    for step in range(1, 7):
+                        place = spot + QPoint(10 * step, 0)
+                        QApplication.sendEvent(area, QMouseEvent(QEvent.Type.MouseMove, QPointF(place), QPointF(area.mapToGlobal(place)),
+                                                                 Qt.MouseButton.NoButton, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier))
+                        QTest.qWait(30)
+                    assert other in scene.part_items and scene._trace_gesture is not None, "The command ended the drag"
+                QTest.mouseRelease(area, Qt.MouseButton.LeftButton, pos=place)
+                QTest.qWait(200)
+                assert other not in scene.part_items and scene._routes[wire] != route and wire in scene._manual_routes
+                # A button that never comes up, as after a window of the system took the mouse, does not hold the assistant for ever.
+                with patch.object(QApplication, "mouseButtons", staticmethod(lambda: Qt.MouseButton.LeftButton)), patch(
+                        "gui.assistant.HAND_FIRST", .1):
+                    channel._accept("two.json", ["delete", right])
+                    QTest.qWait(300)
+                    assert right not in scene.part_items
+            finally:
+                channel.close()
+    finally:
+        close_fixture(window)
+
+
 def check_circuit_lost(app) -> None:
     """The process of a running circuit ends by itself: the window says so and stays as it was, and Play works again."""
     with patch.dict(os.environ, MCU_SIM_CORE="process"):
@@ -5112,7 +5285,8 @@ CHECKS = (
     check_drawing_and_engine_take_turns,
     check_circuit_lost,
     check_seen_at_once, check_kept_picture,
-    check_dragged_map,
+    check_dragged_map, check_moving_in_a_large_circuit, check_cards_that_stay,
+    check_hand_before_assistant,
     check_serial_lines,
     check_older_sizes,
 )

@@ -1,5 +1,6 @@
 """Sketches, the folders they are saved in, and the simulator project that keeps one such folder for each board."""
 
+from contextlib import contextmanager
 from dataclasses import dataclass, field, replace
 from hashlib import sha256
 from pathlib import Path
@@ -7,6 +8,7 @@ import os
 import re
 import shutil
 import tempfile
+import threading
 import time
 
 from main.core.file_utils import WEB_EXTENSIONS, WEB_FOLDER, is_app_instruction_note, write_source_text
@@ -25,6 +27,7 @@ NOTE_EXTENSIONS = (".md", ".txt", ".html", ".css", ".js")
 WEB_BUNDLE_EXTENSIONS = (*WEB_EXTENSIONS, ".htm")
 SOURCE_LIMIT = 2 * 1024 * 1024
 CIRCUIT = ".mcusim"
+GHOST_STORE = "simulator-ghosts"  # the folder of the app's cache for projects that were never saved
 SKETCHES = "sketches"  # the folder of a simulator project that holds the boards' sketches
 BOM = b"\xef\xbb\xbf"
 WINDOWS_DEVICES = {"CON", "PRN", "AUX", "NUL", "CONIN$", "CONOUT$",
@@ -352,12 +355,16 @@ class BoardSketch:
     unstarted: bool = False  # a new board's sketch, whose language nobody has chosen yet
 
 
+class Replaced(RuntimeError):
+    """Something else wrote a newer circuit into the project."""
+
+
 class ProjectFolder:
     """A simulator project: the circuit, and an ordinary sketch folder for each board under ``sketches``."""
 
     def __init__(self, circuit: Path):
         self.circuit = circuit
-        self._stamp = None
+        self._stamp, self._stamping = None, threading.Lock()
 
     @classmethod
     def create(cls, parent: Path, name: str) -> "ProjectFolder":
@@ -432,8 +439,23 @@ class ProjectFolder:
 
     def changed(self) -> bool:
         """Whether something else, such as a file sync, replaced the circuit."""
-        stamp = self._read_stamp()
-        return stamp is not None and stamp != self._stamp
+        if not self._stamping.acquire(blocking=False):
+            return False  # the project saves itself at this moment, and nobody has to wait for that
+        try:
+            stamp = self._read_stamp()
+            return stamp is not None and stamp != self._stamp
+        finally:
+            self._stamping.release()
+
+    @contextmanager
+    def replacing(self):
+        """Around the moment in which another thread puts a new circuit in its place. What came from outside stays."""
+        with self._stamping:
+            stamp = self._read_stamp()
+            if stamp is not None and stamp != self._stamp:
+                raise Replaced(f"{self.circuit.name} was replaced outside the Simulator.")
+            yield
+            self.mark()
 
 
 class GhostFolder(ProjectFolder):
@@ -441,7 +463,7 @@ class GhostFolder(ProjectFolder):
 
     @classmethod
     def make(cls) -> "GhostFolder":
-        store = app_cache_dir() / "simulator-ghosts"
+        store = app_cache_dir() / GHOST_STORE
         store.mkdir(parents=True, exist_ok=True)
         for left in store.glob("ghost-*"):  # from a Simulator that was killed a week ago or more
             if time.time() - left.stat().st_mtime > 7 * 86400 and not find_simulator(left / "GhostSketch"):

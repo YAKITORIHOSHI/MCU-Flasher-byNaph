@@ -43,7 +43,7 @@ This is a part of `simulator-user-rules`. The map itself is in `simulator-map-ru
 ### Wires do not lie on each other, and a crossing has a hop
 
 - **Asked:** 2026-12-24, with a picture of a circuit that the AI wired, "Optimize AI wirings! don't make them overlap each other and where is the hop when wires looks like intersect?"
-- **Where:** `gui/wire_routes.py::route_wire` finds a way beside other wires, and `gui/wire_routes.py::_crossing_jumps` draws the hop where two wires cross without a connection, also when both belong to one net. `gui/circuit_canvas.py::CircuitScene._lay_wires` tells it which wires share a pin.
+- **Where:** `gui/wire_routes.py::route_wire` finds a way beside other wires, and `gui/wire_routes.py::_crossings` finds the hop where two wires cross without a connection, also when both belong to one net. `gui/circuit_canvas.py::CircuitScene._lay_wires` tells it which wires share a pin.
 - **Guard:** `selftest/test_wiring.py::check_no_wire_on_another` and `selftest/test_wiring.py::check_flat_crossings`.
 - **Ours:** wires that start at the same pin may share its way out. The search has a limit, so on a very crowded map some wires can still share a piece.
 

@@ -32,6 +32,7 @@ description: The window of MCU Simulator. Covers the layout, MCU, Components and
 | Serial, Properties | `gui/panels.py` |
 | Part cards in the Inspector | `gui/panels.py::PartsPanel` |
 | The card of the chosen part, on the map | `gui/part_card.py::PartCard` |
+| The save every ten seconds, see `simulator-projects` | `gui/autosave.py::AutoSave` |
 | The tools that float over the map while a person draws | `gui/drawing_tools.py::DrawingTools` |
 | Cloud project or Local project, in the title bar | `gui/main_window.py::MainWindow._show_place` |
 | The keys of the keyboard that work buttons and switches | `gui/trigger_keys.py::TriggerKeys` |
@@ -87,6 +88,8 @@ Without a process of its own the engine runs on a thread of the window.
 - Displays, servos and other moving parts are drawn again in every frame, the rest every 60 ms. `gui/circuit_canvas.py::CircuitScene` keeps the moving ones in `_animated_parts`.
 - `gui/main_window.py::MainWindow._refresh_live` updates values, and only for the page that is showing and the card on the map.
 - Add to these two instead of adding a new timer.
+- A widget that floats measures itself again when its layout asks, as `gui/part_card.py::PartCard.eventFilter` does. A timer comes late while an assistant keeps the window busy. Qt shows new rows later and leaves them out of the size until then.
+- `gui/panels.py::PartsPanel.sync` keeps the card of every part that stays, so adding a part costs one card.
 
 ## Readouts stay still
 

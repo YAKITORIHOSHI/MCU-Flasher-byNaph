@@ -502,9 +502,7 @@ void loop() {
         until(window, lambda: isclose(led.brightness, brightness)
               and isclose(led.state()["display_brightness"], brightness)
               and tuple(window.engine.hub.mcu[pin]["pwm_value"] for pin in (6, 9)) == (pwm, pwm)
-              and readout() == text, 10)
-        if pwm is not None:
-            assert flows() == ((str(value), 1), (str(value), -1)), flows()
+              and readout() == text and (pwm is None or flows() == ((str(value), 1), (str(value), -1))), 10)  # drawn a moment later
         assert item.caption() == "LED"
         samples.append(lens_light(item))
     assert all(a < b for a, b in zip(samples, samples[1:])), samples

@@ -154,6 +154,13 @@ Here are the rules about building, running and projects. The others have their o
 - **Guard:** `selftest/test_languages.py::check_start`.
 - **Ours:** the question takes the place of the editor on a new board's Sketch page. Play, an upload or an assistant's code answers it with Arduino C++. A saved project opens as it is, without the question. The micro:bit has three languages to choose from.
 
+### The project saves itself every ten seconds
+
+- **Asked:** 2026-12-30, "add auto-save every 10 seconds and when adding this might affect AI editing the simulator so make sure it auto save and AI placing some components won't collide and make the app freeze or such. This auto-save timer is default and cannot be turned off."
+- **Where:** `gui/autosave.py::AutoSave`, with `gui/main_window.py::MainWindow._save_code` and `gui/sketch_project.py::ProjectFolder.replacing`.
+- **Guard:** `selftest/test_autosave.py`.
+- **Ours:** there is no switch for it. It waits while the mouse holds something, while a question is open and while an assistant tries places for the parts. The title bar says when the last save was, or **Not saved** and why. A project that was never saved gets no folder by itself: a copy waits in the app's cache, the project still asks at the end, and the next start offers the copy after a crash.
+
 ## Ideas the owner dropped
 
 Do not bring these back unless the owner asks.

@@ -23,9 +23,9 @@ from gui.canvas_items import (BreadboardItem, BoardItem, BridgeLayer, DCSupplyIt
 from gui.note_items import DrawingItem
 from gui.part_items import GearmotorItem, MotorItem, PotItem, SegmentItem, Trimmed
 from gui.canvas_items import DATA_HOLD_SECONDS, PWM_HOLD_SECONDS, BitTrain, painter_scale, pwm_label
-from gui.wire_routes import (GRID as WIRE_GRID, SEARCH_STEPS, follow_joint, join_routes, move_segment, project_on_segment,
-                             route_through, route_via, route_wire, segment_at, slide_along, snap, snap_along, split_route,
-                             wire_paths)
+from gui.wire_routes import (GRID as WIRE_GRID, SEARCH_STEPS, Nearby, Settled, WirePaths, follow_joint, join_routes,
+                             move_segment, project_on_segment, route_through, route_via, route_wire, segment_at,
+                             slide_along, snap, snap_along, split_route, wire_paths)
 from main.qt.icons import ActionButton
 from sim.boards import CHIP_BOARDS
 from sim.avr.machine import UNO_3V3, UNO_GROUND, UNO_VCC, UNO_VIN
@@ -180,7 +180,10 @@ class CircuitScene(QGraphicsScene):
         self.wire_items: dict[str, WireItem] = {}
         self.wire_signatures: dict[str, tuple] = {}
         self._routes = {}
-        self._laid = None  # what the present routes were worked out from
+        self.resting = False  # while a circuit is read, its wires are laid once at the end
+        self._settled = None  # what the present routes were worked out from, a Settled
+        self._drawn_wires = WirePaths()
+        self._over_wires = None  # what lies over the wires, see parts_over_wires
         self._manual_routes = {}
         self._order = None  # everything on the map from below, for the graphics card
         self._bridge_layer = BridgeLayer()
@@ -1121,23 +1124,23 @@ class CircuitScene(QGraphicsScene):
         paint(painter, *args)
         painter.restore()
 
-    def _route_wires(self, fixed=None, *, prune_junctions: bool = False) -> None:
-        joints = self._joints if self._partial_routes else self._find_joints()
+    def _route_wires(self, fixed=None, *, prune_junctions: bool = False, moving: bool = False, fresh: bool = False) -> None:
+        """Lay the wires. ``fixed`` has routes that stay. While something is ``moving`` with the pointer, only what moves with it
+        is worked out, and the rest once it rests. ``fresh`` lets every wire find its way anew, also where nothing changed."""
+        if self.resting:
+            return
+        moving = moving or self._partial_routes
+        joints = self._joints if moving else self._find_joints()
         replugged, self._joints = joints != self._joints, joints
-        self._lay_wires(fixed, prune_junctions)
+        self._lay_wires(fixed, prune_junctions, moving, None if fresh else self._settled)
         if replugged:
             self.changed.emit()
 
-    def _lay_wires(self, fixed, prune_junctions: bool) -> None:
+    def _lay_wires(self, fixed, prune_junctions: bool, moving: bool, settled) -> None:
         self._route_timer.stop()
         self._preview_key = None
-        laid, self._laid = self._laid, None
         used = {end for pair in self.wire_signatures.values() for end in pair}
         self._junctions = {end: point for end, point in self._junctions.items() if end in used}
-        if not self.wire_items:
-            self._routes = {}
-            self._bridge_layer.show_bridges(())
-            return
         routes = {uid: points for uid, points in (fixed or {}).items() if uid in self.wire_items}
         for uid, saved in self._manual_routes.items():
             if uid not in routes:
@@ -1148,34 +1151,44 @@ class CircuitScene(QGraphicsScene):
             if uid not in routes:
                 a, b = self._anchor(start), self._anchor(finish)
                 pending.append((abs(a[-1][0] - b[-1][0]) + abs(a[-1][1] - b[-1][1]), uid, a, b))
-        # Short connections claim the direct lanes; long ones detour around them.
-        layout = None
-        if pending:
+        if pending or not moving:
             obstacles, steps = self._wire_obstacles(), iter(range(SEARCH_STEPS))
             pins = [self._terminal_point((uid, pad.name)) for uid, item in self.part_items.items()
                     if not isinstance(item, BreadboardItem) for pad in item.pads()]
-            # One edit asks for the layout several times, from the part, the wires and the assistant. The answer stays the same.
-            layout = (tuple(self.wire_signatures.items()), tuple(self._junctions.items()), tuple(pending), tuple(obstacles), tuple(pins),
-                      tuple((uid, tuple(route)) for uid, route in routes.items()))
-            if not prune_junctions and layout == laid:
-                self._laid = laid
-                return
+        if pending:
+            nearby = Nearby(settled, routes, obstacles, pins)
+            stay = {uid: nearby.old_route(uid, self.wire_signatures[uid], a[0], b[0]) for _, uid, a, b in pending}
+            # Short connections claim the direct lanes; long ones detour around them.
             for _distance, uid, a, b in sorted(pending, key=lambda entry: entry[0]):
+                if stay[uid] is not None and not nearby.reaches(stay[uid]):
+                    routes[uid] = stay[uid]
+                    continue
                 ends, earlier, own = set(self.wire_signatures[uid]), [], []
                 for other, route in routes.items():
                     (earlier if ends.isdisjoint(self.wire_signatures[other]) else own).extend(zip(route, route[1:]))
                 routes[uid] = route_wire(a, b, obstacles, earlier, own=own, pins=pins, steps=steps)
-        self._routes, self._laid = routes, None if prune_junctions else layout
+                nearby.replaced(stay[uid], routes[uid])
+        self._routes = routes
         if prune_junctions:
             self._collapse_junctions(routes)
-        paths, junctions, bridges = wire_paths(routes, self.wire_signatures, self._junctions)
-        for uid, wire in self.wire_items.items():
-            wire.set_trace(paths[uid], junctions.get(uid, ()), bridges.get(uid))
-        self._bridge_layer.show_bridges(self.wire_items.values())
-        parts = [(item.mapRectToScene(item.wire_body()), item.body(), item.sceneTransform().inverted()[0])
-                 for item in self.part_items.values() if not isinstance(item, BreadboardItem) and not item.part.ONLY_WORDS]
+        if not moving:
+            self._settled = Settled(dict(self.wire_signatures), set(obstacles), set(pins), dict(routes))
+        drawn, hopping = self._drawn_wires, set(self._drawn_wires.bridges)
+        redrawn = drawn.update(routes, self.wire_signatures, self._junctions)
+        for uid in redrawn:
+            self.wire_items[uid].set_trace(drawn.paths[uid], drawn.junctions.get(uid, ()), drawn.bridges.get(uid))
+        if hopping != drawn.bridges.keys() or not redrawn.isdisjoint(hopping):
+            self._bridge_layer.show_bridges(self.wire_items.values())
+        self._over_wires = None
         for wire in self.wire_items.values():
-            wire.lie_under(parts)
+            wire.uncover()
+
+    def parts_over_wires(self) -> list:
+        """The bodies that hide the wires under them, for `WireItem.lie_under`. Only a wire with charges on it asks."""
+        if self._over_wires is None:
+            self._over_wires = [(item.mapRectToScene(item.wire_body()), item.body(), item.sceneTransform().inverted()[0])
+                                for item in self.part_items.values() if not isinstance(item, BreadboardItem) and not item.part.ONLY_WORDS]
+        return self._over_wires
 
     def _collapse_junctions(self, routes) -> None:
         if not self._junctions:
@@ -1611,7 +1624,7 @@ class CircuitScene(QGraphicsScene):
                     delta = event.scenePos() - gesture.scene_pos
                     moved = move_segment(route, index, delta.x(), delta.y())
                 if moved != self._routes[gesture.uid]:
-                    self._route_wires({**self._routes, gesture.uid: moved})
+                    self._route_wires({**self._routes, gesture.uid: moved}, moving=True)
             event.accept()
             return
         if (gesture := self._joint_gesture) is not None:
@@ -2142,7 +2155,7 @@ class CircuitScene(QGraphicsScene):
             arm = before[::-1] if uid == first else after if uid == second else follow_joint(arm, point)
             routes[uid] = arm if self.wire_signatures[uid][0] == gesture.joint else arm[::-1]
         self._junctions[gesture.joint] = point
-        self._route_wires(routes)
+        self._route_wires(routes, moving=True)
 
     def _settle_joint(self, gesture) -> None:
         """Keep the joint where it was dropped. A wire that would lie on the line it leaves finds a way of its own."""

@@ -41,6 +41,7 @@ class PartCard(_Sheet, QWidget):
         self.close_button.setAccessibleName("Close the card of the selected part")
         self.close_button.clicked.connect(self.hide)
         view.viewport().installEventFilter(self)
+        self.panel.scroll.widget().installEventFilter(self)
         self.hide()
 
     def show_part(self, part, editable=True, live=False) -> None:
@@ -77,6 +78,11 @@ class PartCard(_Sheet, QWidget):
             form.addRow(label, editor)
         card = self.panel.cards[part.id]
         card.layout().insertLayout(0, form)
+        # Qt shows new widgets later, and leaves them out of the size until then. The card would be too low for its rows.
+        for index in range(form.count()):
+            form.itemAt(index).widget().show()
+        for widget in (card, *card.findChildren(QWidget)):
+            widget.ensurePolished()
         for button in card.findChildren(QPushButton):
             if button.property("circuitEdit") and self._editors:
                 button.hide()  # the rows above do the same without a dialog
@@ -125,6 +131,9 @@ class PartCard(_Sheet, QWidget):
                     editor.setValue(value)
                 editor.blockSignals(False)
         self.panel.refresh()
+        self._fit()
+
+    def _fit(self) -> None:
         if self.size() != self._room() or self._sheet.mode != theme.Theme.active_theme:
             self._place()
 
@@ -136,8 +145,11 @@ class PartCard(_Sheet, QWidget):
     def _place(self) -> None:
         if self.part is None:
             return
-        self.resize(self._room())
-        area = self._view.viewport().geometry()
+        room, area = self._room(), self._view.viewport().geometry()
+        # Only a map that is too low for the card needs a bar. Without this it flashes when a row grows by a pixel.
+        self.panel.scroll.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded if room.height() >= area.height() - 2 * EDGE
+                                                     else Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.resize(room)
         right = area.right() - self.width() - EDGE + 1
         self.move(right, area.top() + EDGE)
         item = self._view.scene().part_items.get(self.part.id)
@@ -151,6 +163,8 @@ class PartCard(_Sheet, QWidget):
         self.raise_()
 
     def eventFilter(self, watched, event) -> bool:
-        if event.type() == QEvent.Type.Resize:
+        if event.type() == QEvent.Type.Resize and watched is self._view.viewport():
             self._place()
+        elif event.type() == QEvent.Type.LayoutRequest and self.part is not None:
+            self._fit()  # a row came, went or grew. The readings come round only when the window has time for them
         return False

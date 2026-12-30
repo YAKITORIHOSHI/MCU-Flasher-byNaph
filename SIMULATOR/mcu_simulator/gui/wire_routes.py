@@ -6,6 +6,7 @@ from functools import lru_cache
 from heapq import heappop, heappush
 from itertools import chain, islice
 from math import ceil, floor, hypot, inf
+from typing import NamedTuple
 
 from PySide6.QtGui import QPainterPath
 
@@ -207,6 +208,68 @@ def route_wire(first, second, bodies, earlier, *, own=(), pins=(), steps=None, s
     return _simplify([*first, *interior, *reversed(second)])
 
 
+class Settled(NamedTuple):
+    """What the routes of a map were worked out from, to tell what an edit changed."""
+    ends: dict  # of each wire
+    obstacles: set
+    pins: set
+    routes: dict
+
+
+class Nearby:
+    """What came and went on the map since its wires were laid. A wire that none of it reaches keeps its way."""
+
+    def __init__(self, settled, fixed, obstacles, pins):
+        """``fixed`` are the routes that somebody gives, such as those led by hand."""
+        self._settled, self._came, self._went = settled, [], []
+        if settled is None:
+            return
+        for before, now in ((settled.obstacles, set(obstacles)), (settled.pins, set(pins))):
+            self._came += (box if len(box) == 4 else box * 2 for box in now - before)
+            self._went += (box if len(box) == 4 else box * 2 for box in before - now)
+        for uid, route in fixed.items():
+            self.replaced(settled.routes.get(uid), route)
+        self._left = settled.routes.keys() - fixed.keys()
+
+    def old_route(self, uid, ends, start, finish):
+        """The way of a wire up to now, if both of its pins are where they were. Ask for every wire before the first `reaches`."""
+        if self._settled is None or (route := self._settled.routes.get(uid)) is None:
+            return None
+        if self._settled.ends.get(uid) == ends and route[0] == start and route[-1] == finish:
+            self._left = self._left - {uid}
+            return route
+        return None
+
+    def replaced(self, before, now) -> None:
+        if self._settled is not None and before != now:
+            self._went += _run_boxes(before or ())
+            self._came += _run_boxes(now)
+
+    def reaches(self, route) -> bool:
+        """Whether something came onto a route, or something went that may have made it longer than it needs to be."""
+        if self._left:  # wires that are gone, or that moved with a pin
+            self._went += (box for uid in self._left for box in _run_boxes(self._settled.routes[uid]))
+            self._left = None
+        x, y, right, bottom = _box(route)
+        around = x - GRID, y - GRID, right + GRID, bottom + GRID
+        came = [box for box in self._came if _touch(box, around)]
+        if came:
+            for left, top, end, low in _run_boxes(route):
+                run = left - GRID, top - GRID, end + GRID, low + GRID
+                if any(_touch(box, run) for box in came):
+                    return True
+        way = sum(abs(a[0] - b[0]) + abs(a[1] - b[1]) for a, b in _segments(route))
+        if len(route) <= 4 and way <= abs(route[0][0] - route[-1][0]) + abs(route[0][1] - route[-1][1]):
+            return False  # it goes straight there
+        room = 2 * SPACING
+        around = x - room, y - room, right + room, bottom + room
+        return any(_touch(box, around) for box in self._went)
+
+
+def _run_boxes(route):
+    return [(min(a[0], b[0]), min(a[1], b[1]), max(a[0], b[0]), max(a[1], b[1])) for a, b in _segments(route)]
+
+
 def _between(tracks, low, high):
     """The sorted tracks strictly between two coordinates."""
     return tracks[bisect_right(tracks, (low, inf)):bisect_left(tracks, (high,))]
@@ -378,39 +441,23 @@ def move_segment(route, index, dx, dy):
     return _simplify([*before, moved_start, moved_end, *after])
 
 
-def _junctions(routes, signatures, positions):
-    incident = defaultdict(list)
-    for wire, (a, b) in signatures.items():
-        incident[a].append(wire)
-        incident[b].append(wire)
-
-    junctions = defaultdict(list)
-    marked = set()
-    for endpoint, wires in incident.items():
-        if len(wires) < 2:
-            continue
-        if endpoint in positions:
-            if len(wires) >= 3:
-                point = positions[endpoint]
-                junctions[wires[-1]].append(point)
-                marked.add(point)
-            continue
-        vertices = {point for wire in wires for point in routes[wire]}
-        for x, y in sorted(vertices - marked):
-            directions = set()
-            owners = set()
-            for wire in wires:
-                for (ax, ay), (bx, by) in _segments(routes[wire]):
-                    if ax == bx == x and min(ay, by) <= y <= max(ay, by):
-                        directions.update((0, (edge > y) - (edge < y)) for edge in (ay, by) if edge != y)
-                        owners.add(wire)
-                    elif ay == by == y and min(ax, bx) <= x <= max(ax, bx):
-                        directions.update(((edge > x) - (edge < x), 0) for edge in (ax, bx) if edge != x)
-                        owners.add(wire)
-            if len(directions) >= 3 and len(owners) >= 2:
-                junctions[max(owners)].append((x, y))
-                marked.add((x, y))
-    return junctions
+def _meetings(routes, wires):
+    """Where wires from one pin part from each other, each place with the wire that draws the dot."""
+    dots = []
+    for x, y in sorted({point for wire in wires for point in routes[wire]}):
+        directions = set()
+        owners = set()
+        for wire in wires:
+            for (ax, ay), (bx, by) in _segments(routes[wire]):
+                if ax == bx == x and min(ay, by) <= y <= max(ay, by):
+                    directions.update((0, (edge > y) - (edge < y)) for edge in (ay, by) if edge != y)
+                    owners.add(wire)
+                elif ay == by == y and min(ax, bx) <= x <= max(ax, bx):
+                    directions.update(((edge > x) - (edge < x), 0) for edge in (ax, bx) if edge != x)
+                    owners.add(wire)
+        if len(directions) >= 3 and len(owners) >= 2:
+            dots.append(((x, y), max(owners)))
+    return dots
 
 
 CORNER = 5  # the radius of a bend
@@ -458,18 +505,21 @@ def _crosses_at_bend(route, vertex, dx, dy):
     return min(before, after) < -1e-6 and max(before, after) > 1e-6
 
 
-def _crossing_jumps(routes, joints):
-    """Where a run hops over another. Wires that meet at a joint do not cross there, all others do, on one net too."""
-    joints = {(round(x, 3), round(y, 3)) for x, y in joints}
+def _runs(route):
+    """The straight runs of a wire: which one, where it starts, its way and its length."""
+    return [(index, ax, ay, bx - ax, by - ay, hypot(bx - ax, by - ay)) for index, ((ax, ay), (bx, by)) in enumerate(_segments(route))
+            if (ax, ay) != (bx, by)]
+
+
+def _crossings(routes, moved):
+    """Where a run of one of the `moved` wires and one of another wire cross: ((wire, run) that hops, how far along, the place)."""
     runs = {}
     bounds = []
     for wire, points in routes.items():
-        for index, ((ax, ay), (bx, by)) in enumerate(_segments(points)):
-            dx, dy = bx - ax, by - ay
-            if dx or dy:
-                key = wire, index
-                runs[key] = ax, ay, dx, dy, hypot(dx, dy)
-                bounds.append((*sorted((ax, bx)), *sorted((ay, by)), key))
+        for index, ax, ay, dx, dy, length in _runs(points):
+            key = wire, index
+            runs[key] = ax, ay, dx, dy, length
+            bounds.append((*sorted((ax, ax + dx)), *sorted((ay, ay + dy)), key))
 
     # Sweep the axis with the smaller projected spans, then test only overlapping boxes.
     width = sum(right - left for left, right, _, _, _ in bounds)
@@ -478,13 +528,13 @@ def _crossing_jumps(routes, joints):
         bounds = [(top, bottom, left, right, key) for left, right, top, bottom, key in bounds]
     bounds.sort()
     starts = [entry[0] for entry in bounds]
-    crossings = defaultdict(set)
     for index, (_, end, side_start, side_end, key) in enumerate(bounds):
         ax, ay, dx, dy, length = runs[key]
         wire = key[0]
         for other_index in range(index + 1, bisect_right(starts, end, index + 1)):
             _, _, other_start, other_end, other = bounds[other_index]
-            if other_start > side_end or other_end < side_start or wire == other[0]:
+            if (other_start > side_end or other_end < side_start or wire == other[0]
+                    or wire not in moved and other[0] not in moved):
                 continue
             bx, by, ex, ey, other_length = runs[other]
             determinant = dx * ey - dy * ex
@@ -493,7 +543,7 @@ def _crossing_jumps(routes, joints):
             qx, qy = bx - ax, by - ay
             t = (qx * ey - qy * ex) / determinant
             u = (qx * dy - qy * dx) / determinant
-            if not (0 <= t <= 1 and 0 <= u <= 1) or (round(ax + t * dx, 3), round(ay + t * dy, 3)) in joints:
+            if not (0 <= t <= 1 and 0 <= u <= 1):
                 continue
             first_room = min(t, 1 - t) * length > 1e-6
             other_room = min(u, 1 - u) * other_length > 1e-6
@@ -503,20 +553,28 @@ def _crossing_jumps(routes, joints):
                     continue
             elif not other_room and not _crosses_at_bend(routes[other[0]], other[1] + (u > .5), dx, dy):
                 continue
+            place = round(ax + t * dx, 3), round(ay + t * dy, 3)
             # Prefer crossing over on the flatter run. At a bend only the through run has room.
             if (first_room, abs(dx) / length, key) >= (other_room, abs(ex) / other_length, other):
-                crossings[key].add(round(t * length, 8))
+                yield key, round(t * length, 8), place, other[0]
             else:
-                crossings[other].add(round(u * other_length, 8))
+                yield other, round(u * other_length, 8), place, wire
 
-    humps = defaultdict(list)
-    for key, crossed_at in crossings.items():
-        length = runs[key][4]
+
+def _humps(route, hops, joints):
+    """The hops on each run of a wire, as (how far along, radius). Wires that meet at a joint do not cross there, all others do,
+    on one net too."""
+    crossed = defaultdict(set)
+    for index, along, place in hops:
+        if place not in joints:
+            crossed[index].add(along)
+    humps = {}
+    for index, crossed_at in crossed.items():
         centers = sorted(crossed_at)
-        edges = [0, *centers, length]
-        for previous, center, following in zip(edges, centers, edges[2:]):
-            radius = min(6, (center - previous) * .44, (following - center) * .44)
-            humps[key].append((center, radius))
+        (ax, ay), (bx, by) = route[index:index + 2]
+        edges = [0, *centers, hypot(bx - ax, by - ay)]
+        humps[index] = [(center, min(6, (center - previous) * .44, (following - center) * .44))
+                        for previous, center, following in zip(edges, centers, edges[2:])]
     return humps
 
 
@@ -541,40 +599,134 @@ def _draw_crossings(path, bridges, a, b, jumps):
         bridges.quadTo(*control, *end)
 
 
+class WirePaths:
+    """The drawings of all wires. After a change it works out only those that the change reaches, so that a wire follows the
+    pointer in a large circuit as it does in a small one."""
+
+    def __init__(self):
+        self.routes, self.paths, self.bridges, self.junctions = {}, {}, {}, {}
+        self._joints, self._drawn, self._hops, self._partners, self._dots = frozenset(), frozenset(), {}, {}, {}
+
+    def update(self, routes, signatures, positions) -> set:
+        """Take the new routes. Returns the wires whose drawing is another one now."""
+        routes = {wire: tuple(points) for wire, points in routes.items()}
+        before, self.routes = self.routes, routes
+        moved = {wire for wire, points in routes.items() if before.get(wire) != points}
+        gone = before.keys() - routes.keys()
+        junctions = self._find_junctions(signatures, positions, moved)
+        drawn = frozenset(point for points in junctions.values() for point in points)
+        joints = frozenset((round(x, 3), round(y, 3)) for x, y in drawn)
+        redraw = moved | {wire for wire in routes if junctions.get(wire) != self.junctions.get(wire)}
+
+        touched = moved | gone
+        for wire in touched:
+            for other in self._partners.pop(wire, ()):
+                if other not in touched:
+                    self._hops[other] = [hop for hop in self._hops[other] if hop[3] != wire]
+                    self._partners[other].discard(wire)
+                    redraw.add(other)
+            self._hops.pop(wire, None)
+        for (wire, index), along, place, other in _crossings(self._near(moved), moved) if moved else ():
+            self._hops.setdefault(wire, []).append((index, along, place, other))
+            for one, two in ((wire, other), (other, wire)):
+                self._partners.setdefault(one, set()).add(two)
+                self._hops.setdefault(one, [])
+            redraw.update((wire, other))
+        if drawn != self._drawn:
+            places, crossed = drawn ^ self._drawn, joints ^ self._joints
+            redraw.update(wire for wire, points in routes.items() if not places.isdisjoint(points)
+                          or any(hop[2] in crossed for hop in self._hops.get(wire, ())))
+        self.junctions, self._joints, self._drawn = junctions, joints, drawn
+
+        for wire in gone:
+            self.paths.pop(wire, None)
+            self.bridges.pop(wire, None)
+        for wire in redraw:
+            bridges = QPainterPath()
+            humps = _humps(routes[wire], [hop[:3] for hop in self._hops.get(wire, ())], joints)
+            self.paths[wire] = _drawn(routes[wire], humps, drawn, bridges)
+            if humps:
+                self.bridges[wire] = bridges
+            else:
+                self.bridges.pop(wire, None)
+        return redraw
+
+    def _near(self, moved) -> dict:
+        """The routes that can meet one of the moved wires, and these."""
+        if 4 * len(moved) > len(self.routes):
+            return self.routes
+        boxes = [_box(self.routes[wire]) for wire in moved]
+        return {wire: points for wire, points in self.routes.items() if wire in moved or any(
+            _touch(_box(points), box) for box in boxes)}
+
+    def _find_junctions(self, signatures, positions, moved) -> dict:
+        incident = defaultdict(list)
+        for wire, (a, b) in signatures.items():
+            incident[a].append(wire)
+            incident[b].append(wire)
+        known, self._dots = self._dots, {}
+        junctions, marked = defaultdict(list), set()
+        for endpoint, wires in incident.items():
+            if len(wires) < 2:
+                continue
+            if endpoint in positions:
+                if len(wires) >= 3:
+                    junctions[wires[-1]].append(positions[endpoint])
+                    marked.add(positions[endpoint])
+                continue
+            group, dots = known.get(endpoint, (None, None))
+            if group != wires or not moved.isdisjoint(wires):
+                dots = _meetings(self.routes, wires)
+            self._dots[endpoint] = wires, dots
+            for point, owner in dots:
+                if point not in marked:
+                    junctions[owner].append(point)
+                    marked.add(point)
+        return dict(junctions)
+
+
+def _box(points):
+    xs, ys = [x for x, _ in points], [y for _, y in points]
+    return min(xs), min(ys), max(xs), max(ys)
+
+
+def _touch(box, other) -> bool:
+    return box[0] <= other[2] and other[0] <= box[2] and box[1] <= other[3] and other[1] <= box[3]
+
+
+def _drawn(points, humps, joints, bridges) -> QPainterPath:
+    """The path of one wire with its bends and hops. The hops alone go into `bridges`, which is drawn on top."""
+    path = QPainterPath()
+    path.moveTo(*points[0])
+    segments = list(_segments(points))
+    lengths = [hypot(bx - ax, by - ay) for (ax, ay), (bx, by) in segments]
+    skip = False
+    for index, (a, b) in enumerate(segments):
+        if skip:
+            skip = False
+            continue
+        jumps = humps.get(index, ())
+        if jumps:
+            _draw_crossings(path, bridges, a, b, jumps)
+        if index + 1 == len(segments):
+            path.lineTo(*b)
+            break
+        ahead = humps.get(index + 1, ())
+        if (index + 2 < len(segments) and not jumps and not ahead and index + 2 not in humps
+                and joints.isdisjoint((b, points[index + 2]))
+                and _draw_short_jog(path, a, b, points[index + 2], points[index + 3])):
+            skip = True
+            continue
+        # Every bend is round. It takes the room that the hops beside it leave.
+        before = lengths[index] - sum(jumps[-1]) if jumps else lengths[index] / 2
+        after = ahead[0][0] - ahead[0][1] if ahead else lengths[index + 1] / 2
+        if not _draw_corner(path, a, b, points[index + 2], min(CORNER, before, after)):
+            path.lineTo(*b)
+    return path
+
+
 def wire_paths(routes, signatures, positions):
     """Return complete wire paths, junctions and the bridge strokes drawn on top."""
-    junctions = _junctions(routes, signatures, positions)
-    joint_points = {point for points in junctions.values() for point in points}
-    humps = _crossing_jumps(routes, joint_points)
-
-    paths = {}
-    bridges = defaultdict(QPainterPath)
-    for wire, points in routes.items():
-        path = QPainterPath()
-        path.moveTo(*points[0])
-        segments = list(_segments(points))
-        lengths = [hypot(bx - ax, by - ay) for (ax, ay), (bx, by) in segments]
-        skip = False
-        for index, (a, b) in enumerate(segments):
-            if skip:
-                skip = False
-                continue
-            jumps = humps.get((wire, index), ())
-            if jumps:
-                _draw_crossings(path, bridges[wire], a, b, jumps)
-            if index + 1 == len(segments):
-                path.lineTo(*b)
-                break
-            ahead = humps.get((wire, index + 1), ())
-            if (index + 2 < len(segments) and not jumps and not ahead and (wire, index + 2) not in humps
-                    and joint_points.isdisjoint((b, points[index + 2]))
-                    and _draw_short_jog(path, a, b, points[index + 2], points[index + 3])):
-                skip = True
-                continue
-            # Every bend is round. It takes the room that the hops beside it leave.
-            before = lengths[index] - sum(jumps[-1]) if jumps else lengths[index] / 2
-            after = ahead[0][0] - ahead[0][1] if ahead else lengths[index + 1] / 2
-            if not _draw_corner(path, a, b, points[index + 2], min(CORNER, before, after)):
-                path.lineTo(*b)
-        paths[wire] = path
-    return paths, junctions, bridges
+    drawing = WirePaths()
+    drawing.update(routes, signatures, positions)
+    return drawing.paths, drawing.junctions, drawing.bridges

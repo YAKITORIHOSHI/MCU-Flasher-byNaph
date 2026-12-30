@@ -23,6 +23,7 @@ from main.core.file_utils import (_is_mcu_generated_instruction_file, _redirecte
 from main.core.simulator_link import ASSISTANT_FOLDER, ROOT
 from sim.host import WINDOWS
 
+HAND_FIRST = 15  # seconds that a command waits for a person who moves something
 SOURCE = Path(__file__).resolve().parents[1] / "assistant"
 SIM = f"{ASSISTANT_FOLDER}/sim.cmd" if WINDOWS else f"sh {ASSISTANT_FOLDER}/sim"  # how the assistant's shell runs it
 
@@ -88,6 +89,7 @@ class Channel(QObject):
         self._jobs = []  # [name, words, steps, when it came]
         self.busy = False
         self.answered = 0.0  # when the last command was done
+        self._held = None  # since when a person holds something with the mouse
         self._timer = QTimer(self)
         self._timer.setInterval(50)
         self._timer.timeout.connect(self._work)
@@ -127,6 +129,8 @@ class Channel(QObject):
     def _work(self) -> None:
         if self.busy:
             return  # a command opened a question in the window, which the person answers first
+        if self._hand_moves():
+            return
         self.busy = True
         try:
             for job in tuple(self._jobs):
@@ -135,7 +139,17 @@ class Channel(QObject):
         finally:
             self.busy = False
         if not self._jobs:
+            self._held = None
             self._timer.stop()
+
+    def _hand_moves(self) -> bool:
+        """Whether a person moves a part, a wire or the map now. A command in between would make that jerk, or end it."""
+        if QApplication.mouseButtons() == Qt.MouseButton.NoButton:
+            self._held = None
+            return False
+        if self._held is None:
+            self._held = time.monotonic()
+        return time.monotonic() - self._held < HAND_FIRST
 
     def _advance(self, job) -> None:
         name, words, steps, came = job

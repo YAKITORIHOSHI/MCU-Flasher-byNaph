@@ -21,6 +21,7 @@ from PySide6.QtWidgets import (QApplication, QCheckBox, QComboBox, QHBoxLayout, 
 from gui import board_sketches, schematic, theme
 from gui.about import BrandMark, show_about, show_tickets
 from gui.assistant import AssistantPage
+from gui.autosave import SECONDS as AUTOSAVE_SECONDS, AutoSave
 from gui.board_tabs import BoardTabs
 from gui.build_status import BuildCard, BuildNotice
 from gui.canvas_items import DATA_RGB, BoardItem, PartItem
@@ -231,6 +232,7 @@ class MainWindow(FramedWindow, QMainWindow):
         self._following = False
         self._folder_looked.connect(self._folder_was_looked_at)
 
+        self.autosave = AutoSave(self)
         self._build_ui()
         self._saved_schematic = self._circuit_snapshot()
         self._reset_history()
@@ -241,6 +243,7 @@ class MainWindow(FramedWindow, QMainWindow):
 
         self._ui_timer = QTimer(self)
         self._ui_timer.timeout.connect(self._refresh_live)
+        self._ui_timer.timeout.connect(self.autosave.look)
         self._ui_timer.start(60)
         self._frame_timer = QTimer(self)
         self._frame_timer.setTimerType(Qt.TimerType.PreciseTimer)
@@ -1051,12 +1054,16 @@ class MainWindow(FramedWindow, QMainWindow):
         folder = self._saved_folder
         linked = folder is not None and read_project_link(folder.root) is not None
         self._place_mark.setVisible(self._project_open)
-        self._place_mark.setText("Cloud project" if linked else "Local project")
+        self._place_mark.setText("Not saved" if self.autosave.problem else "Cloud project" if linked else "Local project")
         self._place_mark.setIcon(icon("cloud" if linked else "project", self.title_bar.colors()[0], size=16))
         self._place_mark.setToolTip(
+            f"This project could not be saved. {self.autosave.problem}" if self.autosave.problem else
             "This project is linked to its copy in your Cloud. Click to push or pull it." if linked else
             "This project is only on this computer. Click to upload it to your Cloud." if folder is not None else
             "This project is not saved yet. Ctrl+S saves it on this computer.")
+        if folder is not None and self.autosave.at is not None and not self.autosave.problem:
+            self._place_mark.setToolTip(f"{self._place_mark.toolTip()}\nIt saves itself every {AUTOSAVE_SECONDS} seconds, "
+                                        f"last at {time.strftime('%H:%M:%S', self.autosave.at)}.")
 
     def show_cloud(self) -> None:
         """The open project's Cloud. Without a project, or for another one, the project window lists them all."""
@@ -1246,6 +1253,7 @@ class MainWindow(FramedWindow, QMainWindow):
         self._dropped_sketches = {uid: row for uid, row in self._dropped_sketches.items() if row[1] is None}
         self._drop_links()  # an open connection keeps a folder from being renamed on Windows
         self.assistant.leave(wait=True)  # and so does an assistant that works in it
+        self.autosave.finish()
         try:
             self._folder.rename(name, folders)
         except (OSError, ValueError) as exc:
@@ -1671,16 +1679,10 @@ class MainWindow(FramedWindow, QMainWindow):
     def _save_project(self) -> bool:
         self.sketch_panel.editor.sync()
         self._part_card.commit()
+        self.autosave.finish()
         self._check_folder()
         try:
-            for program in self._programs.values():
-                files = program.sketch.files
-                if files.folder is None:
-                    self._settle(program, self._folder.add(files.sketch(), files.origin))
-                else:
-                    files.folder.write(files.sketch())
-                files.mark_tabs()
-            board_sketches.settle_left(self)
+            self._save_code()
             data = self._circuit_snapshot()
             schematic.save(self._folder.circuit, data)
         except (OSError, ValueError, RuntimeError) as exc:
@@ -1693,13 +1695,40 @@ class MainWindow(FramedWindow, QMainWindow):
         if self._saved_folder is not None:
             board_sketches.remember_project(self._folder, self._sketch_files())
             self._saved_schematic = data
+        self.autosave.saved()
         self._update_window_title()
         self.assistant.follow()
         return True
 
+    def _save_code(self, *, quiet=False) -> None:
+        """Save each board's sketch in its folder. ``quiet`` is for a save that nobody asked for: it leaves alone what another
+        app changed, which the person is asked about, and a new board whose language nobody has chosen yet."""
+        settled = False
+        for program in self._programs.values():
+            files = program.sketch.files
+            if files.folder is None:
+                if quiet and program.sketch.unstarted:
+                    continue
+                self._settle(program, self._folder.add(files.sketch(), files.origin))
+                settled = True
+            elif not quiet:
+                files.folder.write(files.sketch())
+            elif files.folder.unsaved(files.sketch()) and not files.folder.changed():
+                files.folder.write(files.sketch())
+            else:
+                continue
+            files.mark_tabs()
+        settled = settled or bool(self._kept_sketches) or any(place is None for _, place in self._dropped_sketches.values())
+        board_sketches.settle_left(self)
+        if quiet and settled:
+            self._sync_links()
+            board_sketches.drop_replaced(self)
+            board_sketches.remember_project(self._folder, self._sketch_files())
+
     def _confirm_project_change(self) -> bool:
         self.sketch_panel.editor.sync()
         self._part_card.commit()
+        self.autosave.finish()
         if not self._unsaved():
             return True
         buttons = QMessageBox.StandardButton
@@ -1757,6 +1786,7 @@ class MainWindow(FramedWindow, QMainWindow):
             left.clear()
         self._active_board = None
         self._install_scene(scene)
+        self.autosave.forget()
         self._drop_ghost_folder()
         self._folder = project.folder
         self._project_open = True
@@ -2666,6 +2696,7 @@ class MainWindow(FramedWindow, QMainWindow):
         if not self._confirm_project_change():
             event.ignore()
             return
+        self.autosave.forget()
         self._drop_links()
         self._ui_timer.stop()
         self._frame_timer.stop()

@@ -199,7 +199,7 @@ class Arranger:
             left, top, *_ = self.boxes[uid]
             now = _box(item)
             item.setPos(self.scene.snap(item.pos() + QPointF(left - now[0], top - now[1])))
-        self.scene._route_wires()
+        self.scene._route_wires(fresh=True)
 
     @staticmethod
     def _other(pair, uid):

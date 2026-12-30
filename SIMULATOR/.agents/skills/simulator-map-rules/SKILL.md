@@ -75,6 +75,7 @@ This is a part of `simulator-user-rules`. The same goes here: only the owner can
 - **Asked:** 2026-12-27, with a picture of the SD card's card, whose fields, path and current were cut off at its right edge: "Not Optimized, work on responsiveness for this."
 - **Where:** `gui/part_card.py::PartCard._room` gives it a share of the map's width, `gui/panels.py::SteadyLabel` never asks for more, and `gui/readouts.py::_path` lets a long path go on in the next line.
 - **Guard:** `selftest/test_wiring.py::check_part_card`, with every kind of part.
+- **Also:** 2026-12-30, with a picture of a capacitor's card whose rows lay on each other: "Bug when AI was running the simulator and they interact with the components". So the card has its height when it opens and follows its rows at once, `gui/part_card.py::PartCard._fit`, and never waits for a timer.
 
 ### The map shows parts without names, values or readings
 

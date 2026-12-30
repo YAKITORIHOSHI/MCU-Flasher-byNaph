@@ -5,6 +5,8 @@ from __future__ import annotations
 import base64
 import json
 import re
+import time
+from contextlib import nullcontext
 from pathlib import Path
 
 from PySide6.QtCore import QIODevice, QPointF, QSaveFile
@@ -112,10 +114,21 @@ def circuit_snapshot(scene: CircuitScene) -> dict:
     }
 
 
-def save(path: Path, data: dict) -> None:
+def _as_text(data: dict, rest: bool) -> str:
+    """The file's text. A thread beside the window rests now and then, or the window would wait for it with every step."""
+    pieces = []
+    for number, piece in enumerate(json.JSONEncoder(ensure_ascii=False, indent=2, allow_nan=False).iterencode(data)):
+        pieces.append(piece)
+        if rest and not number % 500:
+            time.sleep(.001)
+    return "".join(pieces)
+
+
+def save(path: Path, data: dict, *, rest=False, around=nullcontext()) -> None:
+    """Write a project. The old file goes only once the new one is complete, ``around`` that moment."""
     if sum(len(wire["route"]) for wire in data["wires"]) > TRACE_POINT_LIMIT:
         raise ValueError("The schematic has too many wire bends to save.")
-    payload = (json.dumps(data, ensure_ascii=False, indent=2, allow_nan=False) + "\n").encode("utf-8")
+    payload = (_as_text(data, rest) + "\n").encode("utf-8")
     if len(payload) > FILE_LIMIT:
         raise ValueError("The schematic exceeds the 64 MiB file limit.")
     output = QSaveFile(str(path))
@@ -124,8 +137,9 @@ def save(path: Path, data: dict) -> None:
     if output.write(payload) != len(payload):
         output.cancelWriting()
         raise OSError(output.errorString())
-    if not output.commit():
-        raise OSError(output.errorString())
+    with around:
+        if not output.commit():
+            raise OSError(output.errorString())
 
 
 def _point(value) -> tuple[float, float]:
@@ -521,7 +535,9 @@ def restore_circuit(data: dict, *, limit=False) -> CircuitScene:
                 raise ValueError("Invalid board current.")
             scene.boards[uid].own_ma = own_ma
         _read_keys(scene, scene.boards[uid], row.get("keys"))
+    scene.resting = True
     _read_parts(scene, data.get("parts"))
+    scene.resting = False
     drawings = drawings if type(drawings := data.get("drawings", 0)) is int else 0
     if old:  # parts were never in a breadboard's holes before, so none may slip into them now
         for uid in {pin[0] for pin, _hole in _in_holes(scene)}:

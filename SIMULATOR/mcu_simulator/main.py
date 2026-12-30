@@ -138,6 +138,11 @@ def main(argv: list[str] | None = None) -> int:
             project = open_project(path)
         except (OSError, ValueError, RecursionError) as error:
             QMessageBox.warning(None, "Open Project", str(error))
+    recovered = None
+    if project is None and not firmware and board == "uno":
+        from gui.autosave import recover
+        if (recovered := recover()) is not None:
+            project = recovered[0]
     if project is None and not firmware and board == "uno":
         from gui.projects import ProjectPicker
         picker = ProjectPicker()
@@ -149,6 +154,8 @@ def main(argv: list[str] | None = None) -> int:
     from main.qt.responsive import ScreenWatcher
 
     window = MainWindow(initial_firmware=firmware, initial_board=board, project=project)
+    if recovered is not None:
+        window.autosave.adopt(*recovered[1:])
     window._screen_watcher = ScreenWatcher(window)
     window.show()
     window.raise_()
