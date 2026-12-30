@@ -50,6 +50,21 @@ class _Group:
                 if (net := nets.get(pin.key)) is not None:
                     contacts[net].append((column, symbol, pin))
 
+        def sort(wanted):
+            """These stand in the order of the pins that they are wired to. Each took the free place nearest to its own pin."""
+            for column in occupied:
+                row = sorted(columns[column], key=lambda symbol: symbol.position.y())
+                for _ in row:
+                    for index, (above, below) in enumerate(zip(row, row[1:])):
+                        if wanted.get(id(above), 0) > wanted.get(id(below), 0) and id(above) in wanted and id(below) in wanted:
+                            upper, lower = self._half(above), self._half(below)
+                            top, bottom = above.position.y() - upper, below.position.y() + lower
+                            below.position.setY(top + lower)
+                            above.position.setY(bottom - upper)
+                            row[index:index + 2] = below, above
+                occupied[column] = sorted((symbol.position.y() - half, symbol.position.y() + half)
+                                          for symbol in row for half in (self._half(symbol),))
+
         def ties(symbol):
             """The places beside the pins that this symbol is wired to."""
             found = []
@@ -73,6 +88,7 @@ class _Group:
             ready = [(symbol, signals) for symbol, links in tied if (signals := [link for link in links if link[0] not in supply])]
             ready = ready or [(symbol, wired) for symbol, links in tied if (wired := [link for link in links if link[3]])]
             ready = ready or [entry for entry in tied if entry[1]] or tied[:1]
+            wishes = {}
             for symbol, links in sorted(ready, key=lambda entry: median(link[2] for link in entry[1]) if entry[1] else 0):
                 if links:
                     column = Counter(link[1] for link in links).most_common(1)[0][0]
@@ -82,7 +98,9 @@ class _Group:
                 if self.layout.gives(symbol):
                     column = min(-1, *(link[1] for link in links)) if links else -1
                 half = self._half(symbol)
+                wishes[id(symbol)] = wanted
                 register(symbol, *self._free(occupied, column, wanted, half, band), half)
+            sort(wishes)
             placed = {id(symbol) for symbol, _ in ready}
             pending = [symbol for symbol in pending if id(symbol) not in placed]
         self._spread(columns, contacts)
@@ -163,6 +181,8 @@ class _Group:
                 for pin in grounds:
                     edge, point = symbol.terminal(pin)
                     cost += 60 * (point.y() < edge.y())
+                    sign = QRectF(point.x() - SIGN / 2, point.y(), SIGN, 2 * SIGN) if point.x() == edge.x() else QRectF()
+                    cost += 60 * any(sign.intersects(rect) for rect in obstacles)
                 for pin, peers, weight in neighbors:
                     edge, point = symbol.terminal(pin)
                     inward = edge - point

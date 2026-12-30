@@ -73,4 +73,5 @@ This is a part of `simulator-user-rules`. What a part does is in `simulator-part
 - **Asked:** 2026-12-30, with a picture of a case for four: "1.5V AA Battery, this should have an housing and options [...] when they right click on the battery on the simulator they can choose 1 up to 4 batteries [...] but improved with additional feature which is built-in switch."
 - **Where:** `sim/parts/batteries.py::PenlightPart`, `gui/part_items.py::BatteryCaseItem` and `gui/component_art.py::battery_case`.
 - **Guard:** `selftest/test_new_parts.py::test_batteries`.
-- **Ours:** they are in a row, so four give 6 V. A click on the switch works it, also in a run, and a trigger key can. Its pins stay in place when the number changes. A battery of an older project is a case with one.
+- **Also:** 2026-12-30, "I was wondering if we can choose if the batteries arrangement were parallel or series - also do add an triple 1.5V battery as well." So **Batteries** and **Connected in** are lists, in the properties and in the right-click menu.
+- **Ours:** four in series give 6 V, and in parallel 1.5 V for four times the current. In parallel all cells point the same way, between two metal strips. A click on the switch works it, also in a run, and a trigger key can. Its pins stay in place when the number changes. A battery of an older project is a case with one.

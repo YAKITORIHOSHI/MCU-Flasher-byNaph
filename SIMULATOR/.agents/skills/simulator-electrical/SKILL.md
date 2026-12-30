@@ -41,7 +41,7 @@ The hub keeps what it solved, because a sketch repeats the same states all the t
 
 ## Volts, amperes and watts
 
-`sim/metering.py::Currents` measures the running circuit for the Inspector and the multimeter. What a resistor, LED, diode or capacitor carries comes from the solver, and what a module draws from its class. The current through anything without resistance follows from what flows in and out of its nets. A circuit that swings is measured over whole periods, as a mean or, for AC, as RMS. A pin that a sketch switches at least twice in 0.1 s is averaged over its last whole cycles by `sim/pinhub.py::Branch.lately`, and slower changes stay sharp. Parts on different duty cycles share one time grid, `sim/metering.py::Currents._time_grid`.
+`sim/metering.py::Currents` measures the running circuit for the Inspector and the multimeter. What a resistor, LED, diode or capacitor carries comes from the solver, and what a module draws from its class. The current through anything without resistance follows from what flows in and out of its nets. A circuit that swings is measured over whole periods, as a mean or, for AC, as RMS. A pin that a sketch switches at least twice in 0.1 s is averaged over its last whole cycles by `sim/pinhub.py::Branch.lately`, and slower changes stay sharp. What a chip takes is the sum over its supply pins, with what its outputs give, so an L293D shows both of its supplies: `sim/metering.py::Currents._chip`. The window's own copy of the circuit asks the running one for the current of a regulator through `sim/mirror.py::net_amps`. Parts on different duty cycles share one time grid, `sim/metering.py::Currents._time_grid`.
 
 ## Loose inputs
 

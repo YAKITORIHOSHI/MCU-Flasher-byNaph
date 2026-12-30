@@ -684,8 +684,10 @@ def check_cloud_button(app, root: Path) -> None:
         window = MainWindow(project=new_project(board_key="uno"))
         window.show()
         try:
-            mark = window._place_mark
-            assert mark.isVisible() and mark.text() == "Local project" and "not saved" in mark.toolTip()
+            mark = window._cloud_btn  # the owner wants no second button that says where the project is
+            assert not [button for button in window.title_bar.findChildren(QPushButton)]
+            assert "only on this computer" in mark.toolTip() and "not saved" in window._project_btn.toolTip()
+            local = mark.icon().pixmap(16, 16).toImage()
             window._cloud_btn.click()
             dialog = window._project_picker
             panel, wait = dialog.panel, lambda ready: [QTest.qWait(20) for _ in range(200) if not ready()]
@@ -693,6 +695,7 @@ def check_cloud_button(app, root: Path) -> None:
             shown = [button.text() for button in panel.findChildren(QPushButton) if button.isVisible()]
             assert "Upload project" in shown and "All cloud projects…" in shown and "Push changes" not in shown, shown
             assert not panel._sketches.isVisible()
+            assert panel._linked.isVisible() and "Nothing is here yet" in panel._linked.text(), "An empty box tells why it is empty"
             with patch("gui.main_window.SaveProject.ask", return_value=None):
                 panel._upload_btn.click()
                 assert not uploaded, "Nothing is uploaded before the project has a folder"
@@ -701,15 +704,15 @@ def check_cloud_button(app, root: Path) -> None:
             wait(lambda: panel._push_btn.isVisible() and panel._push_btn.isEnabled())
             assert uploaded == [root / "Robot"] and panel._push_btn.isEnabled(), panel._status.text()
             assert not panel._upload_btn.isVisible()
-            assert mark.text() == "Cloud project", "The title bar tells a Cloud project from a local one"
+            assert "linked to its copy" in mark.toolTip() and mark.icon().pixmap(16, 16).toImage() != local, "The Cloud button tells a Cloud project from a local one"
             link = root / "Robot" / LINK_NAME
             kept = link.read_bytes()
             link.unlink()
             window._check_folder()
-            assert mark.text() == "Local project" and "only on this computer" in mark.toolTip()
+            assert "only on this computer" in mark.toolTip() and mark.icon().pixmap(16, 16).toImage() == local
             link.write_bytes(kept)
             window._check_folder()
-            assert mark.text() == "Cloud project"
+            assert "linked to its copy" in mark.toolTip()
             if folder := os.environ.get("MCU_SIM_SHOTS"):
                 window.grab().save(f"{folder}/cloud-window.png")
                 dialog.grab().save(f"{folder}/cloud-dialog.png")

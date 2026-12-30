@@ -308,13 +308,27 @@ class Currents:
             _, volts, amps = next((wave for wave in self._waves_of.get(uid, ()) if wave[0].index == part.LOAD), (None, None, None))
             volts, amps = (volts.mean(), amps.mean()) if volts else (0.0, 0.0)
         elif isinstance(part, LogicIC):
-            volts = part.supply_volts
-            amps = part.load_amps(volts) + sum(max(0.0, self.edge((uid, pin)).mean()) for pin in (*part.terminals(), *part.INNER) if (uid, pin) in self._edges)
+            return self._chip(part)
         elif isinstance(part, PoweredPart):
             volts, amps = self._module(part)
         else:
             return None
         return Reading(volts, amps, volts * amps)
+
+    def _chip(self, part) -> Reading:
+        """What a chip takes in at all of its supply pins, with the volts of the one that gives it the most, such as an L293D's motor supply."""
+        uid, takes = part.id, {pin: 0.0 for pin in ("VCC", "VCC2", "VCCB") if (part.id, pin) in self.hub.term_net}
+        takes["VCC"] = part.load_amps(part.supply_volts)
+        for pin in (*part.terminals(), *part.INNER):
+            if (uid, pin) in self._edges:
+                takes[part.feeds(pin)] += max(0.0, self.edge((uid, pin)).mean())
+        for branch, _, amps in self._waves_of.get(uid, ()):
+            for pin, sign in zip(branch.pins, (1, -1)):
+                if pin in takes:
+                    takes[pin] += sign * amps.mean()
+        volts = {pin: part.supply_volts if pin == "VCC" else self.hub.supply_voltage(uid, pin, implicit=False) for pin in takes}
+        most = max(takes, key=lambda pin: volts[pin] * takes[pin])
+        return Reading(volts[most], sum(takes.values()), sum(volts[pin] * takes[pin] for pin in takes))
 
     def _supply(self, part) -> Reading:
         amps, ac = self.edge(part.id).shown()

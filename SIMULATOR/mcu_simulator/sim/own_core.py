@@ -15,6 +15,7 @@ import sys
 import threading
 import time
 from collections import deque
+from functools import partial
 from pathlib import Path
 
 from . import host, mirror
@@ -264,6 +265,7 @@ class OwnCoreEngine(SimulatorEngine):
         self._sampling.clear()
         self.away = self.live = self.hub.live = True
         self.hub.half_waves = lambda: self.shown.get("waves", {})
+        self.hub.net_amps = partial(mirror.net_amps, self.hub)
         self._link.looked = None  # Stop left the last question without an answer
         self._call("begin", plan)
 
@@ -289,7 +291,8 @@ class OwnCoreEngine(SimulatorEngine):
                 if isinstance(getattr(chip, "image", None), mirror.ShownCard):
                     chip.image = None  # its file is closed already
         self.shown.clear()
-        self.hub.__dict__.pop("half_waves", None)
+        for name in ("half_waves", "net_amps"):
+            self.hub.__dict__.pop(name, None)
         self.hub.part_branches = self._paths
         self.hub._charging, self.hub._charging_nets, self.hub._equations = {}, {}, {}
         super().set_live(False)

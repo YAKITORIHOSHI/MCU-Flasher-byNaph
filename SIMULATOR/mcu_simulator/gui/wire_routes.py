@@ -11,6 +11,7 @@ from typing import NamedTuple
 from PySide6.QtGui import QPainterPath
 
 SPACING = 12
+APART = 6  # two wires of the schematic on one line look like one when their ends are closer than this
 GRID = 5
 PITCH = 3 * GRID  # 2.54 mm: the distance between two pins of a header, an IC or a breadboard
 CROSSING_COST = 8
@@ -110,6 +111,7 @@ def route_wire(first, second, bodies, earlier, *, own=(), pins=(), steps=None, s
     on_lane = _bodies_on_lanes(tuple(bodies))
     # A schematic has room to space its tracks out and to go around instead of across.
     near, crossing_cost = (SPACING - 1, 3 * CROSSING_COST) if separate_tracks else (4, CROSSING_COST)
+    apart = APART if separate_tracks else 0
 
     def segment_block(a, b):
         key = (a, b)
@@ -143,10 +145,10 @@ def route_wire(first, second, bodies, earlier, *, own=(), pins=(), steps=None, s
                 lo, hi = (a[0], b[0]) if a[0] < b[0] else (b[0], a[0])
                 rails, across = horizontal, vertical
             for track, start, end, foreign in _between(rails, coordinate - near, coordinate + near):
-                shared = min(end, hi) - max(start, lo)
+                shared = min(end, hi) - max(start, lo) + (apart if foreign and abs(track - coordinate) < 4 else 0)
                 if shared > 0:
                     crowding += min(shared, OVERLAP_COST) if foreign else shared
-                    if foreign and (track == coordinate or not separate_tracks):
+                    if foreign and (abs(track - coordinate) < 4 or not separate_tracks):
                         overlap += shared
             for track, start, end, foreign in _between(across, lo, hi) if separate_tracks else _within(across, lo, hi):
                 if start < coordinate < end and lo < track < hi:

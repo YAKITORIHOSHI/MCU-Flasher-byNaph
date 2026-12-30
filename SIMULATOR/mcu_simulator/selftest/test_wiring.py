@@ -2149,6 +2149,80 @@ def check_schematic_editing(app) -> None:
         close_fixture(window)
 
 
+def check_schematic_stays_neat(app) -> None:
+    """A hop lies over every line it crosses, a part that moves keeps its wires in shape, and no wire is left on another."""
+    from gui.schematic_routes import crossings, overlaps
+    from gui.schematic_view import CircuitSchematic
+    scene = CircuitScene(board_key="uno")
+    scene._route_wires = lambda *_args, **_kwargs: None
+    for index in range(6):
+        for kind, uid in (("resistor", f"r{index}"), ("led", f"d{index}")):
+            scene.add_part(create_part(kind, uid), QPointF(400 * index, 600 if kind == "led" else 900))
+        for a, b in (((MCU, index + 2), (f"r{index}", "1")), ((f"r{index}", "2"), (f"d{index}", "A")), ((f"d{index}", "K"), (MCU, "GND1"))):
+            assert scene.wire(a, b)
+    diagram = CircuitSchematic(scene, scene.nets())
+    column = sorted((symbol for symbol in diagram.symbols if symbol.uid[0] == "r"), key=lambda symbol: (symbol.position.x(), symbol.position.y()))
+    for left, right in zip(column, column[1:]):
+        assert left.position.x() != right.position.x() or left.uid < right.uid, "They stand in the order of their pins"
+
+    def shapes():
+        return {(net, index): link.points for net, tree in diagram.trees.items() for index, link in enumerate(tree.links)}
+
+    pick = random.Random(4)
+    jumped = steps = 0
+    for _ in range(12):
+        uid = pick.choice([symbol.uid for symbol in diagram.symbols if symbol.uid != MCU])
+        start, state, last = diagram.symbol(uid).position, diagram.state(), None
+        way = pick.randint(-4, 4), pick.randint(-4, 4)
+        for step in range(8):  # as the pointer drags it
+            diagram.restore(state, finish=False)
+            diagram.aligned(uid, start + QPointF(way[0] * step, way[1] * step))
+            diagram.settle((uid,), live=True)
+            now = {key: len(points) for key, points in shapes().items()}
+            jumped += last is not None and now != last
+            steps += last is not None
+            last = now
+        before, near = shapes(), diagram._touching((uid,))
+        diagram.settle((uid,), clear=True)
+        after = shapes()
+        for net in {net for net, _ in before} - near:
+            others = [run for other in near for run in diagram.trees[other].segments()]
+            assert all(before[key] == after[key] for key in before if key[0] == net) or any(
+                crossings(before[key], others) or overlaps(before[key], others) or key not in after for key in before if key[0] == net), "Only a wire in the way moves"
+        assert not [text for text in diagram.problems() if "lie on each other" in text], (uid, diagram.problems())
+    assert jumped <= steps / 8, f"The wires took another shape in {jumped} of {steps} small steps"
+
+    # A wire laid by hand goes with its part and stays as it was laid, until its part brings it onto another wire.
+    net = diagram.pin_nets[("r5", "1")]
+    link = diagram.trees[net].links[0]
+    row = next(row for row, (a, b) in enumerate(zip(link.points, link.points[1:])) if a[0] == b[0])
+    diagram.drag_wire(net, 0, row, (-14, 0))
+    diagram.make_way(net)
+    line = next(a[0] for a, b in diagram.trees[net].segments() if a[0] == b[0])
+    part = diagram.symbol("r5")
+    part.position += QPointF(0, 7)
+    diagram.settle(("r5",), clear=True)
+    assert diagram.trees[net].manual and line in {a[0] for a, b in diagram.trees[net].segments() if a[0] == b[0]}, "Its line stays"
+    aim = next(symbol for symbol in diagram.symbols if symbol.uid == "r0")
+    part.position = aim.position + QPointF(0, 3)
+    diagram.settle(("r5",), clear=True)
+    assert not diagram.trees[net].manual, "On another wire it is laid anew"
+
+    # The line of a pin gets its hop too: it was drawn after the wires once, and hid it.
+    grounded = next(symbol for symbol in diagram.symbols if symbol.uid == "d0")
+    pin = next(pin for pin in grounded.pins if pin.key in diagram.pin_nets)
+    grounded.rotation = 90
+    diagram._measure()
+    (x, top), (_, bottom) = sorted(diagram._stubs[pin.key], key=lambda spot: spot[1])
+    other = next(net for net in diagram.trees if net != diagram.pin_nets[pin.key] and net != diagram._ground)
+    level = (top + bottom) / 2
+    diagram.trees[other].links[0].points = [(x - 60, level), (x + 60, level)]
+    diagram._finish()
+    path = diagram.across[other]
+    spots = [path.elementAt(index) for index in range(path.elementCount())]
+    assert any(abs(spot.x - x) < 5 and spot.y < level - 1 for spot in spots), "No hop over the line of a pin"
+
+
 def check_open_map(app) -> None:
     """The circuit and the schematic are open maps: no scrollbars, no edge, and Fit brings everything back."""
     window = ghost_window()
@@ -2295,6 +2369,7 @@ def check_title_bar(app) -> None:
         bar = window.title_bar
         assert bar.isVisible() and list(bar.buttons) == ["minimize", "maximize", "close"]
         assert bar.mapTo(window, QPoint()).y() == 0 and bar.width() == window.width()
+        assert not bar._icon_room and window._brand_icon.isVisible() and not window.windowIcon().isNull(), "One logo, in the toolbar"
         bar.buttons["maximize"].click()
         app.processEvents()
         assert window.isMaximized()
@@ -2305,6 +2380,32 @@ def check_title_bar(app) -> None:
         dialog.show()
         assert dialog.title_bar.isVisible() and list(dialog.title_bar.buttons) == ["close"]
         dialog.close()
+    finally:
+        close_fixture(window)
+
+
+def check_empty_places(app) -> None:
+    """A page, a list or a map with nothing in it says so, and tells what puts something there."""
+    from gui.projects import new_project
+
+    window = ghost_window()
+    try:
+        window._replace_project(new_project())
+        notes = window._no_circuit, window._no_drawing, window._no_values
+        app.processEvents()
+        assert all(note.isVisibleTo(note.parentWidget()) and "Nothing is here yet" in note.text() for note in notes)
+        assert window._no_circuit.geometry().center() == window.view.rect().center()
+        window.resize(window.width() + 60, window.height())
+        app.processEvents()
+        assert window._no_circuit.geometry().center() == window.view.rect().center(), "It stays in the middle"
+        window._add_part("text", QPointF(100, 100))
+        assert not window._no_circuit.isVisibleTo(window.view) and window._no_values.isVisibleTo(window._inspector_page), "Words have no values"
+        window._add_part("led", QPointF(300, 100))
+        assert not any(note.isVisibleTo(note.parentWidget()) for note in notes)
+        window.palette.search.setText("no such part")
+        assert window.palette.nothing.isVisibleTo(window.palette.cards)
+        window.palette.search.clear()
+        assert not window.palette.nothing.isVisibleTo(window.palette.cards)
     finally:
         close_fixture(window)
 
@@ -2942,6 +3043,9 @@ def check_new_instruments(app) -> None:
         window._set_properties(relays.part.id, {"channels": 9})
         spots = {(pad.pos.x(), pad.pos.y()) for pad in relays.pads()}
         assert len(spots) == 2 + 9 * 4 and all(x % 5 == y % 5 == 0 for x, y in spots), "Each contact has its own place on the grid"
+        assert {y for x, y in spots if x > 5} == {5, 295}, "The ninth relay begins a second row"
+        window._set_properties(relays.part.id, {"channels": 10})
+        assert len(relays.pads()) == 2 + 10 * 4, "The board keeps its size and still gets the contacts of the tenth"
     finally:
         close_fixture(window)
 
@@ -4417,6 +4521,11 @@ def check_drawing(app) -> None:
         view.centerOn(0, -900)
         window._pick_part("drawing")
         assert tools.isVisible() and view.drawing is tools and not drawings(), "Nothing is on the map before the first stroke"
+        assert tools.geometry().bottom() == view.height() - 9 and abs(tools.geometry().center().x() - view.rect().center().x()) <= 1, "At the bottom"
+        tools.move(0, 0)
+        tools.end()
+        window._pick_part("drawing")
+        assert tools.geometry().bottom() == view.height() - 9, "It always starts there, wherever a person left it"
         assert not tools.undo.isEnabled() and not tools.redo.isEnabled()
         paper = color_at(30, -900)
         tools.ink(QColor("#1166dd"))
@@ -5255,7 +5364,7 @@ CHECKS = (
     check_every_part_is_kept, check_schematic_file,
     check_schematic_view, check_schematic_landscape,
     check_schematic_editing,
-    check_title_bar,
+    check_title_bar, check_empty_places, check_schematic_stays_neat,
     check_panel_tabs,
     check_open_map,
     check_power_and_pins,

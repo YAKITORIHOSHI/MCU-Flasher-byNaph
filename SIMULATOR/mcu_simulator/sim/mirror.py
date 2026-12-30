@@ -103,6 +103,13 @@ class ShownPath(Branch):
         self._means = means
 
 
+def net_amps(hub, net) -> float:
+    """`PinHub.net_amps` from the paths that the window has, whose nets are numbers."""
+    if net.source is None or net.shorted:
+        return 0.0
+    return sum(path.means[1] * ((path.a == net.nid) - (path.b == net.nid)) for paths in hub.part_branches.values() for path in paths)
+
+
 class Watcher:
     """Makes the frames, in the circuit's process."""
 

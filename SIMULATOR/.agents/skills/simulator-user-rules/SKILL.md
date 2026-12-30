@@ -159,7 +159,7 @@ Here are the rules about building, running and projects. The others have their o
 - **Asked:** 2026-12-30, "add auto-save every 10 seconds and when adding this might affect AI editing the simulator so make sure it auto save and AI placing some components won't collide and make the app freeze or such. This auto-save timer is default and cannot be turned off."
 - **Where:** `gui/autosave.py::AutoSave`, with `gui/main_window.py::MainWindow._save_code` and `gui/sketch_project.py::ProjectFolder.replacing`.
 - **Guard:** `selftest/test_autosave.py`.
-- **Ours:** there is no switch for it. It waits while the mouse holds something, while a question is open and while an assistant tries places for the parts. The title bar says when the last save was, or **Not saved** and why. A project that was never saved gets no folder by itself: a copy waits in the app's cache, the project still asks at the end, and the next start offers the copy after a crash.
+- **Ours:** there is no switch for it. It waits while the mouse holds something, while a question is open and while an assistant tries places for the parts. The hint of the Project button says when the last save was, or why it failed, and then the title says **(not saved)** too. A project that was never saved gets no folder by itself: a copy waits in the app's cache, the project still asks at the end, and the next start offers the copy after a crash.
 
 ## Ideas the owner dropped
 
@@ -167,12 +167,13 @@ Do not bring these back unless the owner asks.
 
 - Tabs for each MCU inside the Sketch tab. Called off on 2026-12-22 and replaced by the board tabs under MCU.
 
-### The title bar tells a Cloud project from a local one
+### The Cloud button tells a Cloud project from a local one
 
 - **Asked:** 2026-12-30, "For Cloud Simulator Sketch Project, add a cloud icon so user will know if they are currently working on a local or cloud project."
 - **Where:** `gui/main_window.py::MainWindow._show_place`. A project is in the Cloud when its folder has the link that an upload or a download leaves.
 - **Guard:** `selftest/test_projects.py::check_cloud_button`.
-- **Ours:** a cloud with "Cloud project", or a folder with "Local project". A click opens the Cloud button's window.
+- **Also:** 2026-12-30, with a picture of the "Local project" button in the title bar: "We already have Project and Cloud Button, why do we even need that Local Project button?" So there is no button for it, and none comes back.
+- **Ours:** the cloud of the Cloud button has a check mark when the project is linked, and an arrow when it is only on this computer. Its hint says the same in words.
 
 ### F keys run the circuit
 

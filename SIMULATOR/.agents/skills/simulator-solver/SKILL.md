@@ -77,6 +77,7 @@ Say so when somebody asks how exact it is.
 
 - **Outputs of boards and logic ICs** hold their voltage whatever they give. A real pin has about 25 Ω and a 74HC output about 40 Ω, so an LED at one takes up to a tenth less in reality. Too much current gives a warning and then burns, see `simulator-electrical`.
 - **Inputs** have no diode to the supply. A signal above it warns and does not feed the chip backward. An Uno's inputs switch at one voltage, 2.2 V, and have no gap between LOW and HIGH.
+- **The TXS0108E** is `sim/parts/integrated.py::TranslatorIC`. Each side is held HIGH through 4 kΩ and LOW through 400 Ω, so a load below 50 kΩ to GND pulls a HIGH down, as the data sheet warns. Its short push at each edge is left out.
 - **Chips have no delay.** A comparator, a 555 and a gate answer at once. Nobody adds up the current of all outputs of a chip against the limit of its supply pins.
 - **PWM at a comparator's input** counts as two states of the timer, and a filtered one as its average.
 - **78xx regulators** lose a fixed voltage at least, and let no ripple through.

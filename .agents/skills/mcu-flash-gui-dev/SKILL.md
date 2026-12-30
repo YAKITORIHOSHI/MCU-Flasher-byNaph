@@ -109,7 +109,8 @@ Simulator windows undecorated and make it app design aligned one for it respecti
 one place for Main and the Simulator:
 - A main window is `class X(FramedWindow, QMainWindow)`: `self.setMenuWidget(frame_window(self, TitleBar(self)))` before it
   first shows, and `self.finish_frame()` as the last line of its `paintEvent`. `TitleBar.add(widget)` puts a control of the
-  window beside its icon (Main's **Flavour** menu). `GlassWorkspace` leaves the scene to a window that has a `title_bar`.
+  window on its left (Main's **Flavour** menu). A window with the app's logo in its toolbar passes `icon=False`, so the logo
+  is there once (owner, December 30: "redundant image for all APPS"). `GlassWorkspace` leaves the scene to a window that has a `title_bar`.
 - A dialog is `class X(FramedDialog, QDialog)` (`GlassDialog`, `PortalDialog` and `SheetDialog` already are). The bar comes
   in `setVisible(True)`, as the layout's menu bar, and the dialog grows by `DIALOG_BAR` so its content keeps its room: a
   window that sets its own size later (`secret_keys_window._bar`) must add it. A `FramelessWindowHint` dialog is left alone.

@@ -9,6 +9,7 @@ from PySide6.QtWidgets import (QComboBox, QLabel, QLineEdit, QListView, QListWid
 
 from gui import look, theme
 from gui.canvas_items import BoardItem, make_part_item
+from gui.panels import EmptyNote
 from sim.esp32 import ESP_BOARDS
 from sim.parts import CATALOG, create_part
 from sim.parts.analog import ANALOG_MODELS, REGULATORS
@@ -235,6 +236,7 @@ class ComponentLibrary(QWidget):
         self.cards.itemActivated.connect(self._pick)
         self.cards.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         layout.addWidget(self.cards, 1)
+        self.nothing = EmptyNote(self.cards, "Nothing matches. Try another word, or another category.")
         self.hint = QLabel(self)
         self.hint.setProperty("simRole", "muted")
         self.hint.setWordWrap(True)
@@ -272,6 +274,7 @@ class ComponentLibrary(QWidget):
                 QListWidgetItem(category, self.cards).setFlags(Qt.ItemFlag.NoItemFlags)
             for kind in found:
                 QListWidgetItem(names[kind], self.cards).setData(Qt.ItemDataRole.UserRole, kind)
+        self.nothing.setVisible(not self.cards.count())
         self.update_availability(self._can_place)
 
     def update_availability(self, can_place):

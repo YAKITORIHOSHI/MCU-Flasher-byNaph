@@ -34,7 +34,8 @@ description: The window of MCU Simulator. Covers the layout, MCU, Components and
 | The card of the chosen part, on the map | `gui/part_card.py::PartCard` |
 | The save every ten seconds, see `simulator-projects` | `gui/autosave.py::AutoSave` |
 | The tools that float over the map while a person draws | `gui/drawing_tools.py::DrawingTools` |
-| Cloud project or Local project, in the title bar | `gui/main_window.py::MainWindow._show_place` |
+| Linked to the Cloud or not, and when it was saved, on the Cloud and Project buttons | `gui/main_window.py::MainWindow._show_place` |
+| The text in an empty page, list or map | `gui/panels.py::EmptyNote` |
 | The keys of the keyboard that work buttons and switches | `gui/trigger_keys.py::TriggerKeys` |
 | Pins page | `gui/pins_panel.py::PinsPanel` |
 | How each build went, on the map's lower left, and the window after a failed one | `gui/build_status.py::BuildCard`, `gui/build_status.py::BuildNotice` |

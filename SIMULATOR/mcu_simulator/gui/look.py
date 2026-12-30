@@ -477,8 +477,6 @@ QTabWidget#workspace-tabs QTabWidget#sim-board-pages QTabBar#sim-file-tabs::tab:
 /* ── The map, its cards, the library and the table ── */
 QGraphicsView#sim-canvas {{ background: transparent; border: none; }}
 QWidget#sim-schematic QPushButton[wiringZoom="true"], QGraphicsView#sim-canvas QPushButton[wiringZoom="true"] {{ padding: 2px; }}
-QPushButton#sim-project-place {{ background: transparent; color: {text}; border: none; border-radius: 7px; padding: 3px 8px; font-weight: 500; }}
-QPushButton#sim-project-place:hover {{ background: {t['glass_highlight']}; }}
 QWidget#sim-drawing-tools QPushButton:checked {{ border: 2px solid {palette.ACCENT[mode()]}; }}
 QWidget#sim-part-card QGroupBox {{ background: transparent; border: none; }}
 QToolButton#sim-build-close {{ background: transparent; border: none; border-radius: 6px; padding: 0; }}

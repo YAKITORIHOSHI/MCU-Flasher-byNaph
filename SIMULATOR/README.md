@@ -55,8 +55,8 @@ Two Boards/
 
 - **New** creates a project with an empty circuit. **Ghost Sketch** is a temporary one, and saving it asks for a folder.
 - **Existing** opens a project, or a sketch in any of the languages below, which is copied into a new project. **Recent** and **Open windows** go back to a project. **Cloud** has two sections: your simulator projects, with every board's sketch, and the sketches of your MCU Flasher account.
-- The title bar shows whether the open project is a **Cloud project** or a **Local project**. **Cloud** in the top bar is about the open project: upload it once, then push your changes, pull newer ones or go back to an older version. Downloaded projects are in `Cloud/SIMULATOR`, and MCU Flasher's sketches in `Cloud/MCU`.
-- Saving a new project starts in your Documents folder. From then on the project saves itself every ten seconds, with the code of every board, also while the AI works on it. Point at **Local project** or **Cloud project** in the title bar to see when that last happened. If it says **Not saved**, the same place tells you why.
+- **Cloud** in the top bar is about the open project. Its cloud has a check mark when the project is linked to a copy there, and an arrow when it is only on this computer: upload it once, then push your changes, pull newer ones or go back to an older version. Downloaded projects are in `Cloud/SIMULATOR`, and MCU Flasher's sketches in `Cloud/MCU`.
+- Saving a new project starts in your Documents folder. From then on the project saves itself every ten seconds, with the code of every board, also while the AI works on it. Point at **Project** to see when that last happened. If the title says **(not saved)**, the same place tells you why.
 - A project that you never saved has no folder yet, so closing it still asks. Should the Simulator or the computer stop before that, the next start offers the project again.
 - When you delete a board, the Simulator asks whether to keep its sketch. A kept one stays in the menu above the code, for another board.
 - The menu above the code chooses the sketch of the board: one from this project, a new one, or **Add a sketch project…** for a copy of any other sketch. The original stays as it is.
@@ -210,11 +210,11 @@ You see each step on the circuit, and **Undo** takes back what it changed there.
 | **Relay SPDT** and **DPDT** without a module | `COIL1`, `COIL2`, `COM`, `NC`, `NO`, twice for the DPDT | The coil needs a transistor and a diode. | The lever on its case shows which way the contact lies. |
 | **Inductor** | `1`, `2` | In series to smooth a current | Set inductance, unit and current rating in **Properties**. It looks like what one buys for these values. Switched off without a diode, it makes a high voltage. |
 | **Transformer** | `1`, `2` (primary), `3`, `CT`, `4` (secondary) | An **AC supply** → `1` and `2`, the load, or a rectifier, at `3` and `4` | Choose the type (step-down, step-up, isolation, center tap, autotransformer), the core and both voltages in **Properties**. It passes only what changes: a battery heats it until it burns. |
-| **1.5 V AA battery** | `V+`, `GND` | Anywhere | A case with a switch. Right-click it for 1 to 4 batteries, 1.5 to 6 V. |
+| **1.5 V AA battery** | `V+`, `GND` | Anywhere | A case with a switch. Right-click it for 1 to 4 batteries, in series for up to 6 V or in parallel for more current at 1.5 V. |
 | **Light bulb** | `1`, `2` | Across a supply of its voltage | It glows as its filament gets hot, and burns out from too much voltage. |
 | **NeoPixel**, rings of 12, 16 and 24, strips of 4 to 20 | `DIN`, `VCC`, `GND`, `DOUT` | A pin → 330 Ω → `DIN`, `VCC` → 5 V. `DOUT` → the `DIN` of the next one | Works with Adafruit NeoPixel and FastLED, on the Uno and every ESP32 board. |
 | **DIP switches**: DPST, 4 × SPST, 6 × SPST | `A1`, `B1` and so on | `A` → GND, `B` → a pin with a pull-up | A click on a lever moves it, also while the circuit runs. |
-| **Relay**, **Relay board** with 4 to 16 channels | `VCC`, `GND`, `IN`, `COM`, `NO`, `NC` | `IN` → a pin, `VCC` → 5 V, the load through `COM` and `NO` | Set the number of channels, and whether HIGH or LOW switches them on, in **Properties**. The red light shows the supply, and each green one a coil that is on. |
+| **Relay**, **Relay board** with 2 to 16 channels | `VCC`, `GND`, `IN`, `COM`, `NO`, `NC` | `IN` → a pin, `VCC` → 5 V, the load through `COM` and `NO` | Set the number of channels, and whether HIGH or LOW switches them on, in **Properties**. The red light shows the supply, and each green one a coil that is on. |
 | **Slide switch** | `1`, `C`, `2` | `C` → a pin, `1` → GND, `2` → 5 V | Click it to move its slider. |
 | **8-pin header** | `1`–`8` | In a breadboard, for wires | |
 | **Photoresistor**, **Flex sensor**, **Force sensor** | `1`, `2` | With a resistor as a divider: 5 V → sensor → an analog pin → 10 kΩ → GND | Drag the slider that shows beside the chosen sensor. |

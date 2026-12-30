@@ -195,7 +195,7 @@ class DrawingTools(_Sheet, QWidget):
             self._view.drawing = self
             self.dress()
             self.adjustSize()
-            self.move((self._view.width() - self.width()) // 2, EDGE)
+            self.move((self._view.width() - self.width()) // 2, max(EDGE, self._view.height() - self.height() - EDGE))  # the drawing is above it
         self.take(self.tool if self.tool != "eraser" else "pen")
         self._show_steps()
         self.show()

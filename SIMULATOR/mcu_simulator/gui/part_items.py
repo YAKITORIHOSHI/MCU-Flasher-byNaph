@@ -473,33 +473,44 @@ class SlideSwitchItem(ModuleItem):
             painter.drawLine(QPointF(left + x, 9), QPointF(left + x, 22))
 
 
-class BatteryCaseItem(PrintedItem):
-    """A case for one to four cells. A right click offers how many, and a click on its switch turns it on or off."""
+class Resizing:
+    """A picture whose size and pins follow from a property. Its first pin stays where it is, with its wires."""
+
+    def __init__(self, part):
+        super().__init__(part)
+        self._shape = part.SIZE, len(self._pads)
+
+    def refresh(self):
+        shape = (wide, high), _ = self.part.SIZE, len(self.part.terminals())
+        if shape != self._shape:
+            pin = self.mapToScene(self._pads[0].pos)
+            self.prepareGeometryChange()
+            self._shape = shape
+            self._layout_pads()
+            self._straight = [pad.pos for pad in self._pads]
+            self.setTransformOriginPoint(snap(wide / 2), snap(high / 2))
+            self.moveBy(*(pin - self.mapToScene(self._pads[0].pos)).toTuple())
+            self._bend_legs()
+            if self.scene() is not None:
+                self.scene().pins_changed(self)
+        super().refresh()
+
+
+class BatteryCaseItem(Resizing, PrintedItem):
+    """A case for one to four cells. A right click offers how many and how they are joined, and a click on its switch turns it on or off."""
     PLUGS = False
-    LOOKS = "cells", "enabled"
+    LOOKS = "cells", "joined", "enabled"
 
     def _layout_pads(self):
         middle = self.part.SIZE[0] // 2
         self._pads = [Pad(name, QPointF(middle + x, 5), info["label"]) for (name, info), x in zip(self.part.terminals().items(), (15, -15))]
 
     def art(self):
-        return component_art.battery_case(self.part.count, self.part.is_on)
-
-    def refresh(self):
-        if self._pads[0].pos.x() != self.part.SIZE[0] // 2 + 15:  # another number of cells
-            pin = self.mapToScene(self._pads[0].pos)
-            self.prepareGeometryChange()
-            self._layout_pads()
-            self._straight = [pad.pos for pad in self._pads]
-            self.setTransformOriginPoint(snap(self.part.SIZE[0] / 2), snap(self.part.SIZE[1] / 2))
-            self.moveBy(*(pin - self.mapToScene(self._pads[0].pos)).toTuple())  # it grows to both sides, and its wires stay where they are
-            self._bend_legs()
-            if self.scene() is not None:
-                self.scene().pins_changed(self)
-        super().refresh()
+        return component_art.battery_case(self.part.count, self.part.is_on, self.part.parallel)
 
     def menu_settings(self):
-        return {f"{number} {'battery' if number == 1 else 'batteries'}": ("cells", number) for number in range(1, 5)}
+        joined = {f"In {way}, {volts:g} V": ("joined", way) for way, volts in (("series", 1.5 * self.part.count), ("parallel", 1.5))}
+        return {f"{number} {'battery' if number == 1 else 'batteries'}": ("cells", number) for number in range(1, 5)} | (joined if self.part.count > 1 else {})
 
     def click_settings(self, local):
         return self.flip("enabled") if QRectF(self.part.SIZE[0] / 2 - 22, 312, 44, 23).contains(local) else {}
@@ -624,38 +635,27 @@ class RelayItem(LooseItem):
         _led(painter, QPointF(180, 90), RELAY_ON, bool(state["on"]))
 
 
-class RelayBoardItem(LooseItem):
+class RelayBoardItem(Resizing, LooseItem):
     """A picture of the board, one for each input and each channel, and the words upright over them."""
     LOOKS = "channels",
     WIDE = 70
 
     def _slot(self, number) -> tuple[float, bool]:
         """Where a channel starts, counted from 0, and whether it is in the upper row."""
-        half = -(-self.part.count // 2)
-        return 65 + self.WIDE * (number % half), number < half
+        return 65 + self.WIDE * (number % self.part.ROW), number < self.part.ROW
 
     def _layout_pads(self):
-        names, spots = self.part.names, row(5, 0, "VCC", "GND", *(f"IN{name}" for name in self.part.names))
-        spots = {name: (5, 20 + x - 5) for name, (x, _) in spots.items()}
-        for number, name in enumerate(names):
+        high = self.part.SIZE[1]
+        spots = {name: (5, 20 + 15 * place) for place, name in enumerate(("VCC", "GND", *(f"IN{name}" for name in self.part.names)))}
+        for number, name in enumerate(self.part.names):
             x, upper = self._slot(number)
             for place, contact in enumerate(("NO", "COM", "NC") if upper else ("NC", "COM", "NO")):
-                spots[contact + name] = x + 15 + 20 * place, 5 if upper else 295
+                spots[contact + name] = x + 15 + 20 * place, 5 if upper else high - 5
         self._pads = [Pad(name, QPointF(*spots[name]), info["label"]) for name, info in self.part.terminals().items()]
-
-    def refresh(self):
-        if len(self._pads) != len(self.part.terminals()):  # another number of channels
-            self.prepareGeometryChange()
-            self._layout_pads()
-            self._straight = [pad.pos for pad in self._pads]
-            self._bend_legs()
-            if self.scene() is not None:
-                self.scene().pins_changed(self)
-        super().refresh()
 
     def draw_body(self, painter, rect):
         state, (wide, high) = self.part.state(), self.part.SIZE
-        _draw_svg(painter, stretched("RELAYS/board.svg", wide - 210), QRectF(0, 0, wide, high))
+        _draw_svg(painter, stretched("RELAYS/board.svg", wide - 210, high - 300), QRectF(0, 0, wide, high))
         for name, spot in self._pads_at_rest():
             if name.startswith(("VCC", "GND", "IN")):
                 _draw_svg(painter, _component_svg("RELAYS/input.svg"), QRectF(spot.x() - 6, spot.y() - 7.5, 12, 15))

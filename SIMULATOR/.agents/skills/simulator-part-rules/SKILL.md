@@ -149,6 +149,7 @@ This is a part of `simulator-user-rules`. How parts look is in `simulator-look-r
 - **Asked:** 2026-12-26, with a picture: "Add these DC Motor, Hobby Gearmotor, Photoresistor(the sliding should be present when only slected too). Also improved the design." Then: "Add the 3 Pin Ultrasonic Sensor too" and "MORE: Add Slide Switch, 7-Segment Hex Display and 7-Segment Clock Display, 9v & 1.5v & a Coin Cell 3V battery, IR Sensor and IR Remote, Flex and Force Sensor, 8-Pin Header, Gas Sensor, and a Relay Module & 4 to 16 Relay Channel(Confugurable)."
 - **Where:** `sim/parts/motors.py`, `sim/parts/sensors.py`, `sim/parts/segments.py`, `sim/parts/batteries.py`, `sim/parts/infrared.py`, `sim/parts/basic.py` and `gui/part_items.py`.
 - **Guard:** `selftest/test_new_parts.py::main`, and `selftest/test_wiring.py::check_new_instruments` for the relay board's channels.
+- **Also:** 2026-12-30, "For relay, the drop down must be starting from 2 up to 16 and instead of 2 rows we should follow the actual real-life with max 8 rows before having the second row." So **Channels** is a list, `sim/parts/motors.py::RelayBoardPart` puts up to eight relays into one row, and the ninth begins a second one.
 - **Ours:** the pictures of other simulators only say what is meant. Every drawing is our own. The hex display is one digit with a pin for each segment, and the sketch or a decoder gives it 0 to F.
 
 ### Every relay shows its lights, and says what they are

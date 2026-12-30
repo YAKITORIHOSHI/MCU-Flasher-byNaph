@@ -1303,7 +1303,8 @@ class CloudSketchPanel(QWidget):
             self._linked.setText(f"This {self._noun} is linked to another cloud account.\n"
                                  "Sign in with that account to push or pull it.")
         else:
-            self._linked.setText(f"This is a local {self._noun}.\nUpload it to save it in your cloud.")
+            self._linked.setText((f"This is a local {self._noun}." if self._active_root() else "Nothing is here yet.")
+                                 + f"\nUpload {'it' if self._active_root() else f'this {self._noun}'} to save it in your cloud.")
         self._update_controls()
         self._fit_centered_content()
 
@@ -1383,7 +1384,7 @@ class CloudSketchPanel(QWidget):
         # revision and ETag before any transfer, and reports a sketch that is gone.
         linked_account = bool(self._own_link(self._state))
         root = bool(self._active_root())
-        self._linked_section.setVisible(authenticated and root and (linked_account or self._this_sketch))
+        self._linked_section.setVisible(authenticated and (root and linked_account or self._this_sketch))
         self._linked_actions.setVisible(authenticated and root and linked_account)
         if self._this_sketch:
             self._upload_btn.setVisible(not linked_account)

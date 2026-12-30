@@ -92,7 +92,7 @@ built, tell them first.
   `running_ma` and `stall_ma` change that. PWM sets the speed. Give them a supply of their own.
 - `relay`: `VCC` to 5 V, `IN` to a pin. HIGH switches it on, or LOW with `trigger=LOW`. The load goes through `COM` and `NO`. It takes 76 mA while it is on (`coil_ma` and `led_ma`) and nothing while off, which the
   5V pin gives and an I/O pin does not.
-- `relay-board`: `channels` is 4 to 16, with `IN1`, `COM1`, `NO1`, `NC1` and so on. LOW switches one on, so set the pins HIGH before `pinMode(PIN, OUTPUT)`.
+- `relay-board`: `channels` is 2 to 16, with `IN1`, `COM1`, `NO1`, `NC1` and so on. LOW switches one on, so set the pins HIGH before `pinMode(PIN, OUTPUT)`.
   More than four coils need a 5 V supply of their own.
 
 ## Sensors, displays and servos
@@ -166,7 +166,7 @@ built, tell them first.
   goes from VCC through 220 Ω to the pin, and LOW lights it. Write a 1 to a pin before you read it.
 - `lm7805`, `ld1117v33`: 7 to 25 V and 4.5 to 12 V at the input, 100 nF at input and output, and 10 µF at the output of the LD1117V33. What they lose
   becomes heat: 9 V to 5 V at 0.5 A is 2 W, which needs a heat sink, and without one it rests when it gets too hot.
-- `ic-txs0108e`: 3.3 V on `VCC` (VCCA), 5 V on `VCCB`, and OE (10) to VCCA. It works in both directions.
+- `ic-txs0108e`: 3.3 V on `VCC` (VCCA), 5 V on `VCCB`, and OE (10) to VCCA. It works in both directions by itself. Its outputs are weak: 4 kΩ hold a HIGH, so give it no LED and no resistor to GND below 50 kΩ.
 
 - `l7806`, `l7809`, `l7812`, `l7815`, `l7824`: like the LM7805, for 6, 9, 12, 15 and 24 V. The input is at least 2 V higher, and at most 35 V, or 40 V for the L7824.
 - `lm317`: 240 Ω from `OUT` to `ADJ`, and R from `ADJ` to GND, for 1.25 × (1 + R / 240) V: 720 Ω gives 5 V. The input is 3 V higher, up to 40 V.
@@ -174,7 +174,7 @@ built, tell them first.
 ## Supplies and meters
 
 - `battery-9v`: 0.5 A at most, so no motors or servos. It feeds an Uno at VIN.
-- `battery-aa`: a case with `cells`, 1 to 4 of 1.5 V in a row, and a switch, `enabled`. Four give 6 V.
+- `battery-aa`: a case with `cells`, 1 to 4 of 1.5 V, and a switch, `enabled`. `joined` is `series`, where four give 6 V, or `parallel`, where they give 1.5 V for up to four times the current.
 - `battery-cr2032`: 3 V. Batteries in a row, plus to minus, add up. A coin cell gives only some mA: one LED, but no board and no motor.
 - `function-generator`: `V~` and `GND`, up to 100 mA. `offset` is the middle and `amplitude` the whole height, so 5 and 2.5 give 0 to 5 V for a pin. Never
   let it go below 0 V at a pin.

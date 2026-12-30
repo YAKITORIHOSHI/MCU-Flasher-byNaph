@@ -84,9 +84,11 @@ class CaptionButton(QAbstractButton):
 
 
 class TitleBar(QWidget):
-    """Icon, title, whatever the window puts beside them, and its buttons. The rest of it moves the window."""
+    """Icon, title, whatever the window puts beside them, and its buttons. The rest of it moves the window.
 
-    def __init__(self, window, *, buttons=("minimize", "maximize", "close"), height=WINDOW_BAR, colors=None):
+    ``icon=False`` is for a window whose toolbar has the app's logo right below the bar."""
+
+    def __init__(self, window, *, buttons=("minimize", "maximize", "close"), height=WINDOW_BAR, colors=None, icon=True):
         super().__init__(window)
         self.setObjectName("window-title-bar")
         self.setFixedHeight(height)
@@ -96,7 +98,7 @@ class TitleBar(QWidget):
         row = self.row = QHBoxLayout(self)
         row.setContentsMargins(12, 0, 5, 0)
         row.setSpacing(0)
-        self._icon_room = 26 if not window.windowIcon().isNull() or height == WINDOW_BAR else 0
+        self._icon_room = 26 if icon and (not window.windowIcon().isNull() or height == WINDOW_BAR) else 0
         row.addSpacing(self._icon_room)
         self._slot = QHBoxLayout()
         self._slot.setContentsMargins(0, 0, 0, 0)

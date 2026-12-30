@@ -14,11 +14,11 @@ from .integrated import REACH, ICModel, LogicIC
 ANALOG_MODELS = (
     ICModel("TIMER_NE555", "555 timer", tuple("GND TRIG OUT RESET CTRL THRES DISCH VCC".split()), "timer",
             ((2, 3, 4, 5, 6, 7),), supply_range=(4.5, 18.0), burns=18.0, most_amps=.2,
-            own=(-.0005, .0007)),
+            own=(-.0005, .0007 - 1 / 15_000)),  # its three resistors take the rest of what its data sheet says
     ICModel("TIMER_NE556", "556 dual timer", tuple("1DISCH 1THRES 1CTRL 1RESET 1OUT 1TRIG GND 2TRIG 2OUT 2RESET 2CTRL "
                                                    "2THRES 2DISCH VCC".split()), "timer",
             ((6, 5, 4, 3, 2, 1), (8, 9, 10, 11, 12, 13)), supply_range=(4.5, 18.0), burns=18.0, most_amps=.2,
-            own=(-.001, .0014)),
+            own=(-.001, .0014 - 2 / 15_000)),
     ICModel("OPAMP_LM741", "741 op-amp", tuple("NULL1 IN− IN+ V− NULL2 OUT V+ NC".split()), "amplifier",
             supply="V+", supply_range=(4.5, 36.0), burns=36.0, most_amps=None, ground="V−"),
     ICModel("COMPARATOR_LM393", "LM393 comparator", tuple("1OUT 1IN− 1IN+ GND 2IN+ 2IN− 2OUT VCC".split()), "comparator",

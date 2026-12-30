@@ -77,6 +77,12 @@ def gives(engine, uid="p") -> float:
     return engine.parts[uid].amps
 
 
+def balanced(engine, uid="x") -> None:
+    """The Inspector's power of a chip is what all supplies give that feed nothing else."""
+    now = engine.measure()
+    near(now.part(uid).watts, sum(now.part(part.id).watts for part in engine.parts.values() if part.GIVES), .001, 1e-6)
+
+
 def alerts(engine, uid) -> str:
     return engine.alerts[uid][0] if uid in engine.alerts else ""
 
@@ -478,12 +484,13 @@ def ac_supply(kind):
 
 
 @every("battery-9v", what="9 V open, sags by its inner 1.7 Ω, hot when shorted, not to be charged", against="Energizer 522: 1.7 Ω inside")
-@every("battery-aa", what="1.5 V for each of 1 to 4 cells, 0.15 Ω each, the switch of its case", against="Energizer E91: 0.15 to 0.3 Ω inside")
+@every("battery-aa", what="1.5 V for each of 1 to 4 cells in series and 1.5 V in parallel, 0.15 Ω each, the switch of its case", against="Energizer E91: 0.15 to 0.3 Ω inside")
 @every("battery-cr2032", what="3 V open, sags by its inner 15 Ω", against="Energizer CR2032: 10 to 20 Ω inside")
 @every("usb-cable", what="5 V, and its data wires are not on the supply", against="USB 2.0: 4.75 to 5.25 V, 0.5 A")
 def battery(kind):
     cases = {"battery-9v": (({}, 9.0, 1.7),), "battery-cr2032": (({}, 3.0, 15.0),), "usb-cable": (({}, 5.0, .25),),
-             "battery-aa": tuple(({"cells": cells}, 1.5 * cells, .15 * cells) for cells in range(1, 5))}[kind]
+             "battery-aa": tuple(case for cells in range(1, 5) for case in (({"cells": cells, "joined": "parallel"}, 1.5, .15 / cells),
+                                                                             ({"cells": cells}, 1.5 * cells, .15 * cells)))}[kind]
     for props, own, inside in cases:
         load = own / .02
         engine = wait(bench({"x": (kind, props), "r": ("resistor", {"ohms": load, "watts": 1.0})}, [(("x", "V+"), ("r", "1")), (("r", "2"), ("x", "GND"))], None))
@@ -761,8 +768,8 @@ def registers(kind):
         assert shown() == "bc" and chip.put(p4=0) and shown() == "" and chip.put(p3=0) and shown() == "abcdefg"
 
 
-@every("ic-txs0108e", what="Eight wires in both directions between 3.3 and 5 V, OE, both supplies and their limits",
-       against="TXS0108E (TI): VCCA 1.4 to 3.6 V and at most 4.6 V, VCCB 1.65 to 5.5 V and at most 6.5 V, VCCA not above VCCB")
+@every("ic-txs0108e", what="Eight wires in both directions between 3.3 and 5 V, also with a load, a meter and an open drain, OE, both supplies and their limits",
+       against="TXS0108E (TI): a pull-up of 4 kΩ on every HIGH pin, VCCA 1.4 to 3.6 V and at most 4.6 V, VCCB 1.65 to 5.5 V and at most 6.5 V, VCCA not above VCCB")
 def level_shifter(kind):
     left, right = (1, 3, 4, 5, 6, 7, 8, 9), (20, 18, 17, 16, 15, 14, 13, 12)
     def on(wires, low=3.3, high=5.0):
@@ -770,13 +777,28 @@ def level_shifter(kind):
     for a, b in zip(left, right):
         for level in 0, 1:
             engine = on([(P, ("x", "10")), (P if level else N, ("x", str(a)))])
-            near(engine.hub.volts(("x", str(b))), 5.0 * level, .01, .01)
+            near(engine.hub.volts(("x", str(b))), 5.0 * level, .01, .06)  # a LOW keeps what its 40 kΩ bring through 400 Ω
             engine = on([(P, ("x", "10")), (("q", "V+") if level else N, ("x", str(b)))])
-            near(engine.hub.volts(("x", str(a))), 3.3 * level, .01, .01)
+            near(engine.hub.volts(("x", str(a))), 3.3 * level, .01, .06)
             assert not alerts(engine, "x"), alerts(engine, "x")
+    def loaded(*wires, **parts):
+        return wait(bench({"x": kind, "q": "dc-supply", **parts}, [*powered("x"), (("q", "GND"), N), (("q", "V+"), ("x", "VCCB")), (P, ("x", "10")), *wires], 3.3), .3)
+    side = {"1": (3.3, ("q", "V+"), "20"), "20": (5.0, P, "1")}  # output: its supply, a HIGH for the other side, and that side's pin
+    for out, (top, high, given) in side.items():
+        for load in 1000, 10_000:  # 4 kΩ against the load
+            engine = loaded((high, ("x", given)), (("x", out), ("r", "1")), (("r", "2"), N), r=("resistor", {"ohms": load}))
+            near(volts(engine, "x", out), top * load / (load + 4000), .001)
+            balanced(engine)
+        engine = loaded((high, ("x", given)), (("x", out), ("m", "V")), (("m", "COM"), N), m=("multimeter", {"mode": "V"}))
+        near(volts(engine, "x", out), top, .001)
+        # Open drains and buttons only pull down. Both sides are HIGH without them, whichever of them pulls.
+        engine = loaded((("x", given), ("b", "P")), (("b", "C"), N), (("x", out), ("m", "V")), (("m", "COM"), N), b="button", m=("multimeter", {"mode": "V"}))
+        for down in False, True, False:
+            engine.parts["b"].press(down)
+            assert (volts(engine, "x", out) < .1) == down and (down or volts(engine, "x", out) > top - .01), (out, down, volts(engine, "x", out))
     engine = on([(N, ("x", "10")), (P, ("x", "1"))])
-    assert engine.parts["x"].pin_drive("20")[0] is None
-    assert not on([(P, ("x", "10"))], 1.0).parts["x"]._outputs
+    assert engine.hub.nets[engine.hub.term_net["x", "20"]].floating
+    assert on([(P, ("x", "10")), (P, ("x", "1"))], 1.0).hub.nets[engine.hub.term_net["x", "20"]].floating
     assert alerts(on([], 4.0), "x") == "Overvoltage" and alerts(on([], 5.5), "x").startswith("Burning")
     assert alerts(on([], 3.3, 6.0), "x") == "Overvoltage"
 
@@ -940,8 +962,11 @@ def bridge(kind):
     near(amps(engine, "r"), .6, .05)
     within(12 - volts(engine, "x", "3"), 1.1, 1.8)
     within(volts(engine, "x", "6"), .9, 1.5)
+    near(engine.measure().part("x").volts, 12)
+    balanced(engine)
     near(amps(on(0, 1), "r"), -.6, .05)
     near(amps(on(1, 1), "r"), 0, 0, 1e-3)
+    balanced(on(1, 1))
     near(amps(on(1, 0, enable=False), "r"), 0, 0, 1e-3)
     assert "Overcurrent" in alerts(wait(on(1, 0, load=5), .5), "x")
     within(1000 * gives(wait(bench({"x": kind}, powered("x")), .05)), 5, 40)

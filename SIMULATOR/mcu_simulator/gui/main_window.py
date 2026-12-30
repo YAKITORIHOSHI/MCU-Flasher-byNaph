@@ -35,7 +35,7 @@ from gui.drawing_tools import DrawingTools
 from gui.esp_session import EspSession
 from gui.inspector import BoardPanel, NoBoard, boards_by_part
 from gui.note_items import ImageItem, copied_picture, picture_text
-from gui.panels import PartsPanel, PropertyDialog, SerialPanel
+from gui.panels import EmptyNote, PartsPanel, PropertyDialog, SerialPanel
 from gui.part_card import PartCard
 from gui.parts_table import PartsTable
 from gui.pins_panel import PinsPanel, pin_connections
@@ -163,13 +163,7 @@ class MainWindow(FramedWindow, QMainWindow):
         super().__init__()
         install_gui_garbage_collector(QApplication.instance())  # Python would do it on any thread, and Qt crashes when a window goes there
         self.setWindowTitle("MCU Simulator")
-        self.setMenuWidget(frame_window(self, TitleBar(self)))
-        self._place_mark = QPushButton(self.title_bar)  # beside the title, with the project's name in it
-        self._place_mark.setObjectName("sim-project-place")
-        self._place_mark.setFocusPolicy(Qt.FocusPolicy.NoFocus)
-        self._place_mark.clicked.connect(self.show_cloud)
-        self.title_bar.add(self._place_mark)
-        self._place_mark.hide()
+        self.setMenuWidget(frame_window(self, TitleBar(self, icon=False)))  # the toolbar has the app's logo
         signals.cloud_project_updated.connect(self._show_place)
         self.resize(1480, 900)
         self.setMinimumSize(1120, 660)
@@ -292,13 +286,11 @@ class MainWindow(FramedWindow, QMainWindow):
         bar.addWidget(self._brand_icon)
 
         self._project_btn = QPushButton("Project", bar)
-        self._project_btn.setToolTip("Choose where to open a project (Ctrl+O)")
         self._project_btn.clicked.connect(self.show_project_picker)
         self._project_btn.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
         self._project_btn.customContextMenuRequested.connect(lambda _: self.show_project_picker(native=True))
         bar.addWidget(self._project_btn)
         self._cloud_btn = QPushButton("Cloud", bar)
-        self._cloud_btn.setToolTip("Upload, push or pull this project")
         self._cloud_btn.clicked.connect(self.show_cloud)
         bar.addWidget(self._cloud_btn)
         self._resources = None
@@ -414,6 +406,7 @@ class MainWindow(FramedWindow, QMainWindow):
         self._schematic_canvas = SchematicCanvas(self._schematic_tab)
         editor = self._schematic_canvas.viewport
         editor.setAccessibleName("Circuit schematic")
+        self._no_drawing = EmptyNote(editor, "Nothing is here yet. The schematic draws itself from the parts and wires on the Circuit tab.")
         editor.arranged.connect(self._schematic_arranged)
         editor.rewired.connect(self._rewire_schematic)
         editor.selection_changed.connect(self._rotate_symbol_btn.setEnabled)
@@ -432,6 +425,7 @@ class MainWindow(FramedWindow, QMainWindow):
         split.addWidget(self._canvas_tabs)
         split.setStretchFactor(0, 1)
         self._build_card = BuildCard(self._canvas_tabs, self.view)
+        self._no_circuit = EmptyNote(self.view, "")
         self._part_card = PartCard(self.view)
         self._drawing = DrawingTools(self)
         self._build_notice = BuildNotice(self)
@@ -486,6 +480,7 @@ class MainWindow(FramedWindow, QMainWindow):
         self._chip_page.sketch_wanted.connect(lambda: self._show_sketch(self._active_board))
         self._board_panel = BoardPanel()
         self._inspector_page = PartsPanel(top=self._board_panel)
+        self._no_values = EmptyNote(self._inspector_page, "Nothing is here yet. The values and controls of the boards and components on the map show here.")
         self._inspector_page.board_title = lambda uid: self.scene.boards[uid].title if uid in self.scene.boards else uid
         self._board_panel.own_changed.connect(lambda ma: self._set_own_current(self._active_board, ma))
         self._board_panel.page.clicked.connect(lambda: open_board_page(self.engine.air, self._active_board))
@@ -1050,20 +1045,21 @@ class MainWindow(FramedWindow, QMainWindow):
             self._ticket_window = show_tickets(self, self._ticket_window)
 
     def _show_place(self, _payload=None) -> None:
-        """Whether the open project is linked to a copy in the Cloud, or is only on this computer."""
+        """The Cloud button tells whether the open project is linked to a copy there, and the Project button whether it is saved."""
         folder = self._saved_folder
         linked = folder is not None and read_project_link(folder.root) is not None
-        self._place_mark.setVisible(self._project_open)
-        self._place_mark.setText("Not saved" if self.autosave.problem else "Cloud project" if linked else "Local project")
-        self._place_mark.setIcon(icon("cloud" if linked else "project", self.title_bar.colors()[0], size=16))
-        self._place_mark.setToolTip(
-            f"This project could not be saved. {self.autosave.problem}" if self.autosave.problem else
+        self._cloud_btn.setIcon(dock_icon("cloud_linked" if linked else "cloud"))
+        self._cloud_btn.setToolTip(
+            "Upload, push or pull a project" if not self._project_open else
             "This project is linked to its copy in your Cloud. Click to push or pull it." if linked else
-            "This project is only on this computer. Click to upload it to your Cloud." if folder is not None else
-            "This project is not saved yet. Ctrl+S saves it on this computer.")
-        if folder is not None and self.autosave.at is not None and not self.autosave.problem:
-            self._place_mark.setToolTip(f"{self._place_mark.toolTip()}\nIt saves itself every {AUTOSAVE_SECONDS} seconds, "
-                                        f"last at {time.strftime('%H:%M:%S', self.autosave.at)}.")
+            "This project is only on this computer. Click to upload it to your Cloud.")
+        saved = ("" if not self._project_open else
+                 f"\nThis project could not be saved. {self.autosave.problem}" if self.autosave.problem else
+                 "\nThis project is not saved yet. Ctrl+S saves it on this computer." if folder is None else
+                 f"\nThis project saves itself every {AUTOSAVE_SECONDS} seconds"
+                 + (f", last at {time.strftime('%H:%M:%S', self.autosave.at)}." if self.autosave.at is not None else "."))
+        self._project_btn.setToolTip(f"Choose where to open a project (Ctrl+O){saved}")
+        self._update_window_title()
 
     def show_cloud(self) -> None:
         """The open project's Cloud. Without a project, or for another one, the project window lists them all."""
@@ -2435,6 +2431,12 @@ class MainWindow(FramedWindow, QMainWindow):
         else:
             groups = (("Components", list(parts.values())),)
         self._board_panel.setVisible(bool(self._programs))
+        empty = not (self.scene.boards or self.scene.part_items)
+        self._no_circuit.setText("Nothing is here yet. Choose a board or a component on the Components page on the right, or ask the AI for a circuit."
+                                 if self._project_open else "No project open")
+        self._no_circuit.setVisible(empty)
+        self._no_drawing.setVisible(empty)
+        self._no_values.setVisible(not (parts or self._programs))
         self._inspector_page.sync([group for group in groups if group[1]])
         self._selection_changed()
 
@@ -2472,6 +2474,8 @@ class MainWindow(FramedWindow, QMainWindow):
         name = program.image.name if program and isinstance(program.image, Path) else ""
         if self._project_open:
             name = f"{self._project_label} ({name})" if name else self._project_label
+            if self.autosave.problem:
+                name += " (not saved)"
         title = f"MCU Simulator — {name}" if name else "MCU Simulator"
         if title != self._last_title:
             self._last_title = title

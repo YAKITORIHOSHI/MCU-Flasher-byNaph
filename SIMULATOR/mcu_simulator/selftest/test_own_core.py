@@ -109,6 +109,17 @@ def test_parts() -> None:
         window.close()
 
 
+def test_regulator() -> None:
+    """The card of a regulator with a load, which reads its current from its net."""
+    engine = fill(OwnCoreEngine(usb_power=False), {"p": ("dc-supply", {"voltage": 9.0}), "x": ("lm7805", {}), "l": ("resistor", {"ohms": 50.0, "watts": 1.0})},
+                  [(("p", "V+"), ("x", "VCC")), (("p", "GND"), ("x", "GND")), (("x", "V+"), ("l", "1")), (("l", "2"), ("x", "GND"))])
+    play(engine)
+    wait(engine, lambda: abs(engine.parts["x"].state()["amps"] - .1) < 1e-3)
+    engine.set_live(False)
+    assert "net_amps" not in vars(engine.hub) and engine.parts["x"].state()["amps"] == 0
+    engine.close()
+
+
 def test_play_and_stop() -> None:
     """Play hands the circuit over, its values come back, and Stop leaves everything as it is without a process."""
     engine = OwnCoreEngine(usb_power=False)

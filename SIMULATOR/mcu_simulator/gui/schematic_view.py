@@ -44,6 +44,9 @@ GROUND_SIZE = 20
 SYMBOL_SIZE = 38
 NEAR, FAR = 150, 240  # power goes by wire to a pin this near, unless its way gets this long. Elsewhere it gets a mark
 MARK_DROP, FLAG_HEIGHT = 12, 13
+LIES, CROSSES, BENDS = 600, 60, 12  # how much length a wire on something else, a crossing and a bend are worth
+WORTH = 30  # a wire only takes another way that is better by this much
+TRIES, WORK = 12, 3000  # this many wires are tried after a move, and fewer where the drawing has so many runs that each takes long
 SERVO_SIZE = 20
 SERVO_KINDS = ("servo", "servo-360")
 TRANSFORMER = QRectF(-28, -24, 56, 48)
@@ -334,7 +337,7 @@ def _board_symbol(board):
 
 
 def _device_symbol(part, reference):
-    kind = "battery-9v" if part.KIND == "battery-aa" and part.count > 1 else part.KIND  # drawn as several cells
+    kind = "battery-9v" if part.KIND == "battery-aa" and part.VOLTS > 1.5 else part.KIND  # drawn as several cells
     if isinstance(part, LogicIC):
         pads = [((part.id, f"NC{number}" if label == "NC" else part.terminal_name(number)), label, str(number))
                 for number, label in enumerate(part.MODEL.pins, 1)]
@@ -483,9 +486,10 @@ class CircuitSchematic:
         if layout is not None:
             self._restore_trees(layout["nets"])
         self._route_order = sorted(self.nets, key=lambda net: (net in supply_nets, len(self.nets[net])))
-        for net in self._route_order:
-            if net not in self.trees:
-                self.trees[net] = self._route(net)
+        laid = [net for net in self._route_order if net not in self.trees]
+        for net in laid:
+            self.trees[net] = self._route(net)
+        self._untangle(laid, rounds=2)
         self._finish()
         self.status = f"{len(self.symbols)} components · {len(self.nets)} nets"
         self.notes = ()
@@ -554,6 +558,9 @@ class CircuitSchematic:
                 self._stubs[pin.key] = edge.toTuple(), point.toTuple()
                 left, top = min(left, exit.x() + 4), min(top, exit.y() + 4)
                 right, bottom = max(right, exit.x() - 4), max(bottom, exit.y() - 4)
+            if symbol.kind == "button" and len(symbol.pins) == 1:  # its other contact ends in a ground sign
+                sign = symbol.transform().mapRect(QRectF(symbol.body.right(), -GROUND_SIZE / 2, GROUND_SIZE, GROUND_SIZE)).getCoords()
+                left, top, right, bottom = min(left, sign[0]), min(top, sign[1]), max(right, sign[2]), max(bottom, sign[3])
             self._bodies.append((left, top, right, bottom))
             if not symbol.headed:
                 self._bodies.append(symbol.title_rect().getCoords())
@@ -597,7 +604,9 @@ class CircuitSchematic:
             for x, y in (edge.start, edge.end):
                 self.bounds = self.bounds.united(QRectF(x - 4, y - 6, 8, 12))
         self.bounds.adjust(-14, -12, 14, 12)
-        self.upright, _, self.across = _trace_paths(self.segments)
+        # The line at each pin is a piece of its wire, so a hop goes over that too.
+        stubs = [Segment(*self._stubs[pin], net, None) for net, pins in self.nets.items() for pin in pins]
+        self.upright, _, self.across = _trace_paths([*self.segments, *stubs])
 
     def _others(self, net):
         return [pair for other, tree in self.trees.items() if other != net for pair in tree.segments()]
@@ -640,13 +649,13 @@ class CircuitSchematic:
                 tree.links.append(Link(pin, points))
         return True
 
-    def _auto_link(self, pin, tree, runs, others):
+    def _auto_link(self, pin, tree, runs, others, choices=CHOICES):
         net = self.pin_nets[pin]
         bodies = [*self._bodies, *self._marks_of(net)]
         if net == self._ground:  # a wire may go on behind the name of its net, but not through a ground sign
             bodies += [self._mark_rect(net, link.points).getCoords() for link in tree.links if link.mark]
         if runs:
-            return join(self._anchors[pin], runs, bodies, others, 2 if self._live else CHOICES, self._steps)
+            return join(self._anchors[pin], runs, bodies, others, 2 if self._live else choices, self._steps)
         return route_wire(self._anchors[pin], self._anchors[tree.root], bodies, others, separate_tracks=True, steps=self._steps)
 
     def _ground_spot(self, tree, runs):
@@ -692,24 +701,87 @@ class CircuitSchematic:
         return {net for uid in uids for pin in self._by_uid[uid].pins if (net := self.pin_nets.get(pin.key)) is not None}
 
     def settle(self, uids, *, clear=False, live=False):
-        """Reconnect the wires of symbols that moved. `clear` also moves other automatic wires out from under them."""
+        """Reconnect the wires of symbols that moved. Each keeps its shape as long as that is no worse than another way.
+        `clear` also moves other automatic wires that are in the way now."""
         self._live = live
         self._steps = iter(range(SEARCH_STEPS))
+        nets = [net for net in self._route_order if net in self._touching(uids)]
+        before = {net: self._trouble(self.trees[net], self._others(net))[0] for net in nets if self.trees[net].manual and not live}
         self._measure()
-        nets = self._touching(uids)
-        if clear:
-            nets |= {net for net, tree in self.trees.items() if not tree.manual and self._collides(tree, uids)}
-        for net in self._route_order:
-            if net in nets:
-                tree = self.trees[net]
-                if tree.manual:
-                    self._adapt(net, tree)
-                else:
-                    ground = tree.ground
-                    self.trees[net] = self._route(net)
-                    self.trees[net].ground = ground
+        for net in nets:
+            self._adapt(net, self.trees[net])
+        if not live:
+            for net in before:
+                self._free(net, before[net])
+            self._untangle(nets, uids if clear else ())
         self.arranged = True
         self._finish()
+
+    def _trouble(self, tree, others, only=None):
+        """How hard the wires of a net, or one of them, are to follow: (what lies on something else, everything as one number)."""
+        bodies = [*self._bodies, *self._marks_of(self.pin_nets[tree.root])]
+        lies = total = 0
+        for index, link in enumerate(tree.links):
+            if only not in (None, index):
+                continue
+            runs = link.points
+            inner = runs[1:-1] if tree.ends_at_root(index) else runs[1:]  # beside its pins it runs in their own room
+            lies += overlaps(runs, others) + any(blocked(a, b, bodies) for a, b in zip(inner, inner[1:]))
+            total += CROSSES * crossings(runs, others) + BENDS * len(runs) + length(runs)
+        return lies, LIES * lies + total
+
+    def _free(self, net, before):
+        """Lay the hand-made wires of a net anew that got onto something with this move."""
+        tree, others = self.trees[net], self._others(net)
+        if self._trouble(tree, others)[0] <= before:
+            return
+        for index, link in enumerate(tree.links):
+            if link.manual and self._trouble(Tree(tree.root, [link]), others)[0]:
+                link.points, link.manual = self._auto_link(link.pin, tree, tree.segments(index), others), False
+                self._adapt(net, tree)
+
+    def _gains(self, net):
+        """How much shorter and clearer each wire of a net could be at best. Those for power go together, because marks may do instead."""
+        tree = self.trees[net]
+        if tree.manual:
+            return {}
+        others = self._others(net)
+        found = {(net, index): self._trouble(tree, others, index)[1] - length([link.points[0], link.points[-1]]) - 2 * BENDS
+                 for index, link in enumerate(tree.links) if not link.mark}
+        return {(net, None): sum(found.values())} if net in self._supply_nets and found else found
+
+    def _untangle(self, nets, uids=(), rounds=1):
+        """Lay automatic wires anew where that makes the drawing clearly easier to read: these nets, those under a symbol that moved,
+        and then whatever they cross. The one with the most to gain goes first, and only some are tried, because each takes time."""
+        nets = {*nets, *(net for net in self.trees if uids and self._collides(self.trees[net], uids))}
+        gains = {wire: gain for net in self._route_order if net in nets for wire, gain in self._gains(net).items()}
+        size = sum(len(link.points) for tree in self.trees.values() for link in tree.links)
+        for _ in range(rounds * max(3, min(TRIES, WORK // max(1, size)))):
+            wire = max(gains, key=gains.get, default=None)
+            if wire is None or gains[wire] <= WORTH:
+                return
+            del gains[wire]
+            net, index = wire
+            tree, others = self.trees[net], self._others(net)
+            if index is None:
+                fresh = self._route(net)
+            else:
+                fresh = tree.copy()
+                fresh.links[index].points = self._auto_link(fresh.links[index].pin, fresh, fresh.segments(index), others, 3)
+                self._adapt(net, fresh)
+            if self._trouble(fresh, others)[1] + WORTH >= self._trouble(tree, others)[1]:
+                continue
+            fresh.ground = tree.ground
+            self.trees[net] = fresh
+            runs = [run for before, after in zip(tree.links, fresh.links) if before.points != after.points
+                    for link in (before, after) for run in zip(link.points, link.points[1:])]
+            for other in self._route_order:
+                if other != net and self._touches(self.trees[other], runs):
+                    gains |= self._gains(other)
+
+    @staticmethod
+    def _touches(tree, runs):
+        return any(crossings(link.points, runs) or overlaps(link.points, runs) for link in tree.links)
 
     def _collides(self, tree, uids):
         bodies = []
@@ -784,6 +856,13 @@ class CircuitSchematic:
         link.manual = True
         self._adapt(net, tree)
         self.arranged = True
+        self._finish()
+
+    def make_way(self, net):
+        """Lay the automatic wires anew that a wire dragged by hand got in the way of."""
+        self._steps = iter(range(SEARCH_STEPS))
+        runs = self.trees[net].segments()
+        self._untangle([other for other in self._route_order if other != net and self._touches(self.trees[other], runs)])
         self._finish()
 
     def reroute(self, net):
@@ -1077,10 +1156,9 @@ class CircuitSchematic:
                            outline, size=10, bold=True, align=_ALIGN[ahead])
             for pin in symbol.pins:
                 edge, point = symbol.terminal(pin)
-                net = self.pin_nets.get(pin.key)
-                painter.setPen(QPen(ink(net) if net is not None else QColor(colors["muted"]), 1.3))
-                painter.drawLine(edge, point)
-                if net is None:
+                if pin.key not in self.pin_nets:
+                    painter.setPen(QPen(QColor(colors["muted"]), 1.3))
+                    painter.drawLine(edge, point)
                     painter.setBrush(QColor(colors["paper"]))
                     painter.drawEllipse(point, 1.7, 1.7)
                 highlight = outline if symbol.kind == "uno" else colors["accent"]

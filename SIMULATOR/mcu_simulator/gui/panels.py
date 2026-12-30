@@ -6,7 +6,7 @@ import codecs
 import re
 from pathlib import Path
 
-from PySide6.QtCore import QSize, Qt, QTimer, Signal
+from PySide6.QtCore import QEvent, QSize, Qt, QTimer, Signal
 from PySide6.QtGui import QTextCursor
 from PySide6.QtWidgets import (QCheckBox, QComboBox, QDoubleSpinBox, QFormLayout,
                                QFileDialog, QFrame, QGridLayout, QGroupBox, QHBoxLayout,
@@ -248,6 +248,27 @@ ESP_BUS = {"I2C": "Nothing has arrived from the ESP32. Check its SDA and SCL pin
 
 
 # ── Component controls ───────────────────────────────────────────────────────
+class EmptyNote(QLabel):
+    """Tells in the middle of a container why nothing is in it, and what puts something there."""
+
+    def __init__(self, over, text):
+        super().__init__(text, over)
+        self.setProperty("simRole", "muted")
+        self.setWordWrap(True)
+        self.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
+        over.installEventFilter(self)
+        self._fit()
+
+    def _fit(self) -> None:
+        self.setGeometry(self.parentWidget().rect().adjusted(24, 24, -24, -24))
+
+    def eventFilter(self, _over, event) -> bool:
+        if event.type() == QEvent.Type.Resize:
+            self._fit()
+        return False
+
+
 class PartsPanel(QWidget):
     """Live controls for groups of components (buttons, sliders, sensor values), under an optional ``top`` widget."""
 

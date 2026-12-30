@@ -206,7 +206,7 @@ class SchematicViewport(_Viewport):
             return
         if self._gesture is None or event.button() != Qt.MouseButton.LeftButton:
             return
-        (kind, key), moved, target = self._gesture, self._moved, self._target
+        (kind, key), moved, target, before = self._gesture, self._moved, self._target, self._before
         self._gesture = self._before = self._target = None
         self._moved = False
         self.unsetCursor()
@@ -217,8 +217,13 @@ class SchematicViewport(_Viewport):
             if target is not None:
                 self.rewired.emit(key, target)
             return
-        if kind == "symbol":
+        if kind == "symbol":  # the whole way in one step, so the wires are compared with how they were before the drag
+            spot = QPointF(self.scene.symbol(key).position)
+            self.scene.restore(before, finish=False)
+            self.scene.symbol(key).position = spot
             self.scene.settle((key,), clear=True)
+        else:
+            self.scene.make_way(key[0])
         self._committed()
 
     def _show_cursor(self, position):

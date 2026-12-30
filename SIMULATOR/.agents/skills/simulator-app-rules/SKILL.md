@@ -73,7 +73,15 @@ This is a part of `simulator-user-rules`. The same goes here: only the owner can
 - **Asked:** 2026-12-27, with a picture of a Windows title bar, "Time to get rid of this, make the MCU Flasher MAIN/LITE and Simulator windows undecorated and make it app design aligned one for it respectively."
 - **Where:** `gui/main_window.py::MainWindow`, `gui/panels.py::PropertyDialog` and `gui/theme.py::application`, with MCU Flasher's `../main/qt/window_frame.py`.
 - **Guard:** `selftest/test_wiring.py::check_title_bar` and MCU Flasher's `../direct/verify_window_frame.py`.
+- **Also:** 2026-12-30, with a picture of the small icon in the title bar above the logo in the toolbar: "redundant image for all APPS(MAIN, LITE, and SIMULATOR) - preserve the original app icon respectively." So `TitleBar(self, icon=False)` for a window with a logo in its toolbar. MCU Lite has one row and always had one logo. Dialogs keep the icon in their bar, because it is their only one, and the taskbar shows it as before.
 - **Ours:** dragging the bar moves the window, a double click maximizes it and its edges resize it. A new window or dialog takes its bar from there; the system's file choosers stay as they are.
+
+### An empty place says that it is empty
+
+- **Asked:** 2026-12-30, with pictures of the empty Inspector and an empty box in the Cloud window: "At least put something on an empty container something telling 'Nothing's here' or something."
+- **Where:** `gui/panels.py::EmptyNote`, for the map, the schematic, the Inspector and a search in the library. MCU Flasher's `../main/qt/cloud_sketch_panel.py::CloudSketchPanel` writes the one in the Cloud window.
+- **Guard:** `selftest/test_wiring.py::check_empty_places` and `selftest/test_projects.py::check_cloud_button`.
+- **Ours:** it also says what puts something there. A new page or list gets such a text from the start.
 
 ### Setup windows have round corners and no title bar
 

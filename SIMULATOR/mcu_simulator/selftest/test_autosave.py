@@ -94,7 +94,7 @@ def check_saves_itself(app, root: Path) -> None:
             asked = time.monotonic()
             spin(12, until=lambda: saved(window))
             assert time.monotonic() - asked <= 11 and not window._unsaved(), "It is saved within ten seconds, and nothing asks at the end"
-            assert "saves itself" in window._place_mark.toolTip()
+            assert "saves itself" in window._project_btn.toolTip()
             before = window._folder.circuit.stat().st_mtime_ns
             due(window)
             spin(.3)
@@ -213,11 +213,11 @@ def check_other_writers(app, root: Path) -> None:
         window._add_part("resistor")
         with patch.object(schematic, "save", side_effect=OSError("No space left on device")), patch.object(QMessageBox, "warning", no_question):
             due(window)
-            spin(3, until=lambda: window._place_mark.text() == "Not saved")
-            assert "No space left" in window._place_mark.toolTip() and window._unsaved()
+            spin(3, until=lambda: "(not saved)" in window.windowTitle())
+            assert "No space left" in window._project_btn.toolTip() and window._unsaved()
         due(window)
         spin(3, until=lambda: saved(window))
-        assert window._place_mark.text() == "Local project"
+        assert "not saved" not in window.windowTitle() and "could not" not in window._project_btn.toolTip()
     finally:
         leave(window)
 

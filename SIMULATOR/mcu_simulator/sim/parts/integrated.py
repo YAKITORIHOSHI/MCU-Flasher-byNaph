@@ -503,7 +503,7 @@ class LogicIC(Part):
             self._evaluate()
 
     def on_net(self, name, net, cycles):
-        if name not in self._outputs or self.MODEL.operation == "translator":  # its own output tells it nothing new
+        if name not in self._outputs:  # its own output tells it nothing new
             self._evaluate(int(name) if name.isdecimal() else None)
 
     def _evaluate(self, changed=None):
@@ -563,8 +563,6 @@ class LogicIC(Part):
             left, right = range(2, 10), range(18, 10, -1)
             inputs, outputs = (left, right) if read(1) else (right, left)
             return {out: (self._gate(any, (pin,)), vcc) for pin, out in zip(inputs, outputs) if read(19) == 0}
-        if operation == "translator":
-            return self._translate(vcc)
         if operation == "shift-in":
             clocked = self._rose(2, read(2) or read(15))
             if read(1) == 0:
@@ -636,17 +634,79 @@ class LogicIC(Part):
         shown = self.DIGITS[self._count] if read(4) and self._count < 10 else "0" * 7
         return {pin: int(on) for pin, on in zip((13, 12, 11, 10, 9, 15, 14), shown if read(3) else "1" * 7)}
 
-    def _translate(self, vcca):
-        vccb = min(self.hub.supply_voltage(self.id, "VCCB", implicit=False), 5.5)
-        outputs = {}
-        if self._level(10) == 1 and max(vcca, 1.65) <= vccb:
-            for a, b in zip((1, *range(3, 10)), (20, *range(18, 11, -1))):
-                left, right = (self.hub.external_drive(self.id, self.terminal_name(pin)) for pin in (a, b))
-                if right is None and left is not None:
-                    outputs[b] = left, vccb
-                elif left is None and right is not None:
-                    outputs[a] = right, vcca
-        return outputs
+
+class TranslatorIC(LogicIC):
+    """The TXS0108E. Every wire has a pull-up of 4 kΩ to the supply of its side, and 40 kΩ while it is LOW. So its outputs are weak,
+    and a LOW on one side pulls the other one down through a transistor. The side that something else drives leads."""
+    CHANNELS = tuple(zip((1, *range(3, 10)), (20, *range(18, 11, -1))))  # pin on side A, pin on side B
+    SIDES = "VCC", "VCCB"
+    HOLDS_OHMS, HELPS_OHMS, LOW_OHMS = 40_000.0, 1 / (1 / 4000.0 - 1 / 40_000.0), 400.0  # the first two together make 4 kΩ
+    TURNS = .3, .4  # shares of a side's supply where it reads LOW, and HIGH again
+
+    def __init__(self, pid, props=None):
+        super().__init__(pid, props)
+        self.on = False
+        self._leads = [None] * len(self.CHANNELS)  # the side of each wire that the other one follows
+        self.switches = dict.fromkeys(range(6 * len(self.CHANNELS)), 0)
+
+    def conductors(self):
+        return tuple(path for pair in self.CHANNELS for supply, pin in zip(self.SIDES, pair) for path in (
+            (supply, str(pin), self.HOLDS_OHMS, 0.0), (supply, str(pin), self.HELPS_OHMS, 0.0), (str(pin), "GND", self.LOW_OHMS, 0.0)))
+
+    def lets_through(self, name) -> bool:
+        return self.on
+
+    def listens(self, pin):
+        return pin.isdecimal()
+
+    def watches(self):
+        return ()
+
+    def shows(self, pin):
+        for lead, pair in zip(self._leads, self.CHANNELS):
+            if lead is not None and pin == str(pair[1 - lead]):
+                level = self._reads(pair[lead], lead)
+                return (1, level) if isinstance(level, tuple) else (level, None)
+        return None, None
+
+    def _supply(self, side) -> float:
+        return self.hub.supply_voltage(self.id, self.SIDES[side], implicit=False)
+
+    def _reads(self, pin, side):
+        """0, 1, or the (duty, frequency) of a PWM signal."""
+        if (pwm := self._net(pin).pwm) is not None:
+            return pwm
+        volts = self.hub.volts_now((self.id, str(pin)))
+        self._read[pin] = level = int(volts > self.TURNS[not self._read.get(pin, 1)] * self._supply(side))
+        return level
+
+    def _leader(self, number):
+        pair = self.CHANNELS[number]
+        held = [self._net(pin).source is not None for pin in pair]
+        if any(held):
+            return None if all(held) else held.index(True)
+        reads = [self._reads(pin, side) for side, pin in enumerate(pair)]
+        if (lead := self._leads[number]) is not None and reads[lead] != 1:
+            return lead
+        # What the chip itself pulls down says nothing. It lets go first, and hears then what is left.
+        return next((side for side in (0, 1) if reads[side] != 1 and not self.switches[6 * number + 3 * side + 2]), None)
+
+    def _evaluate(self, changed=None):
+        """``changed`` names the only pin that has another level than before, so the other wires stay as they are."""
+        alone = next((number for number, pair in enumerate(self.CHANNELS) if changed in pair), None) if self.on else None
+        if alone is None:
+            volts_a, volts_b = 0.0 if self.broken else self._supply(0), self._supply(1)
+            self.on = volts_a >= self.MODEL.supply_range[0] and max(volts_a, 1.65) <= volts_b and self._level(10) == 1
+            if not self.on:
+                self._forget()
+        switches = {}
+        for number in range(len(self.CHANNELS)) if alone is None else (alone,):
+            self._leads[number] = lead = self._leader(number) if self.on else None
+            level = 1 if lead is None else self._reads(self.CHANNELS[number][lead], lead)
+            low = (1 - level[0], level[1]) if isinstance(level, tuple) else 1 - level
+            for side in 0, 1:
+                switches |= dict(enumerate((int(self.on), int(self.on and low != 1), low if lead == 1 - side else 0), 6 * number + 3 * side))
+        self._give({}, switches=switches)
 
 
 class BridgeIC(LogicIC):
@@ -710,7 +770,7 @@ for model in MODELS:
     count = len(model.pins)
     # The legs of a DIP package stand 2.54 mm apart and its two rows 7.62 mm, which is 15 and 45 px here.
     size = (168, 162) if model.operation == "translator" else (count // 2 * 15 + 12, 55)
-    CATALOG[model.kind] = type(model.asset, (BridgeIC if model.operation == "bridge" else LogicIC,), {
+    CATALOG[model.kind] = type(model.asset, ({"bridge": BridgeIC, "translator": TranslatorIC}.get(model.operation, LogicIC),), {
         "KIND": model.kind, "LABEL": model.label, "SIZE": size, "MODEL": model,
         "FAST_SIGNALS": model.operation in ("shift-in", "shift-out"),
     })

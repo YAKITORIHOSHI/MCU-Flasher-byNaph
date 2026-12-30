@@ -95,3 +95,10 @@ This is a part of `simulator-user-rules`. The map itself is in `simulator-map-ru
 - **Where:** `gui/circuit_canvas.py::CircuitScene._add_bend`.
 - **Guard:** `selftest/test_wiring.py::check_added_joint`.
 - **Ours:** the turn follows the pointer and lines up with its neighbors until the next click. Escape takes it back. It connects nothing: **Branch from here** does that.
+
+### The schematic stays neat while a person moves things
+
+- **Asked:** 2026-12-30, with a picture of a hop below the wire that it crosses: "It's hard for the user to route the schematic wirings and components and they ending up on using AI to help them and it becomes complicated. The wirings do tend to tanggled up with a little movement and as you can see on the image the hop was actually under the wire it does not make any sense."
+- **Where:** `gui/schematic_view.py::CircuitSchematic.settle` and `gui/schematic_view.py::CircuitSchematic.make_way`, with `gui/schematic_layout.py::Layout` for the order of the parts. `gui/schematic_view.py::CircuitSchematic._finish` gives the line at each pin to the hops too.
+- **Guard:** `selftest/test_wiring.py::check_schematic_stays_neat`.
+- **Ours:** while a part is dragged its wires keep their shape and follow it. When it is let go, only a wire that got onto something, or that has a clearly better way, is laid anew, and so are automatic wires that it now crosses. A wire that a person laid stays, unless a move of its own part brought it onto something else. Automatic wires make way for one that is dragged by hand. Parts in a column stand in the order of the pins they belong to.

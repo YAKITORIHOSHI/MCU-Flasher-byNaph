@@ -659,32 +659,24 @@ class PinHub:
                             branch.on = state
                             switched.append(branch)
                 for branch in switched:  # all of them switch at once
-                    self._settle(branch.a, done)
-                    self._settle(branch.b, done)
+                    # What a supply holds stays, so the other paths from it do too.
+                    undriven = next((end for path in branch.mates for end in (path.a, path.b) if end.source is None), None)
+                    if undriven is not None:
+                        self._settle(undriven, done)
+                    elif branch in done:
+                        continue
+                    elif not self._between_grounds(branch.mates):
+                        done.update(branch.mates)
+                        self._work_out([], list(branch.mates))
+                    elif "across" not in done:
+                        done.add("across")
+                        self._settle_across(done)
                 for nid in pending:
                     self.recompute(self.nets[nid])
         finally:
             self._output_nets.clear()
             self._turned.clear()
             self._settling_outputs = False
-
-    def external_drive(self, part_id, pin):
-        if not self.live:
-            return None
-        net = self.nets.get(self.term_net.get((part_id, pin)))
-        levels = set()
-        for kind, key in net.ends if net else ():
-            if kind == MCU:
-                state = self.mcu[key]
-                if state["mode"] == "out" and state["duty"] is None:
-                    levels.add(state["level"])
-            elif kind != part_id and (part := self._parts.get(kind)) is not None and not part.broken:
-                level, _ = part.pin_drive(key)
-                if level is not None:
-                    levels.add(level)
-        if not levels and net is not None and net.passive:
-            return net.level
-        return levels.pop() if len(levels) == 1 else None
 
     # ── resolution ───────────────────────────────────────────────────────────
     def recompute_all(self) -> None:

@@ -55,11 +55,11 @@ class NineVoltPart(BatteryPart):
 
 
 class PenlightPart(BatteryPart):
-    """One to four cells in a row, in a case with a switch."""
+    """One to four cells in a case with a switch. In series their volts add up, and in parallel their amperes."""
     KIND, LABEL = "battery-aa", "1.5 V AA battery"
-    WARN_AMPS, MOST_AMPS = 3.0, 7.0
     LIVE = "enabled",
-    cells = PropDef("int", 1, "Batteries", minimum=1, maximum=4, step=1)
+    cells = PropDef("choice", 1, "Batteries", choices=[1, 2, 3, 4])
+    joined = PropDef("choice", "series", "Connected in", choices=["series", "parallel"])
     enabled = PropDef("bool", True, "Switched on")
 
     @property
@@ -67,16 +67,37 @@ class PenlightPart(BatteryPart):
         return int(min(4, max(1, self.props["cells"])))
 
     @property
+    def parallel(self) -> bool:
+        return self.count > 1 and self.props["joined"] == "parallel"
+
+    @property
     def SIZE(self):
         return 10 + 90 * self.count, 355
 
     @property
     def VOLTS(self) -> float:
-        return 1.5 * self.count
+        return 1.5 if self.parallel else 1.5 * self.count
 
     @property
     def OHMS(self) -> float:
-        return .15 * self.count
+        return .15 / self.count if self.parallel else .15 * self.count
+
+    @property
+    def _rows(self) -> int:
+        """How many cells share the current."""
+        return self.count if self.parallel else 1
+
+    @property
+    def WARN_AMPS(self) -> float:
+        return 3.0 * self._rows
+
+    @property
+    def MOST_AMPS(self) -> float:
+        return 7.0 * self._rows
+
+    @property
+    def MOST_CHARGE(self) -> float:
+        return .15 * self._rows
 
     @property
     def is_on(self) -> bool:
@@ -90,7 +111,7 @@ class PenlightPart(BatteryPart):
             self.hub.conductors_changed()
 
     def spec(self):
-        return f"{self.count} × 1.5 V AA, {self.VOLTS:g} V"
+        return f"{self.count} × 1.5 V AA{' in parallel' if self.parallel else ''}, {self.VOLTS:g} V"
 
 
 class CoinCellPart(BatteryPart):

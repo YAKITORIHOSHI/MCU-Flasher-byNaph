@@ -263,8 +263,8 @@ class MCUMainWindow(FramedWindow, QMainWindow):
     def _setup_window(self) -> None:
         self.setWindowTitle("MCU Flasher")
         self.setWindowFlag(Qt.WindowType.WindowMaximizeButtonHint, True)
-        # The app's own title bar, with the Flavour menu in it, where the system's was.
-        self.setMenuWidget(frame_window(self, TitleBar(self)))
+        # The app's own title bar, with the Flavour menu in it, where the system's was. The logo is in the toolbar.
+        self.setMenuWidget(frame_window(self, TitleBar(self, icon=False)))
 
         # Logical work-area bounds permit compact and portrait desktops.
         screen = self._get_active_screen()

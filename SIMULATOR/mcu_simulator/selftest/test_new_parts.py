@@ -206,6 +206,13 @@ def test_batteries():
         assert (case.state()["volts"] > 5) == (engine.measure().part("l").amps > .9) == on, (on, case.state(), engine.measure().part("l"))
     engine.change_part("b", {"cells": 2})
     assert near(engine.measure().part("l").volts, 3 * 5.4 / 5.7), engine.measure().part("l")
+    # Three side by side keep 1.5 V and stand three times the current of one, as three cases wired in parallel do.
+    for joined, volts, inside, ohms, title in (("series", 4.5, .45, .8, "Overcurrent"), ("parallel", 1.5, .05, .2, ""), ("parallel", 1.5, .05, .1, "Overcurrent")):
+        engine = bench({"b": ("battery-aa", {"cells": 3, "joined": joined}), "l": resistor(ohms)}, [(("b", "V+"), ("l", "1")), (("l", "2"), ("b", "GND"))])
+        case, amps = engine.parts["b"], volts / (inside + ohms)
+        settle(engine, .2)
+        assert case.spec() == ("3 × 1.5 V AA, 4.5 V" if joined == "series" else "3 × 1.5 V AA in parallel, 1.5 V"), case.spec()
+        assert near(case.amps, amps) and near(case.state()["volts"], amps * ohms) and (title in str(engine.alerts.get("b"))) == bool(title or "b" not in engine.alerts), (joined, case.state(), engine.alerts)
 
     # An LED on batteries alone, without any board, stays dark before Play and after Stop.
     lamp = [*row, (("b3", "V+"), ("d", "A")), (("d", "K"), ("b0", "GND"))]
@@ -306,6 +313,10 @@ def test_relays():
     out(engine, 8, 1)
     settle(engine)
     assert board.on == ("16",) and near(amps(), .5) and len(board.terminals()) == 2 + 4 * 16, board.on
+    sizes = {}
+    for count in range(2, 17):
+        sizes[count] = create_part("relay-board", "k", {"channels": count}).SIZE
+    assert all(sizes[count] == (70 + 70 * count, 170) for count in range(2, 9)) and {sizes[count] for count in range(9, 17)} == {(630, 300)}, sizes
     board.set_prop("channels", 6)
     settle(engine)
     assert len(board.terminals()) == 26 and not any("16" in str(end[1]) for wire in engine.wires for end in wire) and amps() == 0, engine.wires

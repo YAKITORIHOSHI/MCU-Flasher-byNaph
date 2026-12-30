@@ -70,6 +70,13 @@ class WindowFrameChecks(unittest.TestCase):
         right = bar.buttons["close"].geometry().right()
         self.assertGreaterEqual(right, bar.width() - 12)
 
+    def test_a_window_with_its_logo_in_the_toolbar_has_none_in_the_bar(self):
+        window = self.window()
+        self.assertTrue(window.title_bar._icon_room)
+        self.assertFalse(TitleBar(window, icon=False)._icon_room)
+        source = (ROOT / "main/qt/main_window.py").read_text(encoding="utf-8")
+        self.assertIn("TitleBar(self, icon=False)", source)
+
     def test_its_buttons_do_what_they_say(self):
         window = self.window()
         bar = window.title_bar

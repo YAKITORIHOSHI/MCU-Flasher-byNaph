@@ -2,7 +2,7 @@
 
 from dataclasses import dataclass, field
 
-from gui.wire_routes import BEND_COST, CROSSING_COST, OVERLAP_COST, SPACING, _simplify, project_on_segment, route_wire, snap
+from gui.wire_routes import APART, BEND_COST, CROSSING_COST, OVERLAP_COST, SPACING, _simplify, project_on_segment, route_wire, snap
 
 LEAD = 10  # straight run kept beyond a pin before its first bend
 NEAR = 1e-6
@@ -191,14 +191,14 @@ def _turns_back(route, anchor):
 
 
 def overlaps(points, others):
-    """Whether a route runs on top of another net's wire, where the two could not be told apart."""
+    """Whether a route runs on top of another net's wire, or right on in its line, where the two could not be told apart."""
     for a, b in zip(points, points[1:]):
         axis = 0 if a[0] == b[0] else 1
         lo, hi = sorted((a[1 - axis], b[1 - axis]))
         for c, d in others:
             if c[axis] == d[axis] and abs(c[axis] - a[axis]) < 4:
                 start, end = sorted((c[1 - axis], d[1 - axis]))
-                if min(hi, end) - max(lo, start) > 1:
+                if min(hi, end) - max(lo, start) > 1 - APART:
                     return True
     return False
 

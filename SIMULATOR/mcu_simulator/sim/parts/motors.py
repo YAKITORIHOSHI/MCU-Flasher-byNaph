@@ -185,10 +185,11 @@ class RelayPart(PoweredPart):
 
 
 class RelayBoardPart(RelayPart):
-    """Up to sixteen of them on one board. The usual ones switch on with a LOW."""
-    KIND, LABEL = "relay-board", "Relay board, 4 to 16 channels"
+    """Two to sixteen of them on one board, up to eight in a row as on the real ones. The usual ones switch on with a LOW."""
+    KIND, LABEL = "relay-board", "Relay board, 2 to 16 channels"
+    ROW = 8
     trigger = PropDef("choice", "LOW", "Switches on at", choices=["LOW", "HIGH"])
-    channels = PropDef("int", 4, "Channels", minimum=4, maximum=16, step=1)
+    channels = PropDef("choice", 4, "Channels", choices=list(range(2, 17)))
 
     @property
     def names(self):
@@ -196,11 +197,11 @@ class RelayBoardPart(RelayPart):
 
     @property
     def count(self) -> int:
-        return int(min(16, max(4, self.props["channels"])))
+        return int(min(16, max(2, self.props["channels"])))
 
     @property
     def SIZE(self):
-        return 70 + 70 * -(-self.count // 2), 300
+        return 70 + 70 * min(self.ROW, self.count), 170 if self.count <= self.ROW else 300
 
     def spec(self):
         return f"{self.count} channels"
