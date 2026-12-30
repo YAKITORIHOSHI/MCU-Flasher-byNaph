@@ -1343,11 +1343,11 @@ def test_engine_leaves_room_for_the_window():
     worker = EngineThread(eng, speed=64)
     with patch("time.sleep", recorded):
         worker.start()
-        sleep(.6)
+        sleep(1.5)  # a slow processor needs .4 for the first slice alone
         cycles = eng.cpu_cycles()
         worker.stop()
     gaps = sorted(later - earlier for earlier, later in zip(rests, rests[1:]))
-    check("the circuit is really behind", 0 < cycles < 64 * .6 * eng.freq)
+    check("the circuit is really behind", 0 < cycles < 64 * 1.5 * eng.freq)
     check("it still rests again and again", len(gaps) > 15 and gaps[len(gaps) // 2] < 10 * EngineThread.WORK,
           f"{len(gaps)} rests")
 
