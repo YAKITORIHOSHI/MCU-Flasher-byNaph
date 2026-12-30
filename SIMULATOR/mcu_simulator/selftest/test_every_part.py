@@ -483,10 +483,10 @@ def ac_supply(kind):
         assert engine.parts["m"].display() == (f"{setting:.1f}", "V AC"), engine.parts["m"].display()
 
 
-@every("battery-9v", what="9 V open, sags by its inner 1.7 Ω, hot when shorted, not to be charged", against="Energizer 522: 1.7 Ω inside")
+@every("battery-9v", what="The volts of all seven types when they are full, sags by its inner resistance, hot when shorted", against="Energizer 522: 1.7 Ω inside, NH22: 8.4 V and 1 Ω")
 @every("battery-aa", what="1.5 V for each of 1 to 4 cells in series and 1.5 V in parallel, 0.15 Ω each, the switch of its case", against="Energizer E91: 0.15 to 0.3 Ω inside, L91: 0.12 to 0.3 Ω, Eveready 1215: 0.5 Ω")
 @every("battery-aaa", what="The same case for smaller cells, 0.25 Ω each", against="Energizer E92: 0.15 to 0.3 Ω inside")
-@every("battery-cr2032", what="3 V open, sags by its inner 15 Ω", against="Energizer CR2032: 10 to 20 Ω inside")
+@every("battery-cr2032", what="The volts of all seven types when they are full, sags by its inner resistance", against="Energizer CR2032: 10 to 20 Ω inside, A76 (LR44): 5 to 15 Ω, 357 (SR44): 3 to 10 Ω, PowerStream LIR2032: 4.2 V and less than 0.6 Ω")
 @every("usb-cable", what="5 V, and its data wires are not on the supply", against="USB 2.0: 4.75 to 5.25 V, 0.5 A")
 def battery(kind):
     cases = {"battery-9v": (({}, 9.0, 1.7),), "battery-cr2032": (({}, 3.0, 15.0),), "usb-cable": (({}, 5.0, .25),),
@@ -496,6 +496,9 @@ def battery(kind):
     for chemistry, each, inside in {"battery-aa": (("zinc-carbon", 1.5, .5), ("NiMH", 1.2, .03), ("lithium", 1.5, .2)),
                                     "battery-aaa": (("zinc-carbon", 1.5, .8), ("NiMH", 1.2, .05), ("lithium", 1.5, .25))}.get(kind, ()):
         cases += ({"cells": 2, "chemistry": chemistry}, 2 * each, 2 * inside),
+    cases += tuple(({"chemistry": name}, own, inside) for name, own, inside in {
+        "battery-9v": (("zinc-carbon", 9.0, 8.0), ("lithium", 9.0, 4.0), ("NiMH", 8.4, 1.0), ("NiCd", 8.4, 1.0), ("Li-ion", 8.4, .4), ("LiFePO4", 10.08, .5)),
+        "battery-cr2032": (("CR2016", 3.0, 20.0), ("CR2025", 3.0, 17.0), ("CR2450", 3.0, 10.0), ("LIR2032", 4.2, .6), ("LR44", 1.5, 8.0), ("SR44", 1.55, 6.0))}.get(kind, ()))
     for props, own, inside in cases:
         load = own / .02
         engine = wait(bench({"x": (kind, props), "r": ("resistor", {"ohms": load, "watts": 1.0})}, [(("x", "V+"), ("r", "1")), (("r", "2"), ("x", "GND"))], None))

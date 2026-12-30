@@ -29,7 +29,6 @@ ModuleItem.ART |= {
     "nmos": ("TRANSISTORS/irlz44n.svg", row(15, 105, "G", "D", "S")),
     "pmos": ("TRANSISTORS/irf9540n.svg", row(15, 105, "G", "D", "S")),
     "battery-9v": ("BATTERIES/9v.svg", {"V+": (35, 10), "GND": (65, 10)}),
-    "battery-cr2032": ("BATTERIES/cr2032.svg", {"V+": (45, 125), "GND": (75, 125)}),
     "dc-motor": ("MOTORS/dc-motor.svg", {"M+": (50, 105), "M-": (80, 105)}),
     "gearmotor": ("MOTORS/gearmotor.svg", {"M+": (25, 200), "M-": (25, 215)}),
     "relay": ("RELAYS/relay.svg", {"NO": (50, 5), "COM": (100, 5), "NC": (150, 5), **row(85, 145, "VCC", "GND", "IN")}),
@@ -503,12 +502,25 @@ class Draining:
         return {"New, fully charged": ("charged", 100)}
 
 
-class BatteryItem(Draining, LooseItem):
-    pass
+class BatteryItem(Draining, PrintedItem, LooseItem):
+    def art(self):
+        part = self.part
+        return component_art.nine_volt(part.type, part.NOMINAL, part.AMP_HOURS, part.props["charged"])
 
 
-class CoinCellItem(Draining, ModuleItem):
-    pass
+class CoinCellItem(Draining, Resizing, PrintedItem):
+    LOOKS = "chemistry",
+
+    def _layout_pads(self):
+        wide, high = self.part.SIZE
+        self._pads = [Pad(name, QPointF(wide // 2 + x, high - 5), info["label"]) for (name, info), x in zip(self.part.terminals().items(), (-15, 15))]
+
+    def caption(self):
+        return f"{self.part.type} {self.part.LABEL.lower()}"
+
+    def art(self):
+        part = self.part
+        return component_art.coin_cell(part.type, part.SIZE, part.NOMINAL, part.AMP_HOURS, part.props["charged"])
 
 
 class BatteryCaseItem(Draining, Resizing, PrintedItem):
@@ -522,10 +534,10 @@ class BatteryCaseItem(Draining, Resizing, PrintedItem):
 
     def art(self):
         return component_art.battery_case(self.part.CELL, self.part.count, self.part.is_on, self.part.parallel, self.part.type,
-                                          self.part.cell_volts, self.part.props["charged"])
+                                          self.part.cell.volts, self.part.props["charged"])
 
     def menu_settings(self):
-        joined = {f"In {way}, {volts:g} V": ("joined", way) for way, volts in (("series", self.part.cell_volts * self.part.count), ("parallel", self.part.cell_volts))}
+        joined = {f"In {way}, {volts:g} V": ("joined", way) for way, volts in (("series", self.part.cell.volts * self.part.count), ("parallel", self.part.cell.volts))}
         return ({f"{number} {'battery' if number == 1 else 'batteries'}": ("cells", number) for number in range(1, 5)}
                 | (joined if self.part.count > 1 else {}) | super().menu_settings())
 

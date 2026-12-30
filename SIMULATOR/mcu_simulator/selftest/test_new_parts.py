@@ -292,6 +292,24 @@ def test_draining_batteries():
                        [(("s", "V+"), ("l", "1")), (("l", "2"), ("b", "V+")), (("s", "GND"), ("b", "GND"))])
         settle(engine, 1.0, .004)
         assert (engine.parts["b"].fullness > 41) == fuller and engine.parts["b"].fullness >= 40, (chemistry, engine.parts["b"].fullness)
+    # The owner's tables: volts and milliampere hours of each type, and what can be charged.
+    table = {"battery-9v": {"zinc-carbon": (9, 400, 400), "alkaline": (9, 550, 550), "lithium": (9, 1200, 1200), "NiMH": (8.4, 175, 300), "NiCd": (8.4, 120, 120),
+                            "Li-ion": (7.4, 600, 650), "LiFePO4": (9.6, 200, 320)},
+             "battery-cr2032": {"CR2016": (3, 90, 90), "CR2025": (3, 165, 165), "CR2032": (3, 225, 225), "CR2450": (3, 540, 540), "LIR2032": (3.7, 40, 40),
+                                "LR44": (1.5, 110, 130), "SR44": (1.55, 150, 200)}}
+    for kind, types in table.items():
+        assert create_part(kind, "n").prop_defs()["chemistry"].choices == list(types), kind
+        for name, (volts, least, most) in types.items():
+            battery = create_part(kind, "n", {"chemistry": name})
+            assert battery.NOMINAL == volts and least - .01 <= battery.AMP_HOURS * 1000 <= most + .01, (name, battery.spec())
+            assert battery.cell.recharges == (name in ("NiMH", "NiCd", "Li-ion", "LiFePO4", "LIR2032")), name
+            shown = [(battery.set_prop("charged", left), battery.VOLTS)[1] for left in range(100, -1, -5)]
+            assert shown == sorted(shown, reverse=True) and shown[-1] < .1 * volts, (name, shown)
+    engine = loaded("battery-9v", {}, 1000)
+    for name, volts in ("NiMH", 8.4), ("alkaline", 9.0):  # another type changes a circuit that runs
+        engine.change_part("b", {"chemistry": name})
+        settle(engine, .1)
+        assert near(engine.parts["b"].state()["volts"], volts, .01), (name, engine.parts["b"].state())
     names = {name: create_part("battery-aa", "n", {"cells": 4, "chemistry": name}).spec() for name in ("alkaline", "NiMH")}
     assert names == {"alkaline": "4 × 1.5 V AA, 6 V", "NiMH": "4 × 1.2 V NiMH AA, 4.8 V"}, names
     assert "charged" not in create_part("usb-cable", "u").props, "A computer does not run down"

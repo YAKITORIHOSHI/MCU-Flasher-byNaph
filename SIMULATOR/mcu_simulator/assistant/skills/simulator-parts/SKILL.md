@@ -173,12 +173,12 @@ built, tell them first.
 
 ## Supplies and meters
 
-- `battery-9v`: 0.5 A at most, so no motors or servos. It feeds an Uno at VIN.
+- `battery-9v`: 0.5 A at most, so no motors or servos. It feeds an Uno at VIN. `chemistry` is `alkaline`, `zinc-carbon` (weak), `lithium`, or one to charge: `NiMH`, `NiCd` (8.4 V), `Li-ion` (7.4 V, 8.4 when full) or `LiFePO4` (9.6 V).
 - `battery-aa`: a case with `cells`, 1 to 4 of 1.5 V, and a switch, `enabled`. `joined` is `series`, where four give 6 V, or `parallel`, where they give 1.5 V for up to four times the current.
-- `chemistry` of an AA or AAA battery is `alkaline`, `zinc-carbon` (weaker), `NiMH` (1.2 V, and only this one can be charged) or `lithium`.
+- `chemistry` of an AA or AAA battery is `alkaline`, `zinc-carbon` (weaker), `NiMH` (1.2 V, and only this one of them can be charged) or `lithium`.
 - Every battery runs down: `charged` is the percent that is left, and 100 is a new one. `drain` is `in real time`, `an hour in a minute`, `an hour in a second` to watch it, or `never`. From 20 % it warns.
 - `battery-aaa`: the same case for AAA cells, which give half as much: 1.5 A without getting hot.
-- `battery-cr2032`: 3 V. Batteries in a row, plus to minus, add up. A coin cell gives only some mA: one LED, but no board and no motor.
+- `battery-cr2032`: any coin cell. `chemistry` is `CR2032`, `CR2016`, `CR2025` or `CR2450` (3 V), `LIR2032` (3.7 V, can be charged), `LR44` (1.5 V) or `SR44` (1.55 V). It gives only some mA: one LED, but no board and no motor. Batteries in a row, plus to minus, add up.
 - `function-generator`: `V~` and `GND`, up to 100 mA. `offset` is the middle and `amplitude` the whole height, so 5 and 2.5 give 0 to 5 V for a pin. Never
   let it go below 0 V at a pin.
 - `oscilloscope`: `GND` to the circuit's GND, `CH1` and `CH2` to what you want to see. `time`, `volts1` and `volts2` are for one square, and `trigger` belongs to

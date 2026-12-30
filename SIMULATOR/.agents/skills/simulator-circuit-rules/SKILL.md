@@ -158,7 +158,8 @@ This is a part of `simulator-user-rules`. The parts themselves are in `simulator
 - **Asked:** 2026-12-30, with a table of zinc-carbon, alkaline, NiMH and lithium for AA and AAA: "I want to add batteries being drained/low-bat to simulate a real-life experience for the user. [...] On config for battery, add the battery type and all and adjust the color accordingly."
 - **Where:** `sim/parts/batteries.py::DrainingBattery` and `gui/component_art.py::CELL_COLORS`.
 - **Guard:** `selftest/test_new_parts.py::test_draining_batteries`, `selftest/test_wiring.py::check_draining_battery`.
-- **Ours:** what is left stays after Stop and in the project. From 20 % a label says so. See `simulator-solver`.
+- **Also:** "For the other batteries, make use of these datasheet", with volts and mAh of 9 V and coin types. A range counts by its middle.
+- **Ours:** what is left stays after Stop. From 20 % a label says so. See `simulator-solver`.
 
 ### The power draw follows what each part does at that moment
 

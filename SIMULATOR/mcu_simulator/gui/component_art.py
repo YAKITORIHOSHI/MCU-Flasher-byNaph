@@ -66,7 +66,20 @@ def capacitor(name: str, value: str, volts: str, room: int) -> str:
 CELL_COLORS = {"alkaline": ("#9a5122", "#ec9f5c", "#8a4519", "#14171a", "#3f464c", "#0f1214", "#2a1407", "#f0a765"),
                "zinc-carbon": ("#8a1c1a", "#dc4a42", "#7f1816", "#23282c", "#59626a", "#1b1f22", "#fff3f0", "#ffffff"),
                "NiMH": ("#1b6538", "#41b06d", "#185a32", "#aab4b9", "#f6f8f9", "#9ba6ab", "#f1fff6", "#1b6538"),
-               "lithium": ("#27569c", "#6ea5ea", "#234d8c", "#9aa4aa", "#eef1f3", "#8b959b", "#f3f8ff", "#1f4a86")}
+               "lithium": ("#27569c", "#6ea5ea", "#234d8c", "#9aa4aa", "#eef1f3", "#8b959b", "#f3f8ff", "#1f4a86"),
+               "NiCd": ("#96690f", "#eabb42", "#865c0b", "", "", "", "#2e2103", ""),
+               "Li-ion": ("#513899", "#9d84ea", "#48318b", "", "", "", "#f6f2ff", ""),
+               "LiFePO4": ("#126a70", "#43c0c4", "#0f5d62", "", "", "", "#effdfd", "")}
+# Three shades of the metal and the writing on it.
+COIN_COLORS = {"LIR2032": ("#f8f5ff", "#ddd6f2", "#a79fc4", "#513899"), "LR44": ("#fffaf0", "#eadcc4", "#b8a585", "#7a4015"),
+               "SR44": ("#ffffff", "#eceff1", "#b9c0c5", "#3f474e")}
+LITHIUM_COIN = "#fdfefe", "#dfe4e7", "#a7afb5", "#27569c"
+
+
+def _left(charged: int, full: str, plain: str) -> dict:
+    """What a battery prints on its last line: ``full`` when it is new, and else the percent that is left, in the color of a warning."""
+    return {"left": full if charged >= 100 else f"{charged} %",
+            "tell": "#ff6b5e" if charged <= 5 else "#ffb84d" if charged <= 20 else plain}
 
 
 @lru_cache(maxsize=32)
@@ -79,9 +92,33 @@ def battery_case(size: str, cells: int, on: bool, parallel: bool = False, chemis
     turned = "".join(f'<g transform="translate({9 + each * at} 36)"><use href="#cell"{turn if at % 2 else ""}/></g>' for at in range(cells))
     turned += "".join(f'<rect x="30" y="{y}" width="{wide - 60}" height="5" rx="1.5" fill="#d9dee1" stroke="#7b858c" stroke-width=".6"/>' for y in (36, foot)) if parallel else ""
     paint = dict(zip(("a", "b", "c", "d", "e", "f", "ink", "plus"), CELL_COLORS[chemistry]))
-    return _filled(f"BATTERIES/{size.lower()}", **paint, volts=f"{volts:g}", type=chemistry.upper() if chemistry != "NiMH" else chemistry,
-                   left=f" · {charged} %" if charged < 100 else "", tell="#ff6b5e" if charged <= 5 else "#ffb84d" if charged <= 20 else "#c3cbd0", wide=wide, case=f"{wide - 1.6:g}", bay=wide - 10, shine=wide - 5, middle=wide // 2, cells=turned, count=cells,
+    left = _left(charged, "", "#c3cbd0")
+    return _filled(f"BATTERIES/{size.lower()}", **paint, volts=f"{volts:g}", type=chemistry.upper() if chemistry.islower() else chemistry,
+                   left=left["left"] and f" · {left['left']}", tell=left["tell"], wide=wide, case=f"{wide - 1.6:g}", bay=wide - 10, shine=wide - 5, middle=wide // 2, cells=turned, count=cells,
                    knob=1.5 if on else -18.5, key="#58c777" if on else "#9aa4aa", onink="#ffffff" if on else "#7e888e", offink="#7e888e" if on else "#ffffff")
+
+
+@lru_cache(maxsize=32)
+def nine_volt(chemistry: str, volts: float, amp_hours: float, charged: int = 100) -> str:
+    a, b, c, *_, ink, _ = CELL_COLORS[chemistry]
+    kind = chemistry.upper() if chemistry.islower() else chemistry
+    return _filled("BATTERIES/9v", a=a, b=b, c=c, ink=ink, volts=f"{volts:g}", large=42 if volts == 9 else 30, type=kind,
+                   small=min(12.5, round(125 / len(kind), 1)), **_left(charged, f"{amp_hours * 1000:g} mAh", "#a9b3b9"))
+
+
+@lru_cache(maxsize=32)
+def coin_cell(name: str, size: tuple[int, int], volts: float, amp_hours: float, charged: int = 100) -> str:
+    """The cell and its holder in the same scale as the other coin cells. Its legs are always 30 apart."""
+    (wide, high), (a, b, c, ink) = size, COIN_COLORS.get(name, LITHIUM_COIN)
+    middle, foot, radius = wide // 2, high - 16, (high - 36) / 2
+    left = _left(charged, f"{amp_hours * 1000:g} mAh", ink)
+    if 5 < charged <= 20:
+        left["tell"] = "#b45f06"  # the yellow of a warning cannot be read on metal
+    return _filled("BATTERIES/coin", wide=wide, high=high, middle=middle, center=f"{radius + 10:g}", radius=f"{radius:g}", scale=f"{radius / 47:.3f}",
+                   rim=f"{radius + 15:g}", half=middle - 6, tall=f"{radius + 11:g}", right=wide - 6, inner=wide - 12, foot=foot, low=foot - 6, leg=high - 22,
+                   plus=middle - 16.8, minus=middle + 13.2, clip=middle // 5, edge=middle // 5 + 4, sign=middle // 2 + 4, sign4=middle // 2,
+                   a=a, b=b, c=c, ink=ink, type=name, large=24 if len(name) == 4 else 19 if len(name) == 6 else 17,
+                   volts=f"{volts:g}", small=10.5, **left)
 
 
 INDUCTOR_TURNS = {"air": (3, 5, 7, 9), "ring": (10, 14, 18, 22)}  # a coil has a picture for each number of turns

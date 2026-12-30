@@ -2867,6 +2867,20 @@ def check_draining_battery(app) -> None:
             window._set_properties(battery, {"chemistry": chemistry})
             looks.add(item.art())
         assert len(looks) == 4, "Each type has its own colors"
+        for kind in "battery-9v", "battery-cr2032":
+            uid = window._add_part(kind, QPointF(400, 0))
+            other = scene.part_items[uid]
+            pin, looks = other.mapToScene(other._pads[0].pos), set()
+            for chemistry in other.part.prop_defs()["chemistry"].choices:
+                window._set_properties(uid, {"chemistry": chemistry})
+                looks.add(other.art())
+                assert other.mapToScene(other._pads[0].pos) == pin, f"{chemistry} moves its wires"
+                assert "{" not in other.art(), chemistry
+            assert len(looks) == 7, kind
+            window.palette.search.setText(chemistry)
+            assert kind in window.palette.kinds(), f"A search for {chemistry} finds it"
+            window.palette.search.clear()
+            window._delete_part(uid)
         window._set_properties(battery, {"chemistry": "alkaline"})
         window._play()
         until = time.monotonic() + 15
@@ -5409,7 +5423,7 @@ CHECKS = (
     check_every_part_is_kept, check_schematic_file,
     check_schematic_view, check_schematic_landscape,
     check_schematic_editing,
-    check_title_bar, check_empty_places, check_schematic_stays_neat,
+    check_title_bar, check_empty_places, check_schematic_stays_neat, check_draining_battery,
     check_panel_tabs,
     check_open_map,
     check_power_and_pins,
@@ -5451,6 +5465,11 @@ if __name__ == "__main__":
     QSettings.setPath(QSettings.Format.IniFormat, QSettings.Scope.UserScope, settings.name)
     app = QApplication([])
     theme.apply_application_theme(app)
+    names = {check.__name__.removeprefix("check_") for check in CHECKS}
+    made = {name.removeprefix("check_") for name, check in list(globals().items())  # one with another argument is a helper
+            if name.startswith("check_") and check.__code__.co_varnames[:check.__code__.co_argcount] in ((), ("app",))}
+    if missed := (made | set(sys.argv[1:])) - names:
+        sys.exit(f"Not in CHECKS: {', '.join(sorted(missed))}")
     for check in CHECKS:  # test_wiring.py open_map runs that check alone
         if not sys.argv[1:] or check.__name__.removeprefix("check_") in sys.argv[1:]:
             check(*(app,) * check.__code__.co_argcount)

@@ -269,7 +269,7 @@ class ComponentLibrary(QWidget):
                 continue
             names = {kind: _name(kind) for kind in kinds}
             found = [kind for kind, name in names.items()
-                     if all(field in f"{name} {category}".casefold() for field in fields)]
+                     if all(field in f"{name} {category} {' '.join(getattr(CATALOG.get(kind), 'TYPES', ()))}".casefold() for field in fields)]
             if found:
                 QListWidgetItem(category, self.cards).setFlags(Qt.ItemFlag.NoItemFlags)
             for kind in found:

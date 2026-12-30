@@ -351,7 +351,7 @@ def _device_symbol(part, reference):
     if isinstance(part, Lm317Part):
         pads = {pin: ((part.id, pin), label, str(number)) for number, (pin, label) in enumerate(part.PINS, 1)}
         return _boxed_symbol(f"{reference} · LM317", "ic-regulator", [pads["IN"], pads["ADJ"]], [pads["OUT"]], 90)
-    name = part.spec().partition(",")[0] if isinstance(part, (ResistorPart, InductorPart, TransformerPart, PenlightPart, *CAPACITORS)) else part.LABEL
+    name = part.spec().partition(",")[0] if isinstance(part, (ResistorPart, InductorPart, TransformerPart, *BATTERIES, *CAPACITORS)) else part.LABEL
     title = f"{reference} · {name}"
     if kind in SERVO_KINDS:
         pins = []

@@ -73,7 +73,7 @@ Two supplies or batteries in series give plus and minus, as an op-amp needs. `si
 
 ## Batteries
 
-`sim/parts/batteries.py::DrainingBattery` takes what it delivers from its ampere hours, and `charged` is the percent that is left. Its own volts follow a curve of its type, and its resistance grows to four times. The circuit is only told when either changes enough to matter, because every change is solved anew. `drain` lets time go 60 or 3600 times as fast for the battery alone, so that a person can watch it. `sim/parts/batteries.py::CHEMISTRIES` has the figures of each type and size, and only NiMH takes a charge back. The USB cable is no such battery.
+`sim/parts/batteries.py::DrainingBattery` takes what it delivers from its ampere hours, and `charged` is the percent that is left. Its own volts follow a curve of its type, and its resistance grows to four times. The circuit is only told when either changes enough to matter, because every change is solved anew. `drain` lets time go 60 or 3600 times as fast for the battery alone, so that a person can watch it. Each battery has its types in `TYPES`, a table of `sim/parts/batteries.py::Cell`, which also says which ones take a charge back. Volts are those that a maker prints, so a full Li-ion one gives 8.4 V and not 7.4. The comment above the tables says which ohms and amperes are estimates. The USB cable is no such battery.
 
 ## What is still simplified
 
