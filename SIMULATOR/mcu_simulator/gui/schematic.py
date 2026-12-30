@@ -131,15 +131,26 @@ def save(path: Path, data: dict, *, rest=False, around=nullcontext()) -> None:
     payload = (_as_text(data, rest) + "\n").encode("utf-8")
     if len(payload) > FILE_LIMIT:
         raise ValueError("The schematic exceeds the 64 MiB file limit.")
+    output = _beside(path, payload)
+    with around:
+        for pause in (.02, .05, .1, .3):  # Windows replaces no file that a virus scanner or OneDrive reads at that moment
+            if output.commit():
+                return
+            time.sleep(pause)
+            output = _beside(path, payload)
+        if not output.commit():
+            raise OSError(output.errorString())
+
+
+def _beside(path: Path, payload: bytes) -> QSaveFile:
+    """The new file, complete, beside the old one."""
     output = QSaveFile(str(path))
     if not output.open(QIODevice.OpenModeFlag.WriteOnly):
         raise OSError(output.errorString())
     if output.write(payload) != len(payload):
         output.cancelWriting()
         raise OSError(output.errorString())
-    with around:
-        if not output.commit():
-            raise OSError(output.errorString())
+    return output
 
 
 def _point(value) -> tuple[float, float]:

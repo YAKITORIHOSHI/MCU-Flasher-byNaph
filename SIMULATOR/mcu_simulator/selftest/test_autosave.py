@@ -17,7 +17,7 @@ from PySide6.QtCore import QEventLoop, QPoint, QPointF, QSettings, Qt, QTimer
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QMessageBox
 
-from gui import autosave, schematic, theme
+from gui import autosave, schematic, sketch_project, theme
 from gui.assistant import prepare
 from gui.assistant_commands import Commands
 from gui.main_window import MainWindow
@@ -192,6 +192,28 @@ def check_during_a_drag(app, root: Path) -> None:
         leave(window)
 
 
+def check_file_in_use(app, root: Path) -> None:
+    """Windows replaces no file that another program reads at that moment, so a save tries again for a moment, and then says why."""
+    path, busy = root / "InUse.mcusim", [2]
+
+    class Busy(schematic.QSaveFile):
+        def commit(self):
+            busy[0] -= 1
+            return False if busy[0] >= 0 else super().commit()
+
+    with patch.object(schematic, "QSaveFile", Busy):
+        schematic.save(path, {"wires": [], "turn": 1})
+        assert json.loads(path.read_text("utf-8"))["turn"] == 1
+        busy[0] = 99
+        try:
+            schematic.save(path, {"wires": [], "turn": 2})
+        except OSError:
+            pass
+        else:
+            raise AssertionError("A file that stays in use is not saved, and nobody hears of it")
+    assert json.loads(path.read_text("utf-8"))["turn"] == 1 and len(list(root.glob("InUse*"))) == 1, "The old file stays whole, with nothing beside it"
+
+
 def check_other_writers(app, root: Path) -> None:
     """A circuit that came from outside, such as from the Cloud, is never written over, and a full disk opens no window."""
     window = saved_window(root)
@@ -243,7 +265,9 @@ sys.path[:0] = {path!r}
 from PySide6.QtCore import QSettings, QTimer
 QSettings.setPath(QSettings.Format.IniFormat, QSettings.Scope.UserScope, {settings!r})
 QSettings.setPath(QSettings.Format.NativeFormat, QSettings.Scope.UserScope, {settings!r})
-from gui import theme
+from pathlib import Path
+from gui import autosave, sketch_project, theme
+autosave.app_cache_dir = sketch_project.app_cache_dir = lambda: Path({cache!r})
 app = theme.application([])
 from gui.main_window import MainWindow
 from gui.projects import new_project
@@ -286,7 +310,7 @@ def check_never_saved(app, root: Path) -> None:
     assert copies() == [], "Who does not want it does not find it again"
 
     here = Path(__file__).resolve().parents[1]  # the app finds MCU Flasher above it by itself, after its own folder
-    code = KILLED.format(path=[str(here), *(path for path in sys.path if Path(path) not in (here, here.parents[1]))], settings=str(root / "settings"))
+    code = KILLED.format(path=[str(here), *(path for path in sys.path if Path(path) not in (here, here.parents[1]))], settings=str(root / "settings"), cache=str(store.parent))
     process = subprocess.Popen([sys.executable, "-B", "-c", code], stdout=subprocess.PIPE, text=True)
     try:
         assert "kept" in process.stdout.readline()
@@ -350,8 +374,10 @@ if __name__ == "__main__":
         for kind in (QSettings.Format.IniFormat, QSettings.Format.NativeFormat):
             QSettings.setPath(kind, QSettings.Scope.UserScope, str(folder / "settings"))
         os.environ["XDG_CACHE_HOME"] = os.environ["LOCALAPPDATA"] = str(folder / "cache")
+        # Beside the person's own unsaved projects, and those of another run of this test, which are in the app's folder.
+        autosave.app_cache_dir = sketch_project.app_cache_dir = lambda: folder / "cache"
         app = QApplication.instance() or theme.application([])
-        for check in (check_saves_itself, check_beside_the_assistant, check_during_a_drag, check_other_writers, check_closing,
+        for check in (check_saves_itself, check_beside_the_assistant, check_during_a_drag, check_file_in_use, check_other_writers, check_closing,
                       check_never_saved, check_no_stutter):
             if len(sys.argv) > 1 and check.__name__.removeprefix("check_") not in sys.argv[1:]:
                 continue
