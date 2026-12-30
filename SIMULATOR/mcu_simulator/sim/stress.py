@@ -1,5 +1,6 @@
 """Electrical stress estimates for the simulator's idealized loads and rails."""
 
+import math
 from dataclasses import dataclass
 
 from .boards import CHIP_BOARDS
@@ -7,7 +8,7 @@ from .parts.base import PoweredPart
 from .parts.capacitors import CAPACITORS
 from .parts.diodes import DiodePart
 from .parts.analog import AmplifierIC, OptocouplerIC, Regulator, Warms
-from .parts.batteries import BatteryPart
+from .parts.batteries import BatteryPart, DrainingBattery, LOW
 from .parts.basic import RESISTIVE_SENSORS, BuzzerPart, SlideSwitchPart
 from .parts.instruments import OscilloscopePart
 from .parts.integrated import ACSupply, LogicIC
@@ -23,6 +24,7 @@ SPIKE = .02  # of the time: what is shorter does not wear a transistor out by it
 WEAK_PIN_AMPS = .015  # the nRF52833's, which the micro:bit has
 CHIP_AMPS = .2  # what all pins of an ATmega328P or an ATtiny may give or take together
 SIGNAL_BREAKS = 7.0  # volts from an output. A pin's own limit is lower, but an output gives too little current to break it at once
+LOW_BATTERY = "Low battery"
 PIN_SHORT_AMPS = .2  # estimate: what a pin's own transistor lets through into a short circuit
 
 
@@ -40,6 +42,9 @@ class Stress:
         return self.reading / self.limit
 
     def alert(self, broken=False):
+        if self.title == LOW_BATTERY:  # nothing breaks by it
+            left = f"{100 - self.reading:.0f} % left" if self.reading < 100 else "empty"
+            return f"{self.title} · {left}", "It gives less voltage and current. Right-click it for new batteries, or set its charge.", False
         title = "Damaged" if broken else self.title
         if not broken and self.reading > self.limit + 1e-6:
             title = BURNING + title
@@ -166,6 +171,8 @@ def stress_readings(engine):
             amps = part.amps
             record(uid, "Overcurrent", "Battery", amps, part.WARN_AMPS, part.MOST_AMPS, "A")
             record(uid, "Charging", "Battery", -amps, .2 * part.MOST_CHARGE, part.MOST_CHARGE, "A backward")
+            if isinstance(part, DrainingBattery) and part.props["charged"] <= LOW and part.is_on:
+                readings.setdefault(uid, Stress(LOW_BATTERY, "Battery", 100 - part.props["charged"], 100 - LOW, math.inf, "% used"))
         elif isinstance(part, Transistor):
             path, name = part.path(), part.LABEL.split(" ")[0]
             if path is not None:

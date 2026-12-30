@@ -255,6 +255,48 @@ def test_batteries():
     assert .9 < engine.parts["l"].brightness and not engine.parts["b"].broken and not engine.parts["l"].broken, engine.alerts
 
 
+def test_draining_batteries():
+    """A battery holds so many ampere hours. What it delivers empties it, and near the end its volts fall."""
+    def loaded(kind, props, ohms=10):
+        return bench({"b": (kind, props), "l": ("resistor", {"ohms": ohms, "watts": 50})}, [(("b", "V+"), ("l", "1")), (("l", "2"), ("b", "GND"))])
+
+    fast = {"drain": "an hour in a second"}
+    engine = loaded("battery-aa", fast)
+    battery, seen = engine.parts["b"], []
+    while battery.props["charged"] and len(seen) < 30:
+        settle(engine, 1.0, .004)
+        seen.append((battery.props["charged"], battery.state()["volts"], engine.map_alerts.get("b", ("",))[0]))
+    assert 17 <= len(seen) <= 23, f"2.5 Ah give 0.13 A for about 19 hours, not {len(seen)}"
+    assert all(after[1] <= before[1] + 1e-6 for before, after in zip(seen, seen[1:])) and seen[0][1] > 1.4, seen
+    assert all((left <= 20) == title.startswith("Low battery") for left, _, title in seen) and "empty" in seen[-1][2], seen
+    settle(engine, .1)
+    assert battery.state()["volts"] < .05 and battery.amps < .01, "An empty one gives nothing"
+    battery.set_prop("charged", 100)
+    settle(engine, .1)
+    assert battery.state()["volts"] > 1.4 and "b" not in engine.alerts, "And a new one all of it"
+
+    left = {}
+    for name, kind, props in (("never", "battery-aa", {"drain": "never"}), ("real time", "battery-aa", {}), ("one", "battery-aa", fast),
+                              ("two in parallel", "battery-aa", fast | {"cells": 2, "joined": "parallel"}), ("small", "battery-aaa", fast),
+                              ("zinc-carbon", "battery-aa", fast | {"chemistry": "zinc-carbon"}), ("off", "battery-aa", fast | {"enabled": False}),
+                              ("9 V", "battery-9v", fast), ("coin", "battery-cr2032", fast)):
+        engine = loaded(kind, props, 100)
+        settle(engine, 1.0, .004)
+        left[name] = engine.parts["b"].fullness
+    assert left["never"] == left["off"] == 100 and 99.999 < left["real time"] < 100, left
+    assert left["zinc-carbon"] < left["small"] < left["one"] < left["two in parallel"] < 100 and left["9 V"] < left["coin"] < 95, left
+
+    # Only a rechargeable one takes back what another supply pushes into it.
+    for chemistry, fuller in ("NiMH", True), ("alkaline", False):
+        engine = bench({"b": ("battery-aa", fast | {"chemistry": chemistry, "charged": 40}), "s": ("dc-supply", {"voltage": 3}), "l": ("resistor", {"ohms": 10, "watts": 50})},
+                       [(("s", "V+"), ("l", "1")), (("l", "2"), ("b", "V+")), (("s", "GND"), ("b", "GND"))])
+        settle(engine, 1.0, .004)
+        assert (engine.parts["b"].fullness > 41) == fuller and engine.parts["b"].fullness >= 40, (chemistry, engine.parts["b"].fullness)
+    names = {name: create_part("battery-aa", "n", {"cells": 4, "chemistry": name}).spec() for name in ("alkaline", "NiMH")}
+    assert names == {"alkaline": "4 × 1.5 V AA, 6 V", "NiMH": "4 × 1.2 V NiMH AA, 4.8 V"}, names
+    assert "charged" not in create_part("usb-cable", "u").props, "A computer does not run down"
+
+
 def test_motors():
     """Speed and current, both directions, PWM through a transistor, too much voltage, and a pin that drives one alone."""
     for kind, volts, rpm in (("dc-motor", 5, 9400), ("gearmotor", 6, 199)):

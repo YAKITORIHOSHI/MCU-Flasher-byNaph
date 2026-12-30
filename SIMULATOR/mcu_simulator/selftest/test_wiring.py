@@ -2849,6 +2849,46 @@ def check_own_current(app) -> None:
         close_fixture(window)
 
 
+def check_draining_battery(app) -> None:
+    """A battery runs down in a run, keeps what is left after Stop, says when it is low, and looks like its type."""
+    from gui.projects import new_project
+
+    window = ghost_window()
+    try:
+        window._replace_project(new_project())
+        scene = window.scene
+        battery = window._add_part("battery-aa", QPointF(0, 0), 0, False, {"charged": 24, "drain": "an hour in a second"})
+        load = window._add_part("resistor", QPointF(0, -140), 0, False, {"ohms": 10, "watts": 50})
+        assert scene.wire((battery, "V+"), (load, "1")) and scene.wire((load, "2"), (battery, "GND"))
+        item = scene.part_items[battery]
+        full, looks = item.part.props["charged"], set()
+        assert item.menu_settings()["New, fully charged"] == ("charged", 100)
+        for chemistry in item.part.prop_defs()["chemistry"].choices:
+            window._set_properties(battery, {"chemistry": chemistry})
+            looks.add(item.art())
+        assert len(looks) == 4, "Each type has its own colors"
+        window._set_properties(battery, {"chemistry": "alkaline"})
+        window._play()
+        until = time.monotonic() + 15
+        while time.monotonic() < until and battery not in scene._stress_badges:
+            app.processEvents()
+            time.sleep(.01)
+        assert battery in scene._stress_badges and "Low battery" in window.engine.alerts[battery][0], window.engine.alerts
+        window._stop_btn.click()
+        app.processEvents()
+        left = scene.part_items[battery].part.props["charged"]
+        assert left <= 20 < full, left
+        assert schematic.circuit_snapshot(scene)["parts"][0]["props"]["charged"] == left, "A project keeps it"
+        assert f"{left} %" in scene.part_items[battery].art()
+        window._play()
+        app.processEvents()
+        window._set_properties(battery, {"charged": 100})  # new batteries, also in a run
+        assert window.engine.parts[battery].props["charged"] > 90
+        window._stop_btn.click()
+    finally:
+        close_fixture(window)
+
+
 def check_burning_label(app) -> None:
     """An LED just over its rating has no label on the map, and one over its damage limit has one. Other warnings stay."""
     window = ghost_window()

@@ -28,7 +28,7 @@ from .parts.motors import MotorPart, RelayPart
 from .parts.transistors import Transistor
 from .pinhub import MCU, board_pin, native_pin, net_roots
 from .power import ATTINYS, RAIL_VOLTS, input_label, input_limits
-from .stress import PIN_SHORT_AMPS, pin_name, stress_readings
+from .stress import LOW_BATTERY, PIN_SHORT_AMPS, pin_name, stress_readings
 
 ERROR, WARNING = "error", "warning"
 STEP = .002        # seconds that a trial runs at a time
@@ -524,6 +524,8 @@ class _Survey:
             limit = f"{reading.limit if burns else reading.warning:g} {reading.unit}"
             if reading.title == "Reverse polarity":
                 text, fix = f"{here} has plus and minus swapped ({reading.reading:.3g} V backward).", fix
+            elif reading.title == LOW_BATTERY:
+                text = f"{name} is empty." if reading.reading >= 100 else f"{name} has {100 - reading.reading:.0f} % of its charge left."
             elif reading.title == "Reverse voltage":
                 text = f"{here} gets {amount} in the wrong direction{trial}, and it takes {limit}."
             else:
@@ -613,6 +615,7 @@ ADVICE = {
     "Reverse voltage": ("REVERSED", "Swap its two legs, or use a diode for a higher voltage.", ""),
     "Reverse polarity": ("REVERSED", "Swap its plus and minus.", "Most parts survive this only for a moment."),
     "Overheating": ("OVERHEATING", "Use a larger resistor, or a part for more watts.", ""),
+    LOW_BATTERY: ("BATTERY", "Put in new batteries: right-click it, or set its charge to 100 %.", "It gives less voltage and current the emptier it is."),
     "Charging": ("REVERSED", "Take the battery off the other supply. It cannot be charged this way.", ""),
 }
 

@@ -484,7 +484,7 @@ def ac_supply(kind):
 
 
 @every("battery-9v", what="9 V open, sags by its inner 1.7 Ω, hot when shorted, not to be charged", against="Energizer 522: 1.7 Ω inside")
-@every("battery-aa", what="1.5 V for each of 1 to 4 cells in series and 1.5 V in parallel, 0.15 Ω each, the switch of its case", against="Energizer E91: 0.15 to 0.3 Ω inside")
+@every("battery-aa", what="1.5 V for each of 1 to 4 cells in series and 1.5 V in parallel, 0.15 Ω each, the switch of its case", against="Energizer E91: 0.15 to 0.3 Ω inside, L91: 0.12 to 0.3 Ω, Eveready 1215: 0.5 Ω")
 @every("battery-aaa", what="The same case for smaller cells, 0.25 Ω each", against="Energizer E92: 0.15 to 0.3 Ω inside")
 @every("battery-cr2032", what="3 V open, sags by its inner 15 Ω", against="Energizer CR2032: 10 to 20 Ω inside")
 @every("usb-cable", what="5 V, and its data wires are not on the supply", against="USB 2.0: 4.75 to 5.25 V, 0.5 A")
@@ -493,6 +493,9 @@ def battery(kind):
              **{size: tuple(case for cells in range(1, 5) for case in (({"cells": cells, "joined": "parallel"}, 1.5, inside / cells),
                                                                        ({"cells": cells}, 1.5 * cells, inside * cells)))
                 for size, inside in (("battery-aa", .15), ("battery-aaa", .25))}}[kind]
+    for chemistry, each, inside in {"battery-aa": (("zinc-carbon", 1.5, .5), ("NiMH", 1.2, .03), ("lithium", 1.5, .2)),
+                                    "battery-aaa": (("zinc-carbon", 1.5, .8), ("NiMH", 1.2, .05), ("lithium", 1.5, .25))}.get(kind, ()):
+        cases += ({"cells": 2, "chemistry": chemistry}, 2 * each, 2 * inside),
     for props, own, inside in cases:
         load = own / .02
         engine = wait(bench({"x": (kind, props), "r": ("resistor", {"ohms": load, "watts": 1.0})}, [(("x", "V+"), ("r", "1")), (("r", "2"), ("x", "GND"))], None))

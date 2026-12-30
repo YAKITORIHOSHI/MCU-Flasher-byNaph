@@ -153,6 +153,13 @@ This is a part of `simulator-user-rules`. The parts themselves are in `simulator
 - **Guard:** `selftest/test_components.py::test_multimeter` and `selftest/test_wiring.py::check_multimeter`.
 - **Ours:** Receives and Delivers, for boards as well. AC is shown as RMS. PWM and pins that a sketch switches fast are shown as their average, and `selftest/test_components.py::test_fast_signals` holds that.
 
+### Batteries have a type and run down
+
+- **Asked:** 2026-12-30, with a table of zinc-carbon, alkaline, NiMH and lithium for AA and AAA: "I want to add batteries being drained/low-bat to simulate a real-life experience for the user. [...] On config for battery, add the battery type and all and adjust the color accordingly."
+- **Where:** `sim/parts/batteries.py::DrainingBattery` and `gui/component_art.py::CELL_COLORS`.
+- **Guard:** `selftest/test_new_parts.py::test_draining_batteries`, `selftest/test_wiring.py::check_draining_battery`.
+- **Ours:** what is left stays after Stop and in the project. From 20 % a label says so. See `simulator-solver`.
+
 ### The power draw follows what each part does at that moment
 
 - **Asked:** 2026-12-26: "Fix the power draw calculation in my MCU simulator", which read 596.4 mA with all four relays on, "make current depend on each component's state" and "Supply: power = voltage x total current; show live and peak current, and warn if demand exceeds the limit." Their figures: 71.4 mA for a relay's coil and 5 mA for its lights while it is on and 0 when off, 160 mA and 1.3 A at the start for the gearmotor, 100 mA and 1 A for the DC motor, about 100 ms from one to the other, 50 mA for an Uno, 80 mA for a 20x4 I2C LCD with its backlight, 5 mA for an ATtiny85, and (volts - 2.0 V) / resistance for an LED. "These are typical estimates, so make them editable component properties."

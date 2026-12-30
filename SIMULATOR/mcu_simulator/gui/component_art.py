@@ -62,8 +62,15 @@ def capacitor(name: str, value: str, volts: str, room: int) -> str:
     return _filled(f"CAPACITORS/{name}", value=value, volts=volts, scale=f"{min(1.0, room / len(value)):.2f}")
 
 
+# Three shades of the label, three of the tip, the writing, and the plus on the tip.
+CELL_COLORS = {"alkaline": ("#9a5122", "#ec9f5c", "#8a4519", "#14171a", "#3f464c", "#0f1214", "#2a1407", "#f0a765"),
+               "zinc-carbon": ("#8a1c1a", "#dc4a42", "#7f1816", "#23282c", "#59626a", "#1b1f22", "#fff3f0", "#ffffff"),
+               "NiMH": ("#1b6538", "#41b06d", "#185a32", "#aab4b9", "#f6f8f9", "#9ba6ab", "#f1fff6", "#1b6538"),
+               "lithium": ("#27569c", "#6ea5ea", "#234d8c", "#9aa4aa", "#eef1f3", "#8b959b", "#f3f8ff", "#1f4a86")}
+
+
 @lru_cache(maxsize=32)
-def battery_case(size: str, cells: int, on: bool, parallel: bool = False) -> str:
+def battery_case(size: str, cells: int, on: bool, parallel: bool = False, chemistry: str = "alkaline", volts: float = 1.5, charged: int = 100) -> str:
     """In series the cells lie the other way around by turns, as the springs in a real one do. In parallel all point the same way,
     and a strip of metal joins them at each end."""
     each, half, foot = {"AA": (90, "41 135", 303), "AAA": (70, "31 120", 273)}[size]  # a cell's room, its middle, and the strip below it
@@ -71,7 +78,9 @@ def battery_case(size: str, cells: int, on: bool, parallel: bool = False) -> str
     turn = "" if parallel else f' transform="rotate(180 {half})"'
     turned = "".join(f'<g transform="translate({9 + each * at} 36)"><use href="#cell"{turn if at % 2 else ""}/></g>' for at in range(cells))
     turned += "".join(f'<rect x="30" y="{y}" width="{wide - 60}" height="5" rx="1.5" fill="#d9dee1" stroke="#7b858c" stroke-width=".6"/>' for y in (36, foot)) if parallel else ""
-    return _filled(f"BATTERIES/{size.lower()}", wide=wide, case=f"{wide - 1.6:g}", bay=wide - 10, shine=wide - 5, middle=wide // 2, cells=turned, count=cells,
+    paint = dict(zip(("a", "b", "c", "d", "e", "f", "ink", "plus"), CELL_COLORS[chemistry]))
+    return _filled(f"BATTERIES/{size.lower()}", **paint, volts=f"{volts:g}", type=chemistry.upper() if chemistry != "NiMH" else chemistry,
+                   left=f" · {charged} %" if charged < 100 else "", tell="#ff6b5e" if charged <= 5 else "#ffb84d" if charged <= 20 else "#c3cbd0", wide=wide, case=f"{wide - 1.6:g}", bay=wide - 10, shine=wide - 5, middle=wide // 2, cells=turned, count=cells,
                    knob=1.5 if on else -18.5, key="#58c777" if on else "#9aa4aa", onink="#ffffff" if on else "#7e888e", offink="#7e888e" if on else "#ffffff")
 
 

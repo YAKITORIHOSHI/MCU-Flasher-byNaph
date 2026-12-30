@@ -71,11 +71,16 @@ A part with a store keeps its state between two groups: `sim/parts/base.py::Part
 
 Two supplies or batteries in series give plus and minus, as an op-amp needs. `sim/pinhub.py::PinHub._ground_stacks` finds which net is the ground: the one that a board or a generator holds, or else the minus of the lowest supply. That also holds for two supplies with their plus on one net: only the lower minus is the ground, and the other one floats. Volts below ground are negative numbers everywhere, so compare with a minus and never with 0.
 
+## Batteries
+
+`sim/parts/batteries.py::DrainingBattery` takes what it delivers from its ampere hours, and `charged` is the percent that is left. Its own volts follow a curve of its type, and its resistance grows to four times. The circuit is only told when either changes enough to matter, because every change is solved anew. `drain` lets time go 60 or 3600 times as fast for the battery alone, so that a person can watch it. `sim/parts/batteries.py::CHEMISTRIES` has the figures of each type and size, and only NiMH takes a charge back. The USB cable is no such battery.
+
 ## What is still simplified
 
 Say so when somebody asks how exact it is.
 
 - **Outputs of boards and logic ICs** hold their voltage whatever they give. A real pin has about 25 Ω and a 74HC output about 40 Ω, so an LED at one takes up to a tenth less in reality. Too much current gives a warning and then burns, see `simulator-electrical`.
+- **Batteries** start at the volts on their label, although a new alkaline one has 1.6 V. They do not recover while they rest, and temperature and age do not matter.
 - **Inputs** have no diode to the supply. A signal above it warns and does not feed the chip backward. An Uno's inputs switch at one voltage, 2.2 V, and have no gap between LOW and HIGH.
 - **The TXS0108E** is `sim/parts/integrated.py::TranslatorIC`. Each side is held HIGH through 4 kΩ and LOW through 400 Ω, so a load below 50 kΩ to GND pulls a HIGH down, as the data sheet warns. Its short push at each edge is left out.
 - **Chips have no delay.** A comparator, a 555 and a gate answer at once. Nobody adds up the current of all outputs of a chip against the limit of its supply pins.
