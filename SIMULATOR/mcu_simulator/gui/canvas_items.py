@@ -2477,23 +2477,36 @@ class WireItem(Repainted, QGraphicsItem):
     def lie_under(self, parts) -> None:
         self._hidden, line = [], self._bounds.adjusted(self.MARKER_PADDING, self.MARKER_PADDING, -self.MARKER_PADDING, -self.MARKER_PADDING)
         line.adjust(-1, -1, 1, 1)
-        over = [part for part in parts if part[0].intersects(line)]
+        over = [(box.left(), box.top(), box.right(), box.bottom(), bounds, area, to_part)
+                for box, bounds, area, to_part in parts if box.intersects(line)]
         for end, start, x, y, along_x, along_y in self._straight_pieces() if over else ():
             length = end - start
-            piece = QRectF(QPointF(x, y), QPointF(x + length * along_x, y + length * along_y)).normalized().adjusted(-1, -1, 1, 1)
-            here = [(area, to_part) for box, area, to_part in over if box.intersects(piece)]
-            if not here:
-                continue
+            dx, dy = length * along_x, length * along_y
+            left, right = min(x, x + dx) - 1, max(x, x + dx) + 1
+            top, bottom = min(y, y + dy) - 1, max(y, y + dy) + 1
+            horizontal = abs(dx) >= abs(dy)
+            origin, span = (x, dx) if horizontal else (y, dy)
             steps = max(1, round(length / 5))
-            for step in range(steps):
-                far = length * (step + .5) / steps
-                spot = QPointF(x + far * along_x, y + far * along_y)
-                if any(area.contains(to_part.map(spot)) for area, to_part in here):
-                    first, last = start + length * step / steps, start + length * (step + 1) / steps
-                    if self._hidden and first - self._hidden[-1][1] < 1e-6:
-                        self._hidden[-1] = self._hidden[-1][0], last
-                    else:
-                        self._hidden.append((first, last))
+            hidden = set()
+            for box_left, box_top, box_right, box_bottom, bounds, area, to_part in over:
+                if box_left >= right or box_right <= left or box_top >= bottom or box_bottom <= top:
+                    continue
+                samples = range(steps)
+                if steps > 1:
+                    low, high = (bounds.left(), bounds.right()) if horizontal else (bounds.top(), bounds.bottom())
+                    first, last = sorted(((low - origin) / span * steps, (high - origin) / span * steps))
+                    samples = range(max(0, math.floor(first)), min(steps, math.ceil(last)))
+                for step in samples:
+                    far = length * (step + .5) / steps
+                    spot = QPointF(x + far * along_x, y + far * along_y)
+                    if area.contains(to_part.map(spot)):
+                        hidden.add(step)
+            for step in sorted(hidden):
+                first, last = start + length * step / steps, start + length * (step + 1) / steps
+                if self._hidden and first - self._hidden[-1][1] < 1e-6:
+                    self._hidden[-1] = self._hidden[-1][0], last
+                else:
+                    self._hidden.append((first, last))
 
     def forget_drawing(self) -> None:
         super().forget_drawing()

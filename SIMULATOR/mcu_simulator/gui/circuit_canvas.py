@@ -1190,8 +1190,12 @@ class CircuitScene(QGraphicsScene):
     def parts_over_wires(self) -> list:
         """The bodies that hide the wires under them, for `WireItem.lie_under`. Only a wire with charges on it asks."""
         if self._over_wires is None:
-            self._over_wires = [(item.mapRectToScene(item.wire_body()), item.body(), item.sceneTransform().inverted()[0])
-                                for item in self.part_items.values() if not isinstance(item, BreadboardItem) and not item.part.ONLY_WORDS]
+            self._over_wires = []
+            for item in self.part_items.values():
+                if not isinstance(item, BreadboardItem) and not item.part.ONLY_WORDS:
+                    body = item.body()
+                    self._over_wires.append((item.mapRectToScene(item.wire_body()), item.mapRectToScene(body.controlPointRect()),
+                                             body, item.sceneTransform().inverted()[0]))
         return self._over_wires
 
     def _collapse_junctions(self, routes) -> None:

@@ -88,6 +88,7 @@ This is a part of `simulator-user-rules`. The map itself is in `simulator-map-ru
 - **Asked:** 2026-12-27, with pictures of hops on the screen of a display: "Visual BUG: The wire hop was on top of the display."
 - **Where:** `gui/canvas_items.py::BridgeLayer` lies between the wires and the parts, and `gui/canvas_items.py::WireItem.lie_under` finds the pieces where no charge is drawn.
 - **Guard:** `selftest/test_wiring.py::check_hops_under_parts`.
+- **Ours:** a long wire is only looked at where the outline of a part can hide it, which keeps Play quick with many wires.
 
 ### Add joint gives a wire one more turn
 

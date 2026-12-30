@@ -83,7 +83,27 @@ def check_limits() -> None:
     print(f"A supply finds its limit in {sum(tries) / len(tries):.0f} tries on average, {max(tries)} at most")
 
 
+def check_switched_off() -> None:
+    """A pin drives nothing while the circuit is off, so what a chip answers at Stop leaves its loose pins alone. With 48 chips Stop took 34 s."""
+    from sim.engine import SimulatorEngine
+    from sim.parts import create_part
+    from sim.pinhub import MCU
+
+    engine = SimulatorEngine()
+    engine.add_part(create_part("ic-74hc595", "chip"))
+    engine.set_wires([((MCU, "5V"), ("chip", "VCC")), ((MCU, "GND1"), ("chip", "GND"))])
+    hub, solved = engine.hub, []
+    real, hub.recompute = hub.recompute, lambda net, **options: (solved.append(net), real(net, **options))
+    for live in (True, False):
+        engine.set_live(live)
+        solved.clear()
+        hub.outputs_changed("chip", ("1", "2"))
+        assert bool(solved) is live, (live, len(solved))
+    print("A circuit that is off does not solve the outputs of its chips again")
+
+
 if __name__ == "__main__":
     check_reference()
     check_steady()
     check_limits()
+    check_switched_off()

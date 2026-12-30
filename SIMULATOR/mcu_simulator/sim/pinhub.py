@@ -662,7 +662,8 @@ class PinHub:
         """Follow outputs of a part that have another level now, and conductors of it that switched, see turn()."""
         if switches:
             self.turn(part_id, switches)
-        self._output_nets.update(nid for pin in pins if (nid := self.term_net.get((part_id, pin))) is not None)
+        if self.live:
+            self._output_nets.update(nid for pin in pins if (nid := self.term_net.get((part_id, pin))) is not None)
         self._answer()
 
     def swing(self, supply) -> None:
