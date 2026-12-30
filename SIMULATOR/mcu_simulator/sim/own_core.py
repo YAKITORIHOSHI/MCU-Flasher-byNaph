@@ -280,7 +280,7 @@ class OwnCoreEngine(SimulatorEngine):
             if uno.machine is not None and (machine is None or image != getattr(machine.cpu, "flash", flash)):
                 changed.append((uno, image))
                 if machine is None:  # its program came while the circuit ran. Its wires and serial lines need a chip as they go off
-                    machine = uno.chip(bytearray(image))
+                    machine = uno.chip(bytearray(image.ljust(uno.chip.FLASH_BYTES, b"\xff")))
             uno.machine, uno.light = machine if uno.machine is not None else None, light or uno.light
             if machine is not None and eeprom is not None:
                 machine.eeprom.mem[:] = eeprom
@@ -295,7 +295,7 @@ class OwnCoreEngine(SimulatorEngine):
         super().set_live(False)
         self._hang_up()  # a pin that was let go looks like the start of a byte
         for uno, image in changed:
-            self._build_machine(uno, bytearray(image))
+            self._build_machine(uno, bytearray(image.ljust(uno.chip.FLASH_BYTES, b"\xff")))
             if (eeprom := programs.get(uno.uid, (b"", None))[1]) is not None:
                 uno.machine.eeprom.mem[:] = eeprom
 

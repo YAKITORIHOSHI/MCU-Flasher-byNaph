@@ -19,6 +19,7 @@ sys.path.append(str(Path(__file__).resolve().parents[3]))  # MCU Flasher's folde
 
 from sim import own_core
 from sim.engine import SimulatorEngine
+from sim.firmware import load_firmware
 from sim.mirror import NOTHING, Seen, ShownChip, ShownLight, Watcher, show
 from sim.own_core import OwnCoreEngine
 from sim.part_files import PartFiles
@@ -199,6 +200,33 @@ def test_serial_between_boards() -> None:
         assert all(reader.bit is None for reader in engine._readers.values()), "the line rests after Stop"
         engine.reset()
         assert engine.cpu_cycles() == 0
+    engine.close()
+
+
+def test_attiny() -> None:
+    """An ATtiny answers an Uno. Its program is kept without the empty end of its memory, and Play and Stop need a whole chip."""
+    engine, heard, tiny = OwnCoreEngine(usb_power=False), bytearray(), "tiny"
+    engine.on("line_byte", lambda byte, board_id, uart: heard.append(byte))
+    engine.set_live(False)
+    engine.replace_circuit([], [((MCU, 12), G), (V, (MCU, (tiny, "5V"))), (G, (MCU, (tiny, "GND"))), ((MCU, 5), (MCU, (tiny, 1))), ((MCU, 0), (MCU, (tiny, 0)))],
+                           board_keys={MCU: "uno", tiny: "attiny85"})
+    engine.set_serial_lines({}, {0: ((MCU, 0), 9600, ((tiny, 0),))})
+    engine.load_firmware(SKETCHES / "pair.hex", start=False)
+    program = bytes(load_firmware(SKETCHES / "tiny85.hex", 8192)[0]).rstrip(b"\xff")
+    for turn in range(3):
+        play(engine)
+        assert engine.away, f"Play {turn} left the circuit in the window"
+        if not turn:
+            engine.set_flash(tiny, program)
+        engine.start()
+        heard.clear()
+        wait(engine, lambda: b"q" in heard)  # it answers "ping" with the next letter, and misses what comes while it sends
+        wait(engine, lambda: engine.hub.mcu[tiny, 0]["mode"] == "out" and engine.hub.nets[engine.hub.term_net[MCU, 0]].level)
+        engine.stop()
+        engine.set_live(False)
+        assert not engine.away and not engine.live and engine.unos[tiny].flash == program, turn
+        assert engine.unos[tiny].machine is not None and engine._readers[0].bit is None, turn
+        engine.reset()
     engine.close()
 
 

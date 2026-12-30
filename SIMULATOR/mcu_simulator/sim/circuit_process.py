@@ -84,7 +84,7 @@ class CircuitProcess:
         for uid, (image, eeprom) in plan["programs"].items():
             uno = engine.unos[uid]
             uno.flash = image
-            engine._build_machine(uno, bytearray(image), keep_clock=True)
+            engine._build_machine(uno, bytearray(image.ljust(uno.chip.FLASH_BYTES, b"\xff")), keep_clock=True)
             uno.started = False
             if eeprom is not None:
                 uno.machine.eeprom.mem[:] = eeprom
