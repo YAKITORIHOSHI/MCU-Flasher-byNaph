@@ -801,9 +801,9 @@ def level_shifter(kind):
         for down in False, True, False:
             engine.parts["b"].press(down)
             assert (volts(engine, "x", out) < .1) == down and (down or volts(engine, "x", out) > top - .01), (out, down, volts(engine, "x", out))
-    engine = on([(N, ("x", "10")), (P, ("x", "1"))])
-    assert engine.hub.nets[engine.hub.term_net["x", "20"]].floating
-    assert on([(P, ("x", "10")), (P, ("x", "1"))], 1.0).hub.nets[engine.hub.term_net["x", "20"]].floating
+    for enable, low in (N, 3.3), (P, 1.0):
+        hub = on([(enable, ("x", "10")), (P, ("x", "1"))], low).hub
+        assert hub.nets[hub.term_net["x", "20"]].floating
     assert alerts(on([], 4.0), "x") == "Overvoltage" and alerts(on([], 5.5), "x").startswith("Burning")
     assert alerts(on([], 3.3, 6.0), "x") == "Overvoltage"
 

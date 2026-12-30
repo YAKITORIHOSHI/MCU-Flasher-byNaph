@@ -333,11 +333,11 @@ class GhostWorkflowChecks(unittest.TestCase):
         self.js(page, f"editorInstance.getModel().setValue({json.dumps(source)}); true")
         self.until(lambda: api.modified_files.get(api.active_file_path), "dirty Python buffer acknowledgement")
         # The saved folder must open files added on disk since the editor's first load.
-        (ghost / "sensor.py").write_text("from time import sleep_ms\n", encoding="utf-8")
+        (ghost / "sensor.py").write_text("from time import sleep_ms\n", encoding="utf-8", newline="\n")
         target = self.root / "SavedPython"
         with patch("main.qt.ghost_sketch.ask_ghost_save_location", return_value=(str(self.root), target.name)) as picker:
             window._shortcut_save_all()
-            self.until(lambda: not window._ghost_sketch.is_saving, "MicroPython save and cleanup")
+            self.until(lambda: not window._ghost_sketch.is_saving, "MicroPython save and cleanup", 60)  # Windows builds .venv slowly
             picker.assert_called_once()
         self.assertFalse(ghost.parent.exists())
         self.assertFalse(api.is_ghost_sketch)

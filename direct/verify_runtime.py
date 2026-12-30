@@ -215,7 +215,8 @@ class RuntimeChecks(unittest.TestCase):
             self.assertFalse(profile.low_memory)
             self.assertEqual(profile.syntax_interval_ms, 8000)
             self.assertEqual(profile.terminal_scrollback, 2000)
-            with patch.object(resources, "performance_profile", return_value=profile), patch.dict(os.environ, {"QTWEBENGINE_CHROMIUM_FLAGS": "--disable-background-timer-throttling --disable-gpu"}):
+            with patch.object(resources, "performance_profile", return_value=profile), patch.object(resources.sys, "platform", "linux"), \
+                    patch.dict(os.environ, {"QTWEBENGINE_CHROMIUM_FLAGS": "--disable-background-timer-throttling --disable-gpu"}):
                 resources.configure_webengine_environment()
                 self.assertNotIn("--disable-background-timer-throttling", os.environ["QTWEBENGINE_CHROMIUM_FLAGS"])
                 self.assertIn("--num-raster-threads=1", os.environ["QTWEBENGINE_CHROMIUM_FLAGS"])
