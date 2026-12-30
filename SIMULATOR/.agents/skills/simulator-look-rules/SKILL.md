@@ -68,10 +68,11 @@ This is a part of `simulator-user-rules`. What a part does is in `simulator-part
 - **Guard:** `selftest/test_wiring.py::check_printed_parts`.
 - **Ours:** size, material and print follow the value, such as 104 on a ceramic capacitor of 100 nF and 1N4007 on a diode.
 
-### AA batteries stand in a case with a switch
+### AA and AAA batteries stand in a case with a switch
 
 - **Asked:** 2026-12-30, with a picture of a case for four: "1.5V AA Battery, this should have an housing and options [...] when they right click on the battery on the simulator they can choose 1 up to 4 batteries [...] but improved with additional feature which is built-in switch."
 - **Where:** `sim/parts/batteries.py::PenlightPart`, `gui/part_items.py::BatteryCaseItem` and `gui/component_art.py::battery_case`.
 - **Guard:** `selftest/test_new_parts.py::test_batteries`.
 - **Also:** 2026-12-30, "I was wondering if we can choose if the batteries arrangement were parallel or series - also do add an triple 1.5V battery as well." So **Batteries** and **Connected in** are lists, in the properties and in the right-click menu.
+- **Also:** 2026-12-30, "You did not add the triple A battery!" The "triple 1.5V battery" meant AAA, not three AA cells. It is a part of its own, `sim/parts/batteries.py::TripleAPart`, so that a search for AAA finds it.
 - **Ours:** four in series give 6 V, and in parallel 1.5 V for four times the current. In parallel all cells point the same way, between two metal strips. A click on the switch works it, also in a run, and a trigger key can. Its pins stay in place when the number changes. A battery of an older project is a case with one.

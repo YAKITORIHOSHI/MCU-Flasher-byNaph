@@ -210,7 +210,7 @@ You see each step on the circuit, and **Undo** takes back what it changed there.
 | **Relay SPDT** and **DPDT** without a module | `COIL1`, `COIL2`, `COM`, `NC`, `NO`, twice for the DPDT | The coil needs a transistor and a diode. | The lever on its case shows which way the contact lies. |
 | **Inductor** | `1`, `2` | In series to smooth a current | Set inductance, unit and current rating in **Properties**. It looks like what one buys for these values. Switched off without a diode, it makes a high voltage. |
 | **Transformer** | `1`, `2` (primary), `3`, `CT`, `4` (secondary) | An **AC supply** → `1` and `2`, the load, or a rectifier, at `3` and `4` | Choose the type (step-down, step-up, isolation, center tap, autotransformer), the core and both voltages in **Properties**. It passes only what changes: a battery heats it until it burns. |
-| **1.5 V AA battery** | `V+`, `GND` | Anywhere | A case with a switch. Right-click it for 1 to 4 batteries, in series for up to 6 V or in parallel for more current at 1.5 V. |
+| **1.5 V AA battery**, **1.5 V AAA battery** | `V+`, `GND` | Anywhere | A case with a switch. Right-click it for 1 to 4 batteries, in series for up to 6 V or in parallel for more current at 1.5 V. |
 | **Light bulb** | `1`, `2` | Across a supply of its voltage | It glows as its filament gets hot, and burns out from too much voltage. |
 | **NeoPixel**, rings of 12, 16 and 24, strips of 4 to 20 | `DIN`, `VCC`, `GND`, `DOUT` | A pin → 330 Ω → `DIN`, `VCC` → 5 V. `DOUT` → the `DIN` of the next one | Works with Adafruit NeoPixel and FastLED, on the Uno and every ESP32 board. |
 | **DIP switches**: DPST, 4 × SPST, 6 × SPST | `A1`, `B1` and so on | `A` → GND, `B` → a pin with a pull-up | A click on a lever moves it, also while the circuit runs. |
@@ -224,7 +224,7 @@ You see each step on the circuit, and **Undo** takes back what it changed there.
 | **IR receiver**, **IR remote** | `OUT`, `GND`, `VCC`. The remote has none | `OUT` → a digital pin | Hold a key of the remote on the map while the circuit runs. Works with the IRremote library. |
 | **7-segment hex display** | `A`–`G`, `DP`, `COM` | Each segment → 220 Ω → a pin or a decoder. `COM` → GND, or 5 V for common anode | Choose its color, its data and common cathode or anode in **Properties**. |
 | **7-segment clock display** | `SDA`, `SCL`, `VCC`, `GND` | `SDA` → A4, `SCL` → A5 | Four digits and a colon at `0x70`, for Adafruit's LED Backpack library. |
-| **Batteries** 9 V, 1.5 V AA, 3 V coin cell | `V+`, `GND` | In a row, plus to minus, they add up | A load pulls their voltage down, and a short circuit damages them. |
+| **Batteries** 9 V, 1.5 V AA and AAA, 3 V coin cell | `V+`, `GND` | In a row, plus to minus, they add up | A load pulls their voltage down, and a short circuit damages them. |
 | **Function generator** | `V~` (red), `GND` (black) | `V~` → what you test | 1 Hz to 1 MHz, 0 to 10 V, moved by −5 to +5 V, as a square, sine or triangle wave. It has 50 Ω inside, as real ones do. Turn its knobs, also while it runs. |
 | **Oscilloscope** | `CH1`, `CH2`, `GND` | `GND` → the circuit's GND | Two channels with their own scale, from 1 µs to 500 ms for a square. It starts where channel 1 rises through the trigger level. |
 

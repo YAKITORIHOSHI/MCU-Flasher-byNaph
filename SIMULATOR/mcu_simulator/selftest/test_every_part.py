@@ -485,12 +485,14 @@ def ac_supply(kind):
 
 @every("battery-9v", what="9 V open, sags by its inner 1.7 Ω, hot when shorted, not to be charged", against="Energizer 522: 1.7 Ω inside")
 @every("battery-aa", what="1.5 V for each of 1 to 4 cells in series and 1.5 V in parallel, 0.15 Ω each, the switch of its case", against="Energizer E91: 0.15 to 0.3 Ω inside")
+@every("battery-aaa", what="The same case for smaller cells, 0.25 Ω each", against="Energizer E92: 0.15 to 0.3 Ω inside")
 @every("battery-cr2032", what="3 V open, sags by its inner 15 Ω", against="Energizer CR2032: 10 to 20 Ω inside")
 @every("usb-cable", what="5 V, and its data wires are not on the supply", against="USB 2.0: 4.75 to 5.25 V, 0.5 A")
 def battery(kind):
     cases = {"battery-9v": (({}, 9.0, 1.7),), "battery-cr2032": (({}, 3.0, 15.0),), "usb-cable": (({}, 5.0, .25),),
-             "battery-aa": tuple(case for cells in range(1, 5) for case in (({"cells": cells, "joined": "parallel"}, 1.5, .15 / cells),
-                                                                             ({"cells": cells}, 1.5 * cells, .15 * cells)))}[kind]
+             **{size: tuple(case for cells in range(1, 5) for case in (({"cells": cells, "joined": "parallel"}, 1.5, inside / cells),
+                                                                       ({"cells": cells}, 1.5 * cells, inside * cells)))
+                for size, inside in (("battery-aa", .15), ("battery-aaa", .25))}}[kind]
     for props, own, inside in cases:
         load = own / .02
         engine = wait(bench({"x": (kind, props), "r": ("resistor", {"ohms": load, "watts": 1.0})}, [(("x", "V+"), ("r", "1")), (("r", "2"), ("x", "GND"))], None))
@@ -499,7 +501,7 @@ def battery(kind):
         assert not alerts(engine, "x")
     short = wait(bench({"x": (kind, props)}, [(("x", "V+"), ("x", "GND"))], None), .3)
     assert alerts(short, "x") or short.alerts, "nothing says that it is shorted"
-    if kind == "battery-aa":
+    if kind in ("battery-aa", "battery-aaa"):
         off = wait(bench({"x": (kind, {"enabled": False}), "r": "resistor"}, [(("x", "V+"), ("r", "1")), (("r", "2"), ("x", "GND"))], None))
         near(amps(off, "r"), 0)
     if kind == "usb-cable":

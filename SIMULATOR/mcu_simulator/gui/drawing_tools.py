@@ -201,6 +201,7 @@ class DrawingTools(_Sheet, QWidget):
         self.show()
         self.raise_()
         self._view.setFocus()
+        self._window._show_empty_map()
 
     def end(self) -> None:
         self._drop()
@@ -208,6 +209,7 @@ class DrawingTools(_Sheet, QWidget):
         self._view.viewport().unsetCursor()
         self._ring.hide()
         self.hide()
+        self._window._show_empty_map()
 
     def dress(self) -> None:
         """Icons and colors for the theme that is on."""

@@ -214,6 +214,14 @@ def test_batteries():
         assert case.spec() == ("3 × 1.5 V AA, 4.5 V" if joined == "series" else "3 × 1.5 V AA in parallel, 1.5 V"), case.spec()
         assert near(case.amps, amps) and near(case.state()["volts"], amps * ohms) and (title in str(engine.alerts.get("b"))) == bool(title or "b" not in engine.alerts), (joined, case.state(), engine.alerts)
 
+    # An AAA cell gives less than an AA before it gets hot, in a smaller case with the same switch.
+    for kind, hot in (("battery-aa", ""), ("battery-aaa", "Overcurrent")):
+        engine = bench({"b": (kind, {}), "l": resistor(.5)}, [(("b", "V+"), ("l", "1")), (("l", "2"), ("b", "GND"))])
+        settle(engine, .2)
+        assert (hot in str(engine.alerts.get("b"))) == bool(hot or "b" not in engine.alerts), (kind, engine.alerts)
+    small, large = create_part("battery-aaa", "s", {"cells": 3}), create_part("battery-aa", "l", {"cells": 3})
+    assert small.spec() == "3 × 1.5 V AAA, 4.5 V" and all(a < b for a, b in zip(small.SIZE, large.SIZE)), (small.spec(), small.SIZE)
+
     # An LED on batteries alone, without any board, stays dark before Play and after Stop.
     lamp = [*row, (("b3", "V+"), ("d", "A")), (("d", "K"), ("b0", "GND"))]
     engine = SimulatorEngine()

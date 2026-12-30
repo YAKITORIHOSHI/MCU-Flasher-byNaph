@@ -164,6 +164,7 @@ def _skill(name: str, description: str, body: str) -> str:
 
 def sketch_skills(*, micropython: bool | None = False) -> dict[str, str]:
     """Render one project language, or both for an assistant's shared skill store."""
+    files = _language_sections(micropython, _ARDUINO_FILES + "\n\n" + _ARDUINO_RUN, _MICROPYTHON_FILES + "\n\n" + _MICROPYTHON_RUN)
     workflow = f"""# Sketch workflow in MCU Flasher
 
 Open the current project's `AGENTS.md` and work from its sketch root. Preserve unrelated source and existing
@@ -175,7 +176,7 @@ user instructions. Clean, Compile and Upload run in MCU Flasher, never in your t
 
 ## Source files and verification
 
-{_language_sections(micropython, f"{_ARDUINO_FILES}\n\n{_ARDUINO_RUN}", f"{_MICROPYTHON_FILES}\n\n{_MICROPYTHON_RUN}")}
+{files}
 
 ## Current hardware and recent results
 

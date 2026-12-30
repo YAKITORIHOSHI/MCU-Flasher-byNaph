@@ -57,6 +57,8 @@ class NineVoltPart(BatteryPart):
 class PenlightPart(BatteryPart):
     """One to four cells in a case with a switch. In series their volts add up, and in parallel their amperes."""
     KIND, LABEL = "battery-aa", "1.5 V AA battery"
+    CELL, WIDE, HIGH = "AA", 90, 355  # its size, how much each one adds to the case, and how high that is
+    CELL_OHMS, CELL_WARN, CELL_MOST, CELL_CHARGE = .15, 3.0, 7.0, .15
     LIVE = "enabled",
     cells = PropDef("choice", 1, "Batteries", choices=[1, 2, 3, 4])
     joined = PropDef("choice", "series", "Connected in", choices=["series", "parallel"])
@@ -72,7 +74,7 @@ class PenlightPart(BatteryPart):
 
     @property
     def SIZE(self):
-        return 10 + 90 * self.count, 355
+        return 10 + self.WIDE * self.count, self.HIGH
 
     @property
     def VOLTS(self) -> float:
@@ -80,7 +82,7 @@ class PenlightPart(BatteryPart):
 
     @property
     def OHMS(self) -> float:
-        return .15 / self.count if self.parallel else .15 * self.count
+        return self.CELL_OHMS / self.count if self.parallel else self.CELL_OHMS * self.count
 
     @property
     def _rows(self) -> int:
@@ -89,15 +91,15 @@ class PenlightPart(BatteryPart):
 
     @property
     def WARN_AMPS(self) -> float:
-        return 3.0 * self._rows
+        return self.CELL_WARN * self._rows
 
     @property
     def MOST_AMPS(self) -> float:
-        return 7.0 * self._rows
+        return self.CELL_MOST * self._rows
 
     @property
     def MOST_CHARGE(self) -> float:
-        return .15 * self._rows
+        return self.CELL_CHARGE * self._rows
 
     @property
     def is_on(self) -> bool:
@@ -111,7 +113,14 @@ class PenlightPart(BatteryPart):
             self.hub.conductors_changed()
 
     def spec(self):
-        return f"{self.count} × 1.5 V AA{' in parallel' if self.parallel else ''}, {self.VOLTS:g} V"
+        return f"{self.count} × 1.5 V {self.CELL}{' in parallel' if self.parallel else ''}, {self.VOLTS:g} V"
+
+
+class TripleAPart(PenlightPart):
+    """The same case for the smaller cells, which hold less and give less."""
+    KIND, LABEL = "battery-aaa", "1.5 V AAA battery"
+    CELL, WIDE, HIGH = "AAA", 70, 325
+    CELL_OHMS, CELL_WARN, CELL_MOST, CELL_CHARGE = .25, 1.5, 4.5, .06
 
 
 class CoinCellPart(BatteryPart):
@@ -135,5 +144,5 @@ class UsbCablePart(BatteryPart):
         return "5 V, 0.5 A"
 
 
-BATTERIES = NineVoltPart, PenlightPart, CoinCellPart
+BATTERIES = NineVoltPart, PenlightPart, TripleAPart, CoinCellPart
 CATALOG.update((part.KIND, part) for part in (*BATTERIES, UsbCablePart))

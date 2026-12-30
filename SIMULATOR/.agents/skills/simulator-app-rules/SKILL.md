@@ -81,7 +81,7 @@ This is a part of `simulator-user-rules`. The same goes here: only the owner can
 - **Asked:** 2026-12-30, with pictures of the empty Inspector and an empty box in the Cloud window: "At least put something on an empty container something telling 'Nothing's here' or something."
 - **Where:** `gui/panels.py::EmptyNote`, for the map, the schematic, the Inspector and a search in the library. MCU Flasher's `../main/qt/cloud_sketch_panel.py::CloudSketchPanel` writes the one in the Cloud window.
 - **Guard:** `selftest/test_wiring.py::check_empty_places` and `selftest/test_projects.py::check_cloud_button`.
-- **Ours:** it also says what puts something there. A new page or list gets such a text from the start.
+- **Ours:** it also says what puts something there, and goes while a person places or draws the first thing: `gui/main_window.py::MainWindow._show_empty_map`. A new page or list gets such a text from the start.
 
 ### Setup windows have round corners and no title bar
 

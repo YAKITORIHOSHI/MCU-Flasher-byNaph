@@ -3,6 +3,7 @@
 import ast
 import hashlib
 import http.server
+import io
 import json
 import os
 import shutil
@@ -10,6 +11,7 @@ import subprocess
 import sys
 import tarfile
 import threading
+import tokenize
 import zipfile
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -107,6 +109,38 @@ def test_shipped_files() -> None:
         path = bootstrap.SIMULATOR / name
         assert path.is_file() and (host.WINDOWS or os.access(path, os.X_OK)), name
     bootstrap.check_folder(Quiet())
+
+
+def newer_strings(source: str) -> list[int]:
+    """The lines with an f-string that only Python 3.12 reads: with its own quotes or a backslash between its braces."""
+    lines, strings, found = source.splitlines(True), [], []
+    for token in tokenize.generate_tokens(io.StringIO(source).readline):
+        kind = tokenize.tok_name[token.type]
+        if kind == "FSTRING_START":
+            strings.append((token.string.lstrip("rRfF"), []))
+        elif kind == "FSTRING_END":
+            strings.pop()
+        elif strings and kind == "OP" and token.string == "{":
+            strings[-1][1].append(token.end)
+        elif strings and kind == "OP" and token.string == "}" and strings[-1][1]:
+            (row, column), (last, end) = strings[-1][1].pop(), token.start
+            inside = lines[row - 1][column:end] if row == last else lines[row - 1][column:] + "".join(lines[row:last - 1]) + lines[last - 1][:end]
+            if strings[-1][0] in inside or "\\" in inside:
+                found.append(row)
+    return found
+
+
+def test_older_pythons() -> None:
+    """Linux Mint 21 and Ubuntu 22.04 have Python 3.10, which has to read every file, also those of MCU Flasher."""
+    assert newer_strings("""f'{" id='a'" if x else ""}'\n""") in ([1], []) and not newer_strings("""f"{x['a']:>{wide}}"\n""")
+    flasher = HERE.parents[1]
+    files = [*(path for folder in ("gui", "sim", "selftest", "assistant") for path in (HERE / folder).rglob("*.py")), *HERE.glob("*.py"),
+             *(path for folder in ("main", "src/modules", "src/dbs", "direct") for path in (flasher / folder).rglob("*.py"))]
+    assert len(files) > 300, len(files)
+    for path in files:
+        source = path.read_text("utf-8-sig")
+        ast.parse(source, str(path), feature_version=(3, 10))
+        assert not (lines := newer_strings(source)), f"Python 3.10 cannot read {path}, line {lines}"
 
 
 def test_restored_folder() -> None:
@@ -577,7 +611,7 @@ def test_window():
 
 
 if __name__ == "__main__":
-    for test in (test_admission, test_only_the_applications_python, test_menu_entries, test_shipped_files,
+    for test in (test_admission, test_only_the_applications_python, test_menu_entries, test_shipped_files, test_older_pythons,
                  test_restored_folder, test_no_package_is_missed, test_downloads, test_repair,
                  test_compilers_without_arduinos_clock, test_microbit_compiler, test_flashers_arduino_cli, test_private_python,
                  test_broken_window, test_updates, test_update_restart, test_esp32_question, test_window):

@@ -80,6 +80,7 @@ _LEAD_ART = {
     "force": "Resistor-IEEE-Rheostat",
     "battery-9v": "Source-COM-Battery-Multiple",
     "battery-aa": "Source-COM-Battery-Single",
+    "battery-aaa": "Source-COM-Battery-Single",
     "battery-cr2032": "Source-COM-Battery-Single",
     **{motor.KIND: "Motor-COM-DC" for motor in (*MOTORS, VibrationMotorPart)},
     "pot": "Resistor-IEEE-Potentiometer",
@@ -337,7 +338,7 @@ def _board_symbol(board):
 
 
 def _device_symbol(part, reference):
-    kind = "battery-9v" if part.KIND == "battery-aa" and part.VOLTS > 1.5 else part.KIND  # drawn as several cells
+    kind = "battery-9v" if isinstance(part, PenlightPart) and part.VOLTS > 1.5 else part.KIND  # drawn as several cells
     if isinstance(part, LogicIC):
         pads = [((part.id, f"NC{number}" if label == "NC" else part.terminal_name(number)), label, str(number))
                 for number, label in enumerate(part.MODEL.pins, 1)]

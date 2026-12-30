@@ -561,6 +561,7 @@ class MainWindow(FramedWindow, QMainWindow):
         self.scene.supply_properties.connect(self._edit_properties)
         self.scene.part_placed.connect(self._place_part)
         self.scene.placement_changed.connect(self._update_palette_hint)
+        self.scene.placement_changed.connect(self._show_empty_map)
         self.scene.board_reset.connect(self._hold_board_reset)
         self.scene.board_button.connect(lambda uid, name, down: self.engine.press_button(uid, name, down))
         self.scene.selectionChanged.connect(self._selection_changed)
@@ -2161,6 +2162,10 @@ class MainWindow(FramedWindow, QMainWindow):
                 return pid
             n += 1
 
+    def _show_empty_map(self, *_) -> None:
+        """The words on an empty map make room for what a person is about to place or draw there."""
+        self._no_circuit.setVisible(not (self.scene.boards or self.scene.part_items or self.scene.placing or self.view.drawing))
+
     def _pick_part(self, kind: str) -> None:
         if self.scene.editable:
             self._canvas_tabs.setCurrentWidget(self.view)
@@ -2434,7 +2439,7 @@ class MainWindow(FramedWindow, QMainWindow):
         empty = not (self.scene.boards or self.scene.part_items)
         self._no_circuit.setText("Nothing is here yet. Choose a board or a component on the Components page on the right, or ask the AI for a circuit."
                                  if self._project_open else "No project open")
-        self._no_circuit.setVisible(empty)
+        self._show_empty_map()
         self._no_drawing.setVisible(empty)
         self._no_values.setVisible(not (parts or self._programs))
         self._inspector_page.sync([group for group in groups if group[1]])

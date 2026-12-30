@@ -2398,6 +2398,11 @@ def check_empty_places(app) -> None:
         window.resize(window.width() + 60, window.height())
         app.processEvents()
         assert window._no_circuit.geometry().center() == window.view.rect().center(), "It stays in the middle"
+        for kind, leave in ("led", window.scene.cancel_placement), ("drawing", window._drawing.end):
+            window._pick_part(kind)
+            assert not window._no_circuit.isVisibleTo(window.view), f"The words do not lie on the {kind} that is on its way"
+            leave()
+            assert window._no_circuit.isVisibleTo(window.view)
         window._add_part("text", QPointF(100, 100))
         assert not window._no_circuit.isVisibleTo(window.view) and window._no_values.isVisibleTo(window._inspector_page), "Words have no values"
         window._add_part("led", QPointF(300, 100))

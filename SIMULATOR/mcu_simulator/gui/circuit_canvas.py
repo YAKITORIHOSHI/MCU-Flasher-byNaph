@@ -355,6 +355,10 @@ class CircuitScene(QGraphicsScene):
             item.setPos(point - item.transformOriginPoint())
             item.show()
 
+    @property
+    def placing(self) -> bool:
+        return self._placement is not None
+
     def cancel_placement(self) -> bool:
         item, self._placement = self._placement, None
         if item is None:

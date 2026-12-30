@@ -506,14 +506,14 @@ class BatteryCaseItem(Resizing, PrintedItem):
         self._pads = [Pad(name, QPointF(middle + x, 5), info["label"]) for (name, info), x in zip(self.part.terminals().items(), (15, -15))]
 
     def art(self):
-        return component_art.battery_case(self.part.count, self.part.is_on, self.part.parallel)
+        return component_art.battery_case(self.part.CELL, self.part.count, self.part.is_on, self.part.parallel)
 
     def menu_settings(self):
         joined = {f"In {way}, {volts:g} V": ("joined", way) for way, volts in (("series", 1.5 * self.part.count), ("parallel", 1.5))}
         return {f"{number} {'battery' if number == 1 else 'batteries'}": ("cells", number) for number in range(1, 5)} | (joined if self.part.count > 1 else {})
 
     def click_settings(self, local):
-        return self.flip("enabled") if QRectF(self.part.SIZE[0] / 2 - 22, 312, 44, 23).contains(local) else {}
+        return self.flip("enabled") if QRectF(self.part.SIZE[0] / 2 - 22, self.part.HIGH - 43, 44, 23).contains(local) else {}
 
     def controls(self):
         return {"enabled": ""}
@@ -918,7 +918,7 @@ class ScopeItem(DialItem, LooseItem):
 PART_ITEM_CLASSES |= {
     **{part.KIND: ModuleItem for part in (*REGULATORS, Lm317Part)},
     **dict.fromkeys(("npn", "pnp", "nmos", "pmos", "battery-cr2032", "header-8"), ModuleItem),
-    "battery-9v": LooseItem, "battery-aa": BatteryCaseItem,
+    "battery-9v": LooseItem, "battery-aa": BatteryCaseItem, "battery-aaa": BatteryCaseItem,
     **{part.KIND: SlidingItem for part in RESISTIVE_SENSORS},
     "gas": GasItem, "lcd-i2c": BackpackLcdItem, "ldr": LightModuleItem, "hcsr04": FieldItem, "ping": PingItem, "pir": PirItem,
     "pot": PotItem, "slide-switch": SlideSwitchItem, "ir-remote": RemoteItem, "ir-receiver": IrReceiverItem,
