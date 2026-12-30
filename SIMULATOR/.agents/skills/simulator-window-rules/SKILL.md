@@ -17,6 +17,7 @@ This is a part of `simulator-user-rules`. The same goes here: only the owner can
 ### The Inspector follows the chosen board and shows its parts
 
 - **Asked:** 2026-12-22, about the part Inspector under the library: "Why does the inspector on Components TAB?" Since 2026-12-25 it is a tab of its own.
+- **Also:** 2026-12-30, "Add a battery percentage on inspector for monitoring." `gui/panels.py::PartsPanel._add_charge`, held by `selftest/test_wiring.py::check_draining_battery`.
 - **Where:** `gui/main_window.py::MainWindow._sync_inspector` fills it, `gui/inspector.py::boards_by_part` decides which parts belong to a board, and `gui/main_window.py::MainWindow._inspect` lets an open one follow a click.
 - **Guard:** `selftest/test_wiring.py::check_panel_tabs`.
 - **Ours:** a part wired to several boards is listed under each. Wireless parts and parts without a board have headings of their own, and without any board it lists all parts.

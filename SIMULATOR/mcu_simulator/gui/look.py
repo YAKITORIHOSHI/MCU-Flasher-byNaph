@@ -391,7 +391,9 @@ QSlider::handle:horizontal {{ background: {t['pill']}; {raised} width: 18px; hei
 QSlider::handle:horizontal:hover {{ background: {t['button_hover']}; }}
 QSlider::sub-page:horizontal:disabled {{ background: {t['groove']}; }}
 QProgressBar {{ {sunken} border-radius: 5px; }}
-QProgressBar::chunk {{ background: {ink}; border-radius: 4px; margin: 0; }}
+QProgressBar::chunk {{ background: {ink}; width: 1px; margin: 0; }}
+QProgressBar[charge="low"]::chunk {{ background: {pal['YELLOW']}; }}
+QProgressBar[charge="empty"]::chunk {{ background: {pal['RED']}; }}
 QScrollBar:vertical {{ width: 12px; }}
 QScrollBar:horizontal {{ height: 12px; }}
 QScrollBar::handle:vertical, QScrollBar::handle:horizontal {{ background: {t['handle']}; border-radius: 3px; margin: 3px; }}

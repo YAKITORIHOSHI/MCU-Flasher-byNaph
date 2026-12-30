@@ -25,7 +25,7 @@ from PySide6.QtCore import QRect, QEvent, QMimeData, QObject, QPoint, QPointF, Q
 from PySide6.QtGui import QColor, QContextMenuEvent, QIcon, QImage, QKeyEvent, QMouseEvent, QPainter, QPainterPath, QPixmap, QTransform, QWheelEvent
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import (
-    QApplication, QCheckBox, QComboBox, QDoubleSpinBox, QGraphicsSceneContextMenuEvent, QLabel, QLineEdit, QMessageBox, QPushButton,
+    QApplication, QCheckBox, QComboBox, QDoubleSpinBox, QGraphicsSceneContextMenuEvent, QLabel, QLineEdit, QMessageBox, QProgressBar, QPushButton,
     QSlider, QStyleOptionGraphicsItem,
 )
 from shiboken6 import isValid
@@ -2882,6 +2882,22 @@ def check_draining_battery(app) -> None:
             window.palette.search.clear()
             window._delete_part(uid)
         window._set_properties(battery, {"chemistry": "alkaline"})
+
+        def shown(uid):
+            """The percent, the length and the state of the charge on a card in the Inspector."""
+            window._refresh_live()
+            card = window._inspector_page.cards[uid]
+            return [(label.text(), bar.value(), bar.property("charge")) for bar in card.findChildren(QProgressBar)
+                    for label in card.findChildren(QLabel) if label.text().endswith("%")]
+        window.tabs.setCurrentWidget(window._inspector_page)
+        app.processEvents()
+        assert shown(battery) == [("24.0 %", 240, "")] and not shown(load), (shown(battery), shown(load))
+        bar = window._inspector_page.cards[battery].findChild(QProgressBar)
+        picture, row = bar.grab().toImage(), bar.height() // 2
+        wide = picture.width() / bar.width()
+        line = [picture.pixelColor(x, round(row * wide)).lightness() for x in range(picture.width())]
+        drawn = sum(abs(light - line[round(4 * wide)]) < 20 for light in line) / len(line)
+        assert abs(drawn - .24) < .03, f"The bar shows {drawn:.0%}, not in steps"
         window._play()
         until = time.monotonic() + 15
         while time.monotonic() < until and battery not in scene._stress_badges:
@@ -2892,6 +2908,11 @@ def check_draining_battery(app) -> None:
         app.processEvents()
         left = scene.part_items[battery].part.props["charged"]
         assert left <= 20 < full, left
+        (text, length, state), = shown(battery)
+        assert left - 1 <= float(text.split()[0]) <= left and abs(length - 10 * float(text.split()[0])) <= 1 and state == "low", (text, length, state, left)
+        window._set_properties(battery, {"charged": 5})
+        assert shown(battery) == [("5.0 %", 50, "empty")], shown(battery)
+        window._set_properties(battery, {"charged": left})
         assert schematic.circuit_snapshot(scene)["parts"][0]["props"]["charged"] == left, "A project keeps it"
         assert f"{left} %" in scene.part_items[battery].art()
         window._play()

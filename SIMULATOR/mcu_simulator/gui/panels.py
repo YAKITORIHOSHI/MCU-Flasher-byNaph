@@ -10,7 +10,7 @@ from PySide6.QtCore import QEvent, QSize, Qt, QTimer, Signal
 from PySide6.QtGui import QTextCursor
 from PySide6.QtWidgets import (QCheckBox, QComboBox, QDoubleSpinBox, QFormLayout,
                                QFileDialog, QFrame, QGridLayout, QGroupBox, QHBoxLayout,
-                               QLabel, QLineEdit, QListView, QPlainTextEdit,
+                               QLabel, QLineEdit, QListView, QPlainTextEdit, QProgressBar,
                                QPushButton, QScrollArea, QSlider, QSpinBox,
                                QVBoxLayout, QWidget)
 
@@ -27,7 +27,7 @@ from sim.parts.basic import BreadboardPart
 from sim.parts.capacitors import CAPACITORS
 from sim.parts.diodes import DiodePart
 from sim.parts.analog import Regulator
-from sim.parts.batteries import BATTERIES
+from sim.parts.batteries import BATTERIES, LOW
 from sim.parts.instruments import OscilloscopePart
 from sim.parts.integrated import SUPPLIES
 from sim.parts.meter import MultimeterPart, amount
@@ -353,6 +353,8 @@ class PartsPanel(QWidget):
                         self._updaters.append(keys.refresh)
                     if "show_control" in part.props:
                         self._add_show_control(card, part)
+                    if isinstance(part, BATTERIES):
+                        self._add_charge(card, part)
                     if part.terminals() and not part.ONLY_JOINS and not isinstance(part, (MultimeterPart, OscilloscopePart, *WIRELESS)):
                         self._add_reading(card, part)
                 self._made[part.id] = part, card, self._updaters
@@ -400,6 +402,34 @@ class PartsPanel(QWidget):
             box.blockSignals(True)
             box.setChecked(bool(part.props["show_control"]))
             box.blockSignals(False)
+        self._updaters.append(update)
+        update()
+
+    def _add_charge(self, card, part) -> None:
+        """How full a battery is, as a bar and in percent."""
+        row = QHBoxLayout()
+        row.setContentsMargins(0, 4, 0, 0)
+        role = QLabel("Charge")
+        role.setProperty("simRole", "muted")
+        bar, value = QProgressBar(), QLabel()
+        bar.setRange(0, 1000)
+        bar.setTextVisible(False)
+        bar.setFixedHeight(10)
+        bar.setAccessibleName("Charge")
+        row.addWidget(role, 5)
+        row.addWidget(bar, 14)
+        row.addWidget(value, 5)
+        card.layout().addLayout(row)
+
+        def update():
+            full = part.fullness
+            value.setText(f"{full:.1f} %")
+            bar.setValue(round(full * 10))
+            state = "empty" if full <= 5 else "low" if full <= LOW else ""
+            if state != bar.property("charge"):
+                bar.setProperty("charge", state)
+                bar.style().unpolish(bar)
+                bar.style().polish(bar)
         self._updaters.append(update)
         update()
 

@@ -122,7 +122,7 @@ Parts, ESP32 boards, the ATtiny and the micro:bit's breakout also stand in a bre
 - The small red key beside those tabs opens MCU Flasher's Secret Keys. A sketch uses a key by its name, as it does there.
 - **Build** has the board's Build Console. The card at the lower left of the map lists how the build of every board went.
 - Click a part to see its card at the top right of the map: what it does now, its controls and its settings.
-- **Inspector** shows the chosen board and every part wired to it, with the volts, amperes and watts that each one receives or delivers.
+- **Inspector** shows the chosen board and every part wired to it, with the volts, amperes and watts that each one receives or delivers. A battery also shows how much charge it has left.
 - **Serial** shows and sends text at the baud rate you choose. It follows `Serial.begin()` until then. At another rate the text is unreadable, as on a real board.
 - **Diagnostics** says before Play what will not run and what would burn or short, with a fix for each problem. **Wire it** and the **Delete** buttons do the fix.
 - **Schematic** draws the same circuit as a diagram, which you can rearrange and rewire. It runs from left to right: supplies, boards, then what they drive. **Components** beside it lists what the circuit is made of.
