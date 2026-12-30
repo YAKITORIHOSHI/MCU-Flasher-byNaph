@@ -42,7 +42,7 @@ from gui.pins_panel import PinsPanel, pin_connections
 from gui.printout import PrintDialog, exports_folder, free_name, save_pdf
 from gui.projects import GHOST, CloudDialog, Project, ProjectPicker, SaveProject, cloud_service, new_project, open_project
 from gui.schematic_editor import HINT as SCHEMATIC_HINT, SchematicCanvas
-from gui.schematic_view import CircuitSchematic, references
+from gui.schematic_view import CircuitSchematic, drawn_from, references
 from gui.sketch_project import BoardSketch, GhostFolder, ProjectFolder, Sketch
 from gui.top_bar import ThemeToggle, TopBar, dock_icon
 from gui.trigger_keys import TriggerKeys
@@ -214,6 +214,7 @@ class MainWindow(FramedWindow, QMainWindow):
         self._history_timer = QTimer(self)
         self._history_timer.setSingleShot(True)
         self._history_timer.timeout.connect(self._record_edit)
+        self._schematic_shown = None  # what the schematic was last drawn from
         self._schematic_timer = QTimer(self)
         self._schematic_timer.setSingleShot(True)
         self._schematic_timer.setInterval(400)
@@ -1525,14 +1526,20 @@ class MainWindow(FramedWindow, QMainWindow):
         if self._canvas_tabs.currentWidget() is self._parts_table:
             self._parts_table.show_circuit(self.scene)
         elif self._canvas_tabs.currentWidget() is self._schematic_tab:
-            diagram = CircuitSchematic(self.scene, self.scene.nets(), self.scene.schematic_layout)
             self._schematic_canvas.viewport.can_rewire = self.scene.editable
-            self._schematic_canvas.set_scene(diagram, theme.Theme.active_theme)
+            nets, colors = self.scene.nets(), theme.Theme.active_theme
+            shown = colors, drawn_from(self.scene, nets)
+            if shown == self._schematic_shown:  # a large drawing takes seconds
+                return
+            diagram = CircuitSchematic(self.scene, nets, self.scene.schematic_layout)
+            self._schematic_canvas.set_scene(diagram, colors)
             self._auto_arrange_btn.setEnabled(diagram.arranged)
+            self._schematic_shown = shown
 
     def _schematic_arranged(self, diagram=None) -> None:
         """Keep the hand-made arrangement with the circuit, so it is saved and can be undone."""
         self.scene.schematic_layout = (diagram or self._schematic_canvas.viewport.scene).layout()
+        self._schematic_shown = None  # the drawing on the screen is not the one from before any more
         self._auto_arrange_btn.setEnabled(True)
         self._history_timer.start(0)
 

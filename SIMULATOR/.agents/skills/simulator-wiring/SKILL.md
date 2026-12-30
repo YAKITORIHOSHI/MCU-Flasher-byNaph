@@ -60,6 +60,7 @@ Routing is in `gui/wire_routes.py`. `gui/wire_routes.py::route_wire` finds the p
 ## The schematic
 
 - `gui/schematic_view.py::CircuitSchematic` turns nets into symbols and wires. `gui/schematic_editor.py::SchematicViewport` handles the mouse. `gui/schematic_routes.py` keeps the lines square and attached.
+- A large drawing takes seconds. `gui/main_window.py::MainWindow._refresh_schematic` draws it again only when `gui/schematic_view.py::drawn_from` changed, so add there whatever a symbol newly shows. From `gui/schematic_view.py::CROWDED` joined pins on, each wire compares two ways instead of eight, which reads as well and takes half the time.
 - `gui/schematic_layout.py` places the symbols, always wider than tall. `gui/schematic_layout.py::_Group` lays out a board with its parts for several column heights and keeps the one with the shortest wires.
 - A net of a supply or of ground can be in pieces. A `gui/schematic_routes.py::Link` with `mark` ends at a ground sign or a tag with the net's name, and starts a piece that no wire joins to the others. Only one net has the ground sign, `gui/schematic_view.py::CircuitSchematic._mark` draws tags for any other.
 - `gui/schematic_view.py::CircuitSchematic.settle` follows a drag with `gui/schematic_view.py::CircuitSchematic._adapt` alone, which is quick. The tidying waits for the release: `gui/schematic_view.py::CircuitSchematic._untangle` tries the few wires with the most to gain, `gui/schematic_view.py::TRIES`. Laying a whole net of 24 pins anew for one bad wire took 0.3 s, so it lays single wires.

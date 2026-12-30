@@ -46,6 +46,7 @@ NEAR, FAR = 150, 240  # power goes by wire to a pin this near, unless its way ge
 MARK_DROP, FLAG_HEIGHT = 12, 13
 LIES, CROSSES, BENDS = 600, 60, 12  # how much length a wire on something else, a crossing and a bend are worth
 WORTH = 30  # a wire only takes another way that is better by this much
+CROWDED = 80  # a drawing with this many joined pins compares fewer ways for each wire: twice as fast, and as easy to read
 TRIES, WORK = 12, 3000  # this many wires are tried after a move, and fewer where the drawing has so many runs that each takes long
 SERVO_SIZE = 20
 SERVO_KINDS = ("servo", "servo-360")
@@ -419,6 +420,14 @@ def references(circuit) -> dict[str, str]:
     return names
 
 
+def drawn_from(circuit, terminal_nets):
+    """Everything in the circuit that the schematic shows. Where things lie on the map is not part of it."""
+    return ([(uid, board.board_key) for uid, board in circuit.boards.items()],
+            [(uid, item.part.serialize()) for uid, item in circuit.part_items.items()],
+            [(uid, ends, circuit.wire_items[uid].color_override) for uid, ends in circuit.wire_signatures.items()],
+            [*circuit._joints], terminal_nets, circuit.schematic_layout)
+
+
 class CircuitSchematic:
     def __init__(self, circuit, terminal_nets, layout=None):
         boards = [_board_symbol(board) for board in circuit.boards.values()]
@@ -480,6 +489,7 @@ class CircuitSchematic:
         self.colors = {net: values.pop() for net, values in colors.items() if len(values) == 1}
         self.trees = {}
         self._steps = iter(range(SEARCH_STEPS))
+        self._crowded = sum(map(len, self.nets.values())) >= CROWDED
         self._live = False  # a drag in progress compares fewer routes to keep up with the pointer
         self.arranged = layout is not None
         if layout is not None:
@@ -672,7 +682,7 @@ class CircuitSchematic:
         if net == self._ground:  # a wire may go on behind the name of its net, but not through a ground sign
             bodies += [self._mark_rect(net, link.points).getCoords() for link in tree.links if link.mark]
         if runs:
-            return join(self._anchors[pin], runs, bodies, others, 2 if self._live else choices, self._steps)
+            return join(self._anchors[pin], runs, bodies, others, 2 if self._live or self._crowded else choices, self._steps)
         return route_wire(self._anchors[pin], self._anchors[tree.root], bodies, others, separate_tracks=True, steps=self._steps)
 
     def _ground_spot(self, tree, runs):

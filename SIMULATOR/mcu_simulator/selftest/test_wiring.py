@@ -2164,6 +2164,39 @@ def check_schematic_editing(app) -> None:
         close_fixture(window)
 
 
+def check_schematic_drawn_when_needed(app) -> None:
+    """A large schematic takes seconds, so it is drawn again only when something in it changed."""
+    window = ghost_window()
+    scene, tabs, viewport = window.scene, window._canvas_tabs, window._schematic_canvas.viewport
+    try:
+        led, resistor = window._add_part("led"), window._add_part("resistor")
+        scene.wire((resistor, "2"), (led, "A"))
+        window._record_edit()
+
+        def shown():
+            tabs.setCurrentWidget(window.view)
+            tabs.setCurrentWidget(window._schematic_tab)
+            return viewport.scene
+
+        first = shown()
+        assert shown() is first
+        scene.part_items[led].moveBy(60, 45)
+        window._record_edit()
+        assert shown() is first, "Where a part lies on the map is not in the schematic"
+        seen = {id(first): first}
+        for change in (lambda: scene.wire((MCU, "13"), (resistor, "1")), lambda: scene.part_items[resistor].part.set_prop("ohms", 330),
+                       lambda: scene.remove_part(led), window._undo_edit):
+            change()
+            window._record_edit()
+            now = shown()
+            assert id(now) not in seen, (len(seen), "The schematic shows the circuit from before")
+            seen[id(now)] = now
+        with patch.object(theme.Theme, "active_theme", "another"):
+            assert id(shown()) not in seen, "The schematic keeps the colors from before"
+    finally:
+        close_fixture(window)
+
+
 def check_schematic_stays_neat(app) -> None:
     """A hop lies over every line it crosses, a part that moves keeps its wires in shape, and no wire is left on another."""
     from gui.schematic_routes import crossings, overlaps
@@ -5611,7 +5644,7 @@ CHECKS = (
     check_every_part_is_kept, check_schematic_file,
     check_schematic_view, check_schematic_landscape,
     check_schematic_editing,
-    check_title_bar, check_empty_places, check_schematic_stays_neat, check_draining_battery, check_pause,
+    check_title_bar, check_empty_places, check_schematic_drawn_when_needed, check_schematic_stays_neat, check_draining_battery, check_pause,
     check_panel_tabs,
     check_open_map,
     check_power_and_pins,
