@@ -252,7 +252,7 @@ class ATmega328P(AVRMachine):
             ocra=p.OCR1AL, ocrb=p.OCR1BL, icr=p.ICR1L, tifr=p.TIFR1, timsk=p.TIMSK1,
             dividers=p.TIMER0_DIV,
             vec={"compa": p.VEC["TIMER1_COMPA"], "compb": p.VEC["TIMER1_COMPB"],
-                 "ovf": p.VEC["TIMER1_OVF"]},
+                 "ovf": p.VEC["TIMER1_OVF"], "capt": p.VEC["TIMER1_CAPT"]},
             pin_a=(p.PORT_B, 1), pin_b=(p.PORT_B, 2), ports=self.ports)
         self.timer2 = p.AVRTimer(
             cpu, number=2, bits=8, tccra=p.TCCR2A, tccrb=p.TCCR2B, tcnt=p.TCNT2,

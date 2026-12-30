@@ -261,6 +261,7 @@ class Timer1(p.AVRTimer):
             # shortcut: above 16 MHz it still counts once in a processor cycle, which only its own interrupts notice.
             divider = divider and max(1, divider // (2 if data[PLLCSR] & 0x80 else 4))
         self.div = divider
+        self._settle(self.pwm)
         self._update_outputs()
         self._schedule_interrupt()
 

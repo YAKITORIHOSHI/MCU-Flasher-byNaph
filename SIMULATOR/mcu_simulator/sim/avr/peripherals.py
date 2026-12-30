@@ -252,7 +252,7 @@ class AVRIOPort:
 TIMER0_DIV = {0: 0, 1: 1, 2: 8, 3: 64, 4: 256, 5: 1024, 6: 0, 7: 0}
 TIMER2_DIV = {0: 0, 1: 1, 2: 8, 3: 32, 4: 64, 5: 128, 6: 256, 7: 1024}
 
-# WGM tables: (mode, top, pwm)
+# WGM tables: (mode, top, pwm). A word as the top names the register that holds it.
 WGM8 = [
     ("normal", 0xFF, False), ("phase", 0xFF, True), ("ctc", "ocra", False),
     ("fast", 0xFF, True), ("rsvd", 0xFF, False), ("phase", "ocra", True),
@@ -270,7 +270,13 @@ WGM16 = [
 
 class AVRTimer:
     """One ATmega328P timer/counter with compare interrupts, overflow
-    interrupts and PWM output modelling."""
+    interrupts and PWM output modelling.
+
+    Between two stops the counter only counts, so the timer jumps from one to the next: a match, the top, the bottom.
+    What happens at a stop shows when the counter leaves it, one tick later, as in the datasheet's timing diagrams.
+    """
+
+    FLAGS = {"compa": 0x02, "compb": 0x04, "ovf": 0x01, "capt": 0x20}  # in TIFRn, and the same bits in TIMSKn
 
     def __init__(self, cpu, *, number: int, bits: int, tccra: int, tccrb: int,
                  tcnt: int, ocra: int, ocrb: int, icr: int, tifr: int, timsk: int,
@@ -283,26 +289,31 @@ class AVRTimer:
                          ocrb=ocrb, icr=icr, tifr=tifr, timsk=timsk)
         self._timsk = timsk
         self.dividers = dividers
-        self.vec = vec  # compa, compb, ovf vector word addresses
         self.pin_a = pin_a  # (port_cfg, bit) for OCnA
         self.pin_b = pin_b
         self.ports = ports  # port_cfg -> AVRIOPort
         self.max = (1 << bits) - 1
         self.tcnt = 0
         self.counting_up = True
+        self.match = 0, 0  # the compare values that count now. In the PWM modes a new OCRnx waits for its place in the period
+        self.limit = self.max  # the top that counts now
+        self.waits = False  # a new OCRnx does so
+        self.left = 1  # ticks to the end of the next stop
+        self._written = False  # the program set the counter, so the next tick matches nothing
         self.phase = 0  # cycles into the current prescaler period
         self._last_cycle = cpu.cycles
         self._latched_tcnt_high = 0
         self._interrupt_clock = self._on_interrupt_clock
         # Timer 0's overflow only keeps millis(), which reads it in time anyway, so it needs no event of its own.
-        self._timed = 0x06 if number == 0 else 0x07
+        self._timed = 0x06 if number == 0 else 0x27
+        self._irqs = [(vec[key], tifr, flag, timsk, flag, False) for key, flag in self.FLAGS.items() if vec.get(key)]
         self.div = 0
         self.mode = "normal"
-        self.top = self.max
-        self.top_src = "max"
+        self.dual = False  # it counts up and down again
+        self.top = self.max  # as the registers say, like the two below. The outputs go by these
+        self.top_src = "fixed"
         self.ocr_a = 0
         self.ocr_b = 0
-        self.icr_val = 0
         self.com_a = 0
         self.com_b = 0
         self.pwm = False
@@ -327,40 +338,42 @@ class AVRTimer:
     def _make_write_hook(self, key, byte_index: int):
         def hook(value, old, addr, mask):
             self.sync()
-            reg = self.regs[key]
             data = self.cpu.data
-            if key == "tcnt":
-                data[addr] = value & mask
-                if self.bits == 16:
-                    self.tcnt = data[reg] | (data[reg + 1] << 8)
-                else:
-                    self.tcnt = data[reg]
-                self._schedule_interrupt()
-                return True
             data[addr] = (data[addr] & ~mask) | (value & mask)
-            self._config_changed()
+            if key == "timsk":
+                for irq in self._irqs:
+                    self.cpu.update_interrupt_enable(irq, data[addr])
+                self._schedule_interrupt()
+            elif key != "tcnt":
+                self._config_changed()
+            elif byte_index == 0:  # the high byte waits for the low one
+                self.tcnt = self._value("tcnt")
+                self.counting_up = self.counting_up or not self.tcnt
+                self._written = True
+                self._schedule_interrupt()
             return True
         return hook
+
+    def _value(self, key: str) -> int:
+        data, reg = self.cpu.data, self.regs[key]
+        return data[reg] | data[reg + 1] << 8 if self.bits == 16 else data[reg]
 
     def _read_tcnt_low(self, addr) -> int:
         # Within one tick nothing changed.
         if self.cpu.cycles - self._last_cycle + self.phase >= self.div:
             self.sync()
         counter = self.tcnt
-        if self.mode != "fast" or self.phase >= self.div or counter > self.top:
-            counter = self.live_tcnt()
         self._latched_tcnt_high = counter >> 8
         self._share()
         return counter & 0xFF
 
     def _share(self) -> None:
-        """Let the core read timer 0 on its own until the counter reaches its top."""
+        """Let the core read timer 0 on its own until the next stop."""
         cpu = self.cpu
-        if (self.number == 0 and self.mode == "fast" and self.phase < self.div and self.tcnt < self.top
-                and not cpu.data[self._timsk] & 0x06):
-            cpu.timer_start = self._last_cycle - self.phase - self.tcnt * self.div
+        if self.number == 0 and self.mode == "fast" and self.div and not cpu.data[self._timsk] & 0x06:
+            now = self._last_cycle - self.phase
+            cpu.timer_start, cpu.timer_end = now - self.tcnt * self.div, now + self.left * self.div
             cpu.timer_div, cpu.timer_count, cpu.timer_flags = self.div, self.regs["tcnt"], self.regs["tifr"]
-            cpu.timer_end = cpu.timer_start + self.top * self.div
 
     def _read_tcnt_high(self, addr) -> int:
         return self._latched_tcnt_high
@@ -375,16 +388,10 @@ class AVRTimer:
         self.sync()
         cpu = self.cpu
         cpu.data[self.regs["tifr"]] &= ~value & mask & 0xFF
-        for irq in self._irq_list():
+        for irq in self._irqs:
             cpu.clear_interrupt_by_flag(irq, value)
+        self._schedule_interrupt()
         return True
-
-    def _high_byte(self) -> int:
-        return self.cpu.data[self.regs["tcnt"] + 1] if self.bits == 16 else 0
-
-    def _write_tcnt16(self, value: int) -> None:
-        self.cpu.data[self.regs["tcnt"]] = value & 0xFF
-        self.cpu.data[self.regs["tcnt"] + 1] = (value >> 8) & 0xFF
 
     # ── configuration ────────────────────────────────────────────────────────
     def _config_changed(self) -> None:
@@ -392,120 +399,64 @@ class AVRTimer:
         data = cpu.data
         tccra = data[self.regs["tccra"]]
         tccrb = data[self.regs["tccrb"]]
-        if self.bits == 16:
-            wgm = ((tccrb >> 1) & 0x18) | (tccra & 0x3)
-            table = WGM16
-        else:
-            wgm = ((tccrb >> 1) & 0x8) | (tccra & 0x3)
-            table = WGM8
-        self.mode, top, self.pwm = table[wgm]
-        if top == "ocra":
-            self.top_src = "ocra"
-            self.top = (data[self.regs["ocra"]] | (data[self.regs["ocra"] + 1] << 8)) if self.bits == 16 else data[self.regs["ocra"]]
-        elif top == "icr":
-            self.top_src = "icr"
-            self.top = data[self.regs["icr"]] | (data[self.regs["icr"] + 1] << 8)
-        else:
-            self.top_src = "fixed"
-            self.top = top
+        # WGMn2, and on timer 1 WGM13 too, are bits 3 and 4 of TCCRnB.
+        wgm = (tccrb >> 1) & (0x0C if self.bits == 16 else 0x04) | (tccra & 0x3)
+        self.mode, top, self.pwm = (WGM16 if self.bits == 16 else WGM8)[wgm]
+        self.top_src = top if isinstance(top, str) else "fixed"
+        self.top = self._value(top) if isinstance(top, str) else top
+        self.ocr_a, self.ocr_b = self._value("ocra"), self._value("ocrb")
         self.com_a = (tccra >> 6) & 0x3
         self.com_b = (tccra >> 4) & 0x3
         # COM=1 (toggle) is reserved for channel B in PWM modes and for channel
         # A unless the mode marks toggle use.
         if self.pwm and self.com_b == 1:
             self.com_b = 0
-        if self.pwm and self.com_a == 1 and not (self.bits == 16 and wgm in (9, 11)) and not (self.bits == 8 and wgm in (5, 7)):
+        if self.pwm and self.com_a == 1 and not (self.bits == 16 and wgm in (9, 11, 14, 15)) and not (self.bits == 8 and wgm in (5, 7)):
             # toggle only valid in the OCToggle modes; treat as normal non-pwm
             self.com_a = 0
-        cs = tccrb & 0x7
-        self.div = self.dividers.get(cs, 0)
-        self.ocr_a = (data[self.regs["ocra"]] | (data[self.regs["ocra"] + 1] << 8)) if self.bits == 16 else data[self.regs["ocra"]]
-        self.ocr_b = (data[self.regs["ocrb"]] | (data[self.regs["ocrb"] + 1] << 8)) if self.bits == 16 else data[self.regs["ocrb"]]
-        self.icr_val = data[self.regs["icr"]] | (data[self.regs["icr"] + 1] << 8) if self.regs["icr"] else 0
+        self.div = self.dividers.get(tccrb & 0x7, 0)
+        self._settle(self.pwm)
         self._update_outputs()
         self._schedule_interrupt()
 
+    def _settle(self, buffered: bool) -> None:
+        """Let the counter go by the registers. ``buffered``: new compare values wait for their place in the period."""
+        self.dual = self.mode in ("phase", "phasefreq")
+        self.counting_up = self.counting_up or not self.dual
+        self.phase = self.phase % self.div if self.div else 0
+        self.waits = buffered and self.match != (self.ocr_a, self.ocr_b)
+        if not self.waits:
+            self.match = self.ocr_a, self.ocr_b
+        self.limit = self.match[0] if self.top_src == "ocra" else self.top
+
     def _schedule_interrupt(self) -> None:
-        """Stop the CPU batch when the next enabled interrupt is due, so that tone() and Servo keep their timing."""
+        """Stop the CPU batch at the next stop while an interrupt is on, so that tone() and Servo keep their timing."""
         self.cpu.clear_clock_event(self._interrupt_clock)
         if self.number == 0:
             self.cpu.timer_end = 0  # its registers changed
-        enabled = self.cpu.data[self._timsk] & self._timed
-        if not self.div or not enabled:
-            return
-        position, compares = self.tcnt, ((0x02, self.ocr_a), (0x04, self.ocr_b))
-        if self.mode in ("phase", "phasefreq"):
-            top = max(1, self.top)
-            period = 2 * top
-            if not self.counting_up:
-                position = period - position
-            targets = [0] if enabled & 0x01 else []
-            for mask, compare in compares:
-                if enabled & mask and compare <= top:
-                    targets += (compare, period - compare)
-        else:
-            top = self.max if self.mode == "normal" else self.top
-            period = top + 1
-            targets = [0] if enabled & 0x01 or (self.mode == "ctc" and enabled & 0x02) else []
-            targets += (compare for mask, compare in compares
-                        if enabled & mask and compare <= top and (self.mode != "ctc" or mask == 0x04))
-        if targets:
-            ticks = min((target - position) % period or period for target in targets)
-            self.cpu.add_clock_event(self._interrupt_clock, ticks * self.div - self.phase)
+        self._plan()
+        if self.div and self.cpu.data[self._timsk] & self._timed:
+            self.cpu.add_clock_event(self._interrupt_clock, self.left * self.div - self.phase)
 
     def _on_interrupt_clock(self) -> None:
         self.sync()
         self._schedule_interrupt()
 
-    def _irq_list(self) -> list[tuple]:
-        tifr = self.regs["tifr"]
-        timsk = self.regs["timsk"]
-        out = []
-        for key in ("compa", "compb", "ovf"):
-            vec = self.vec.get(key, 0)
-            if not vec:
-                continue
-            flag_mask = {("compa"): 0x02, ("compb"): 0x04, ("ovf"): 0x01}[key]
-            out.append((vec, tifr, flag_mask, timsk, flag_mask, False))
-        return out
-
-    def _check_irq(self, which: str) -> None:
-        vec = self.vec.get(which, 0)
-        if not vec:
-            return
-        flag_mask = {"compa": 0x02, "compb": 0x04, "ovf": 0x01}[which]
-        self.cpu.set_interrupt_flag((vec, self.regs["tifr"], flag_mask,
-                                     self.regs["timsk"], flag_mask, False))
-
     # ── PWM/output modelling ─────────────────────────────────────────────────
     def _update_outputs(self) -> None:
         """Recompute per-channel duty/frequency and drive pin overrides."""
         top = self.top
+        period = 2 * top if self.dual else top + 1
         for ch, com, ocr in (("a", self.com_a, self.ocr_a), ("b", self.com_b, self.ocr_b)):
             duty = None
             freq = None
-            if self.div and self.pwm:
-                if self.mode == "fast":
-                    if top > 0:
-                        if com == 2:  # non-inverting
-                            duty = min(1.0, (ocr + 1) / (top + 1))
-                        elif com == 3:  # inverting
-                            duty = 1.0 - min(1.0, (ocr + 1) / (top + 1))
-                elif self.mode in ("phase", "phasefreq"):
-                    if top > 0:
-                        if com == 2:
-                            duty = ocr / top
-                        elif com == 3:
-                            duty = 1.0 - ocr / top
-                if com == 1 and self.pwm:
-                    # toggle in a PWM mode: square wave at top frequency
-                    freq = self.base_freq / (2 * self.div * (top + 1))
-            elif self.div and com == 1:
-                # CTC/normal toggle: freq = clk/(2*div*(ocr+1))
-                if self.mode == "ctc":
-                    freq = self.base_freq / (2 * self.div * (ocr + 1))
-                elif self.mode == "normal":
-                    freq = self.base_freq / (2 * self.div * (self.max + 1))
+            if self.div and com == 1:  # the pin changes at every match, which is once in a period
+                if ocr <= top and period:
+                    freq = self.base_freq / (2 * self.div * period)
+            elif self.div and self.pwm and com and top > 0:
+                duty = min(1.0, ocr / top if self.dual else (ocr + 1) / (top + 1))
+                if com == 3:  # inverting
+                    duty = 1.0 - duty
             if ch == "a":
                 self.duty_a, self.freq_a = duty, freq
             else:
@@ -533,187 +484,86 @@ class AVRTimer:
 
     # ── batch stepping ───────────────────────────────────────────────────────
     def sync(self) -> None:
-        # Timestamp counter and overflow reads within the CPU slice for micros().
         now = self.cpu.cycles
-        remaining = now - self._last_cycle
+        phase = self.phase + now - self._last_cycle
         self._last_cycle = now
         div = self.div
         if not div:
             self.phase = 0
-            return
-        # A read between two events of an ordinary fast PWM timer takes this short way.
-        if remaining > 0:
-            phase = self.phase + remaining
-            if phase < div:
-                self.phase = phase
-                return
-            if self.mode == "fast" and not self.cpu.data[self._timsk] & 0x06:
-                ticks, phase = divmod(phase, div)
-                if self.tcnt + ticks < self.top:
-                    self.tcnt += ticks
-                    self.phase = phase
-                    return
-        # Fold phase forward; step between interesting events only.
-        while remaining > 0:
-            to_tick = self.div - self.phase
-            if remaining < to_tick:
-                self.phase += remaining
-                return
-            remaining -= to_tick
-            self.phase = 0
-            remaining = self._timer_tick(remaining)
+        elif phase < div:
+            self.phase = phase
+        else:
+            ticks, self.phase = divmod(phase, div)
+            if ticks < self.left:
+                self.left -= ticks
+                self.tcnt += ticks if self.counting_up else -ticks
+            else:
+                self._advance(ticks)
 
-    def _timer_tick(self, remaining: int) -> int:
-        """Advance one prescaler tick, jumping to the next interesting event
-        without ever exceeding the `remaining` cycle budget. Returns leftover
-        cycles."""
-        mode = self.mode
-        top = self.top if self.mode in ("fast", "ctc", "phase", "phasefreq") else self.max
-        budget_ticks = remaining // self.div  # prescaler ticks still affordable
+    def _advance(self, ticks: int) -> None:
+        while ticks >= self.left:
+            period = max(1, 2 * self.limit if self.dual else self.limit + 1)
+            if ticks >= 2 * period and self.tcnt <= self.limit and not self.waits and not self._written:
+                ticks = ticks % period + period  # one whole period sets every flag that more of them would
+            ticks -= self.left
+            self.tcnt += self.left - 1 if self.counting_up else 1 - self.left
+            self._leave_stop()
+            self._plan()
+        self.left -= ticks
+        self.tcnt += ticks if self.counting_up else -ticks
 
-        if mode == "fast":
-            to_top = top - self.tcnt
-            timsk = self.cpu.data[self.regs["timsk"]]
-            next_events = [(to_top, "top")]
-            if timsk & 0x02 and self.ocr_a <= top and self.ocr_a > self.tcnt:
-                next_events.append((self.ocr_a - self.tcnt, "compa"))
-            if timsk & 0x04 and self.ocr_b <= top and self.ocr_b > self.tcnt:
-                next_events.append((self.ocr_b - self.tcnt, "compb"))
-            next_events.sort()
-            steps, kind = next_events[0]
-            if steps > 1 + budget_ticks:
-                # event beyond this batch: advance as far as the budget allows
-                self.tcnt += 1 + budget_ticks
-                return remaining % self.div
-            if steps > 1:
-                self.tcnt += steps - 1
-                remaining -= (steps - 1) * self.div
-            self.tcnt += 1
-            if kind == "top" and self.tcnt > top:
-                self.tcnt = 0
-                self._at_top()
-            elif kind == "compa" and self.tcnt == self.ocr_a:
-                self._check_irq("compa")
-            elif kind == "compb" and self.tcnt == self.ocr_b:
-                self._check_irq("compb")
-            return remaining
-        if mode == "ctc":
-            to_top = top - self.tcnt + 1
-            timsk = self.cpu.data[self.regs["timsk"]]
-            next_events = [(to_top, "top")]
-            if timsk & 0x04 and self.ocr_b <= top and self.ocr_b > self.tcnt:
-                next_events.append((self.ocr_b - self.tcnt, "compb"))
-            next_events.sort()
-            steps, kind = next_events[0]
-            if steps > 1 + budget_ticks:
-                self.tcnt += 1 + budget_ticks
-                return remaining % self.div
-            if steps > 1:
-                self.tcnt += steps - 1
-                remaining -= (steps - 1) * self.div
-            self.tcnt += 1
-            if kind == "top":
-                if self.tcnt > top:
-                    self.tcnt = 0
-                self._check_irq("compa")  # OCF at top
-                if self.vec.get("ovf"):   # TOV at TOP (datasheet Table 15-8/16-4)
-                    self.cpu.set_interrupt_flag(
-                        (self.vec["ovf"], self.regs["tifr"], 0x01,
-                         self.regs["timsk"], 0x01, False))
-            elif kind == "compb":
-                self._check_irq("compb")
-            return remaining
-        if mode in ("phase", "phasefreq"):
-            timsk = self.cpu.data[self.regs["timsk"]]
-            while True:
-                if self.counting_up:
-                    to_target = top - self.tcnt
-                    next_events = [(to_target, "turn")]
-                    if timsk & 0x02 and self.ocr_a < top and self.ocr_a > self.tcnt:
-                        next_events.append((self.ocr_a - self.tcnt, "compa"))
-                    if timsk & 0x04 and self.ocr_b < top and self.ocr_b > self.tcnt:
-                        next_events.append((self.ocr_b - self.tcnt, "compb"))
-                else:
-                    to_target = self.tcnt
-                    next_events = [(to_target, "turn")]
-                    if timsk & 0x02 and self.ocr_a < self.tcnt:
-                        next_events.append((self.tcnt - self.ocr_a, "compa"))
-                    if timsk & 0x04 and self.ocr_b < self.tcnt:
-                        next_events.append((self.tcnt - self.ocr_b, "compb"))
-                next_events.sort()
-                steps, kind = next_events[0]
-                if steps > 1 + budget_ticks:
-                    self.tcnt += (1 + budget_ticks) if self.counting_up else -(1 + budget_ticks)
-                    return remaining % self.div
-                if steps > 1:
-                    self.tcnt += steps if self.counting_up else -steps
-                    remaining -= steps * self.div
-                    budget_ticks -= steps
-                if kind == "turn":
-                    self.tcnt += 1 if self.counting_up else -1
-                    remaining -= self.div
-                    if self.counting_up and self.tcnt >= top:
-                        self.tcnt = top
-                        self.counting_up = False
-                    elif not self.counting_up and self.tcnt <= 0:
-                        self.tcnt = 0
-                        self.counting_up = True
-                        if self.vec.get("ovf"):  # TOV at BOTTOM
-                            self.cpu.set_interrupt_flag(
-                                (self.vec["ovf"], self.regs["tifr"], 0x01,
-                                 self.regs["timsk"], 0x01, False))
-                    return remaining
-                self._check_irq(kind)
-                remaining -= self.div
-                budget_ticks -= 1
-                # loop to find the next event on the opposite slope
-        # normal mode
-        to_ovf = self.max - self.tcnt + 1
-        timsk = self.cpu.data[self.regs["timsk"]]
-        next_events = [(to_ovf, "ovf")]
-        if timsk & 0x02 and self.ocr_a > self.tcnt:
-            next_events.append((self.ocr_a - self.tcnt, "compa"))
-        if timsk & 0x04 and self.ocr_b > self.tcnt:
-            next_events.append((self.ocr_b - self.tcnt, "compb"))
-        next_events.sort()
-        steps, kind = next_events[0]
-        if steps > 1 + budget_ticks:
-            self.tcnt += 1 + budget_ticks
-            return remaining % self.div
-        if steps > 1:
-            self.tcnt += steps - 1
-            remaining -= (steps - 1) * self.div
-        self.tcnt += 1
-        if kind == "ovf" or self.tcnt > self.max:
-            if self.tcnt > self.max:
-                self.tcnt = 0
-            self._check_irq("ovf")
-        if timsk & 0x02 and self.tcnt == self.ocr_a:
-            self._check_irq("compa")
-        if timsk & 0x04 and self.tcnt == self.ocr_b:
-            self._check_irq("compb")
-        return remaining
+    def _plan(self) -> None:
+        """Find the next stop. A match whose flag is set already and that starts no interrupt is none."""
+        at, data = self.tcnt, self.cpu.data
+        flags = data[self.regs["tifr"]] & ~data[self._timsk]
+        if self._written or self.dual and not at:
+            self.left = 1
+        elif self.counting_up:
+            stop = self.limit if at <= self.limit else self.max  # above its top it runs on to the end
+            for flag, match in zip((0x02, 0x04), self.match):
+                if at <= match < stop and not flags & flag:
+                    stop = match
+            self.left = stop - at + 1
+        else:
+            stop = 1
+            for flag, match in zip((0x02, 0x04), self.match):
+                if stop < match <= at and not flags & flag:
+                    stop = match
+            self.left = at - stop + 1
 
-    def _at_top(self) -> None:
-        # Fast PWM: TOV at TOP for 8-bit fixed-top modes (datasheet); OCR
-        # buffered update at BOTTOM for fast modes.
-        if self.vec.get("ovf"):
-            self.cpu.set_interrupt_flag(
-                (self.vec["ovf"], self.regs["tifr"], 0x01,
-                 self.regs["timsk"], 0x01, False))
-
-    # TCNT live read support (micros())
-    def live_tcnt(self) -> int:
-        t = self.tcnt
-        if self.div:
-            t += self.phase // self.div
-        if self.mode == "fast":
-            t %= self.top + 1 if self.top else 256
-        elif self.mode == "ctc":
-            t %= self.top + 1 if self.top else 256
-        elif self.mode == "normal":
-            t %= self.max + 1
-        return t
+    def _leave_stop(self) -> None:
+        """Take the counter one tick on from a stop, and set the flags of what was there."""
+        at, mode, flags, load = self.tcnt, self.mode, 0, False
+        # A write to TCNTn makes the next match miss, and with it a top that a register holds. A sketch often writes 0
+        # while a new top still waits: there it starts at once.
+        at_top = self.counting_up and at == self.limit and not (self._written and at and self.top_src != "fixed")
+        if not self._written:
+            flags = 0x02 * (at == self.match[0]) | 0x04 * (at == self.match[1])
+        self._written = False
+        if self.dual and not at:  # the bottom
+            flags |= 0x01
+            load = mode == "phasefreq"
+        if at_top and self.top_src == "icr":
+            flags |= 0x20
+        if at_top and self.dual:
+            load = load or mode == "phase"
+            self.tcnt = max(0, at - 1)
+            self.counting_up = self.tcnt == 0
+        elif at_top or at >= self.max and self.counting_up:
+            self.tcnt = 0
+            load = mode == "fast"
+            if at == self.max and mode != "fast" and not self.dual or at_top and mode == "fast":
+                flags |= 0x01
+        elif self.counting_up:
+            self.tcnt = at + 1
+        else:
+            self.tcnt = at - 1
+            self.counting_up = self.tcnt == 0
+        if load and self.waits:
+            self._settle(False)
+        for irq in self._irqs:
+            if flags & irq[2]:
+                self.cpu.set_interrupt_flag(irq)
 
     def pause(self) -> None:
         """The chip stops the timer's clock in its deeper kinds of sleep."""
@@ -728,6 +578,7 @@ class AVRTimer:
     def reset(self) -> None:
         self.tcnt = 0
         self.phase = 0
+        self.match, self._written = (0, 0), False
         self._last_cycle = self.cpu.cycles
         self._latched_tcnt_high = 0
         self.counting_up = True

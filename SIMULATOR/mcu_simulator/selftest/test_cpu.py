@@ -381,6 +381,239 @@ def test_timer1_normal_compare():
     check("updating OCR1A reschedules the compare event", cpu.data[0x300] == 2)
 
 
+# Timer 1's modes in the ATmega328P datasheet, "Waveform Generation Mode Bit Description": the top, where the chip takes a
+# new OCR1A and OCR1B, and where it sets the overflow flag. ICR1 is never buffered.
+TIMER1_MODES = [
+    (0xFFFF, "now", "max"), (0xFF, "top", "bottom"), (0x1FF, "top", "bottom"), (0x3FF, "top", "bottom"),
+    ("OCR1A", "now", "max"), (0xFF, "bottom", "top"), (0x1FF, "bottom", "top"), (0x3FF, "bottom", "top"),
+    ("ICR1", "bottom", "bottom"), ("OCR1A", "bottom", "bottom"), ("ICR1", "top", "bottom"), ("OCR1A", "top", "bottom"),
+    ("ICR1", "now", "max"), None, ("ICR1", "bottom", "top"), ("OCR1A", "bottom", "top"),
+]
+UP_AND_DOWN = (1, 2, 3, 8, 9, 10, 11)
+
+
+def write16(cpu, low: int, value: int) -> None:
+    """As the compiler does it: the high byte first."""
+    cpu.write_data(low + 1, value >> 8)
+    cpu.write_data(low, value & 0xFF)
+
+
+def timer1_in(mode: int, clock: int = 1):
+    machine = ATmega328P(bytearray(32768))
+    machine.reset()
+    machine.cpu.write_data(p.TCCR1A, mode & 3)
+    machine.cpu.write_data(p.TCCR1B, mode >> 2 << 3 | clock)
+    return machine
+
+
+def ticks_of(cpu, count: int):
+    """Let timer 1 count, without a prescaler: (the value it left, the one it came to, the flags that this set)."""
+    count_now = lambda: cpu.read_data(p.TCNT1L) | cpu.read_data(p.TCNT1H) << 8
+    value = count_now()
+    for _ in range(count):
+        cpu.write_data(p.TIFR1, 0xFF)
+        cpu.cycles += 1
+        left, value = value, count_now()
+        yield left, value, cpu.read_data(p.TIFR1)
+
+
+def test_timer1_modes():
+    """Every mode of timer 1, one tick after the other, against the datasheet."""
+    print("timer1 modes: top, compare values, flags")
+    for mode, row in enumerate(TIMER1_MODES):
+        if row is None:
+            continue  # reserved
+        top, update, overflow = row
+        named, double = top, mode in UP_AND_DOWN
+        cpu = timer1_in(mode).cpu
+        a, b, new_b = 30, 20, 25
+        if top in ("OCR1A", "ICR1"):
+            top = 40
+            write16(cpu, p.ICR1L, 40)
+            a = 40 if named == "OCR1A" else 30
+        write16(cpu, p.OCR1AL, a)
+        write16(cpu, p.OCR1BL, b)
+        write16(cpu, p.TCNT1L, 0)
+        cpu.cycles += 70_000  # the compare values have arrived
+        if mode:
+            for _, value, _ in ticks_of(cpu, 2 * top + 2):
+                if value == 0:
+                    break
+        else:
+            write16(cpu, p.TCNT1L, 0)
+        way = [*range(top + 1), *range(top - 1, 0, -1)] if double else [*range(top + 1)]
+        if not mode:
+            way = way[:60]
+        seen = list(ticks_of(cpu, len(way)))
+        if not mode:  # the other end of its long way
+            write16(cpu, p.TCNT1L, 0xFFF0)
+            seen += ticks_of(cpu, 16)
+            way += range(0xFFF0, 0x10000)
+        check(f"mode {mode} counts to its top{' and back' if double else ''}", [left for left, _, _ in seen] == way
+              and seen[-1][1] == 0, f"{seen[:3]} {seen[-3:]}")
+        after = lambda flag: [left for left, _, flags in seen if flags & flag]
+        check(f"mode {mode} sets OCF1A and OCF1B at each match", (after(2), after(4)) == (
+            [v for v in way if v == a], [v for v in way if v == b]), f"{after(2)} {after(4)}")
+        expected = {"max": [0xFFFF], "top": [top], "bottom": [0]}[overflow]
+        check(f"mode {mode} sets TOV1 at {overflow}", after(1) == [v for v in expected if v in way], f"{after(1)}")
+        check(f"mode {mode} {'sets ICF1 at its top' if named == 'ICR1' else 'leaves ICF1 alone'}",
+              after(0x20) == ([top] if named == "ICR1" else []), f"{after(0x20)}")
+        # A new OCR1B, written on the way up before both the old and the new value.
+        if not mode:
+            write16(cpu, p.TCNT1L, 0)
+        list(ticks_of(cpu, 10))
+        write16(cpu, p.OCR1BL, new_b)
+        matches = [left for left, _, flags in ticks_of(cpu, len(way) if mode else 50) if flags & 4]
+        expected = {"now": [new_b], "top": [b, new_b], "bottom": [b, b] if double else [b]}[update]
+        check(f"mode {mode} takes a new OCR1B {'at once' if update == 'now' else 'at the ' + update}", matches == expected,
+              f"{matches}")
+        if mode:
+            matches = [left for left, _, flags in ticks_of(cpu, len(way)) if flags & 4]
+            check(f"mode {mode} goes on with it", matches == [new_b] * (2 if double else 1), f"{matches}")
+        if named in ("OCR1A", "ICR1"):
+            for _, value, _ in ticks_of(cpu, 2 * top):
+                if value == 10:
+                    break
+            if double:  # to the way up
+                for _, value, _ in ticks_of(cpu, 2 * top):
+                    if value == 0:
+                        break
+                list(ticks_of(cpu, 10))
+            write16(cpu, p.OCR1AL if named == "OCR1A" else p.ICR1L, 50)
+            turns = [value for value in (value for _, value, _ in ticks_of(cpu, 400))]
+            peaks = [here for before, here, then in zip(turns, turns[1:], turns[2:]) if here > before and here > then][:2]
+            buffered = named == "OCR1A" and update != "now"
+            check(f"mode {mode} takes a new {named} as its top {'next time' if buffered else 'at once'}",
+                  peaks == ([40, 50] if buffered else [50, 50]), f"{peaks}")
+
+
+def test_timer_jumps():
+    """The timer jumps from one event to the next. A sketch must see what single ticks would show it."""
+    print("timer jumps against single ticks")
+    from random import Random
+    same = True
+    for mode in range(16):
+        random = Random(mode)
+        single, jumping = timer1_in(mode).cpu, timer1_in(mode).cpu
+        for _ in range(150):
+            low = random.choice((p.OCR1AL, p.OCR1BL, p.ICR1L, p.TCNT1L, p.TIFR1, p.TIMSK1))
+            value = random.choice((0, 1, 2, random.randrange(300), random.randrange(300), 0xFFFF - random.randrange(40)))
+            for cpu in (single, jumping):
+                if low in (p.TIFR1, p.TIMSK1):
+                    cpu.write_data(low, value & 0x27)
+                else:
+                    write16(cpu, low, value)
+            stride = random.choice((1, 2, 7, random.randrange(2000)))
+            for _ in range(stride):
+                single.cycles += 1
+                single.read_data(p.TCNT1L)
+            jumping.cycles += stride
+            state = [(cpu.read_data(p.TCNT1L), cpu.read_data(p.TCNT1H), cpu.read_data(p.TIFR1), sorted(cpu.pending))
+                     for cpu in (single, jumping)]
+            if state[0] != state[1]:
+                same = False
+                check(f"mode {mode}", False, f"{state}")
+                break
+    check("both ways agree in every mode", same)
+
+
+def test_timer1_interrupts():
+    print("timer1 interrupts in each mode")
+    vectors = {p.VEC["TIMER1_CAPT"]: "captured", p.VEC["TIMER1_COMPA"]: "matched", p.VEC["TIMER1_COMPB"]: "other",
+               p.VEC["TIMER1_OVF"]: "over"}
+    src = "\n".join(f"        jmp {vectors.get(word, 'main')}" for word in range(0, 28, 2)) + """
+    main:
+        sei
+    loop:
+        adiw r26, 1        ; the sketch goes on
+        rjmp loop
+    """ + "".join(f"""
+    {name}:
+        lds r21, {0x300 + index}
+        inc r21
+        sts {0x300 + index}, r21
+        reti
+    """ for index, name in enumerate(("matched", "other", "over", "captured")))
+    image = AvrAssembler().assemble_to_bytes(src, 32768)
+    for mode, row in enumerate(TIMER1_MODES):
+        if row is None:
+            continue
+        machine = ATmega328P(bytearray(image))
+        cpu = machine.cpu
+        machine.run_cycles(16)
+        top, _, overflow = row
+        cpu.write_data(p.TCCR1A, mode & 3)
+        cpu.write_data(p.TCCR1B, mode >> 2 << 3)
+        for low, value in ((p.ICR1L, 1999), (p.OCR1AL, 1999 if top == "OCR1A" else 100), (p.OCR1BL, 30)):
+            write16(cpu, low, value)
+        cpu.write_data(p.TCCR1B, mode >> 2 << 3 | 2)  # 2 MHz
+        cpu.run(700_000)  # the compare values have arrived
+        cpu.write_data(p.TIFR1, 0xFF)
+        cpu.write_data(p.TIMSK1, 0x27)
+        counted, before = bytes(cpu.data[0x300:0x304]), cpu.data[26] | cpu.data[27] << 8
+        period = (top if isinstance(top, int) else 1999) * (2 if mode in UP_AND_DOWN else 1) + (mode not in UP_AND_DOWN)
+        periods = 8 if mode == 0 else 40
+        machine.run_cycles(period * 8 * periods)
+        got = [(cpu.data[0x300 + index] - counted[index]) % 256 for index in range(4)]
+        twice = 2 if mode in UP_AND_DOWN else 1
+        wanted = [periods * (1 if top == "OCR1A" else twice), periods * twice, 0 if mode in (4, 12) else periods,
+                  periods if top == "ICR1" else 0]
+        check(f"mode {mode} starts each interrupt as often as a real Uno",
+              all(abs(one - two) <= (two > 0) for one, two in zip(got, wanted)), f"{got} {wanted}")
+        check(f"mode {mode} leaves time for the sketch", (cpu.data[26] | cpu.data[27] << 8) != before)
+
+
+def test_timer_interrupt_flags():
+    print("timer flags without and before their interrupt")
+    cpu = timer1_in(4).cpu
+    write16(cpu, p.OCR1AL, 100)
+    cpu.write_data(p.TIFR1, 0xFF)
+    cpu.cycles += 150
+    check("a sketch can wait for OCF1A without the interrupt", cpu.read_data(p.TIFR1) & 2 and not cpu.pending)
+    cpu.write_data(p.TIMSK1, 2)
+    check("switching the interrupt on with its flag set starts it", list(cpu.pending) == [p.VEC["TIMER1_COMPA"]])
+    cpu.write_data(p.TIMSK1, 0)
+    check("switching it off takes it back and leaves the flag", not cpu.pending and cpu.read_data(p.TIFR1) & 2)
+    for mode in (9, 11, 15):
+        started = timer1_in(mode).cpu
+        write16(started, p.OCR1AL, 1000)
+        write16(started, p.TCNT1L, 0)
+        started.cycles += 3500
+        started.write_data(p.TIFR1, 0xFF)
+        started.cycles += 2500
+        check(f"mode {mode} starts at once with a new top and TCNT1 = 0", started.read_data(p.TIFR1) & 3 == 3)
+    write16(cpu, p.TCNT1L, 200)
+    values = [value for _, value, _ in ticks_of(cpu, 3)]
+    check("above its top the counter runs on to the end", values == [201, 202, 203], f"{values}")
+
+
+def test_eight_bit_modes():
+    """Timers 0 and 2, and the ATtiny's timer 0: their table is the same."""
+    print("8-bit timer modes")
+    from sim.avr import attiny as t
+    uno = (ATmega328P, p.TCCR0A, p.TCCR0B, p.TCNT0, p.OCR0A, 6), (ATmega328P, p.TCCR2A, p.TCCR2B, p.TCNT2, p.OCR2A, 11)
+    for chip, control_a, control_b, counter, compare, pin in (*uno, (t.ATtiny85, t.TCCR0A, t.TCCR0B, t.TCNT0, t.OCR0A, 0)):
+        for mode, (top, double, toggles) in {0: (255, 0, 1), 1: (255, 1, 0), 2: (50, 0, 1), 3: (255, 0, 0), 5: (50, 1, 1),
+                                             7: (50, 0, 1)}.items():
+            machine = chip(bytearray(chip.FLASH_BYTES))
+            machine.reset()
+            cpu, timer = machine.cpu, next(one for one in machine.timers if one.regs["tccra"] == control_a)
+            port = machine.PINS[pin].port
+            cpu.write_data(port.DDR, 0xFF)
+            cpu.write_data(compare, 50)
+            cpu.write_data(control_a, 0x40 | mode & 3)
+            cpu.write_data(control_b, mode >> 2 << 3 | 1)
+            values = []
+            for _ in range(1200):
+                cpu.cycles += 1
+                values.append(cpu.read_data(counter))
+            period = 2 * top if double else top + 1
+            check(f"{chip.chip_name} timer {timer.number} mode {mode}", max(values) == top
+                  and values[600:600 + period] == values[600 - period:600], f"{max(values)}")
+            freq = machine.pin_info(pin)["freq"]
+            check("  and its toggled pin", freq == (FREQ / 2 / period if toggles else None), f"{freq}")
+
+
 def test_timer2_tone_toggle():
     print("timer2 CTC toggle (tone)")
     src = """
@@ -627,7 +860,8 @@ def main() -> int:
     tests = [
         test_arithmetic, test_flags, test_calls, test_indexed_sram, test_rjmp_loop_cycle_count,
         test_gpio_output, test_gpio_input_pullup, test_external_interrupt,
-        test_timer0_overflow, test_timer0_pwm_duty, test_timer0_reads, test_timer1_normal_compare, test_timer2_tone_toggle,
+        test_timer0_overflow, test_timer0_pwm_duty, test_timer0_reads, test_timer1_normal_compare, test_timer1_modes,
+        test_timer_jumps, test_timer1_interrupts, test_timer_interrupt_flags, test_eight_bit_modes, test_timer2_tone_toggle,
         test_interrupt_waits, test_sleep_and_watchdog, test_usart_tx, test_usart_rx_interrupt, test_adc, test_firmware_loaders,
     ]
     for t in tests:
