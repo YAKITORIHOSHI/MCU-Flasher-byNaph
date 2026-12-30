@@ -1,6 +1,6 @@
 # MCU Lite — Release Notes
 
-**Platforms:** Ubuntu 24.04+ (x64, ARM64) · Windows 10/11 (x64)
+**Platforms:** Ubuntu 24.04+, Linux Mint 22/23, Pop!_OS 24.04+ and Fedora 44+ (x64, ARM64) · Windows 10/11 (x64)
 
 MCU Lite is a lightweight native workbench for editing, compiling, uploading and
 monitoring sketches. It ships inside MCU Flasher and

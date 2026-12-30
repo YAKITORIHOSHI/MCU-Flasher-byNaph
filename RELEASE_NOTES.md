@@ -627,7 +627,7 @@ them, see the [README](README.md).
   open at their field and every change reaches the screen whole. The title shows
   a spinner until the editor and board list finish loading, and one click on it
   shows the credits, disclaimer and developer.
-- **MCU Lite.** A separate lightweight workbench for Ubuntu and Windows
+- **MCU Lite.** A separate lightweight workbench for Linux and Windows
   that shares the prepared tools, boards and libraries with the main app. Its
   **Code editor** tab edits the sketch's files with syntax colors, undo and Find,
   and a **Terminal** button opens shells in the sketch's folder under the monitor.

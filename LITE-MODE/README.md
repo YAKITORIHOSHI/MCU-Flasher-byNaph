@@ -364,7 +364,7 @@ Windows Actions. It never starts Python tools, opens an account or touches devic
 
 ## Platform evidence
 
-Target scope is native Ubuntu 24.04+ (x64/ARM64) and Windows 10/11 x64, with
+Target scope is Ubuntu 24.04+, Linux Mint 22/23, Pop!_OS 24.04+ and Fedora 44+ (x64/ARM64), and Windows 10/11 x64, with
 OpenGL 2.0 and the main backend's four-core resource floor. On a Windows whose graphics
 driver has no OpenGL 2.0, Bootstrap lets Lite draw with the processor instead. Other
 operating systems and Windows ARM64 are refused by the worker before setup.

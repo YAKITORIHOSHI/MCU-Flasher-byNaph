@@ -1,5 +1,13 @@
 # Lite verification
 
+## Linux Mint, Pop!_OS and Fedora (main app round of 2026-12-31)
+
+- The fault: the setup admits these systems, but Lite's worker had its own rule and ended with "Lite supports native Ubuntu
+  24.04+ and Windows 10/11 x64 only". It now asks the main app's list, and `tools/verify.py` (259 checks) admits all four.
+- Linux Mint 22.3 on a Celeron N4120 with Intel graphics: Blink opened and compiled for an Uno in 9.8 s. Two terminals, the
+  list hidden and shown, resizing and all sample symbols work; idle takes 3% of one core.
+- Not tried: Pop!_OS, Fedora, and an upload from Mint.
+
 ## Start without OpenGL 2.0, terminal list and drawing (main app round of 2026-12-31)
 
 - The fault: on a Windows without a graphics driver Lite closed with "egui_glow requires opengl 2.0+". In the Windows 11 VM

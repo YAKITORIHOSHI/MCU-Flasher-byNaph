@@ -301,7 +301,7 @@ push is in progress. **Offline Mode**, for coding without internet, prepares
 every default board's tools and MicroPython's firmware and sketch tools in advance,
 then uses local packages only.
 
-**MCU Lite** is a lightweight workbench for Ubuntu and Windows. Open
+**MCU Lite** is a lightweight workbench for Linux and Windows. Open
 `LITE-MODE/UBUNTU` or `LITE-MODE/WINDOWS.exe`. Use **Open sketch** to choose a
 folder, then choose its exact board in **Connection**. Edit the sketch in Lite's
 **Code editor** tab or in your own editor. Lite uses the

@@ -11,6 +11,7 @@ from pathlib import Path
 import platform
 import queue
 import re
+import runpy
 import shutil
 import stat
 import subprocess
@@ -134,13 +135,10 @@ def host_check():
         if sys.getwindowsversion().major < 10:
             raise RuntimeError("Lite requires Windows 10 or 11")
     elif sys.platform.startswith("linux"):
-        release = platform.freedesktop_os_release()
-        if release.get("ID") != "ubuntu" or not re.fullmatch(r"\d+\.\d+", release.get("VERSION_ID", "")):
-            raise RuntimeError("Lite supports native Ubuntu 24.04+ and Windows 10/11 x64 only")
-        if tuple(map(int, release["VERSION_ID"].split("."))) < (24, 4):
-            raise RuntimeError("Lite requires Ubuntu 24.04 or newer")
+        # The main app's own list. By its path, because `src` must later come from the private copy.
+        runpy.run_path(str(ORIGINAL / "src/modules/ubuntu_release.py"))["require_supported_ubuntu"]()
     else:
-        raise RuntimeError("Lite supports Ubuntu and Windows only")
+        raise RuntimeError("Lite supports Linux and Windows only")
     try:
         import psutil
         cores = psutil.cpu_count(logical=False) or psutil.cpu_count() or 1

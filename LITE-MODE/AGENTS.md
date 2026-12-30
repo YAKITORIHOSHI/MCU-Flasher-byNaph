@@ -31,7 +31,8 @@ Public files must enter future installs automatically through Git/release manife
 
 The GUI uses egui/eframe, paper/charcoal palettes, heavy ink outlines, hard offset
 shadows and original SVG assets. Never add decorative emoji or icon fonts.
-Only Ubuntu 24.04+ and Windows 10/11 x64 are admitted. Keep native host claims
+Lite admits the Linux systems that the main app admits (`src/modules/ubuntu_release.py`: Ubuntu, Linux Mint,
+Pop!_OS, Fedora) and Windows 10/11 x64; never keep a second list here. Keep native host claims
 separate from cross-compilation and physical USB verification.
 
 Center Secret Keys using the outer size of the frame being drawn, including its

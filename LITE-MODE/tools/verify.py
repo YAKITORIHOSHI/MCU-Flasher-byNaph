@@ -901,10 +901,12 @@ def main():
                                 env=dict(os.environ, MCU_LITE_STATE=str(state)), capture_output=True, text=True, timeout=30)
         check(result.returncode == 0 and result.stdout.split() == ["wrote", "refused", "refused"],
               "a write grant covers only its own thread and only while it lasts")
-    with patch("sys.platform", "linux"), patch("platform.freedesktop_os_release", return_value={"ID": "ubuntu", "VERSION_ID": "24.04"}), patch("psutil.cpu_count", return_value=4):
-        host_check()
-        check(True, "Ubuntu 24.04 is admitted by explicit host policy")
-    for release in ({"ID": "fedora", "ID_LIKE": "ubuntu", "VERSION_ID": "44"}, {"ID": "ubuntu", "VERSION_ID": "invalid"}):
+    for release in ({"ID": "ubuntu", "VERSION_ID": "24.04"}, {"ID": "linuxmint", "VERSION_ID": "22.3", "UBUNTU_CODENAME": "noble"},
+                    {"ID": "pop", "VERSION_ID": "24.04", "UBUNTU_CODENAME": "noble"}, {"ID": "fedora", "VERSION_ID": "44"}):
+        with patch("sys.platform", "linux"), patch("platform.freedesktop_os_release", return_value=release), patch("psutil.cpu_count", return_value=4):
+            host_check()
+            check(True, "Lite's worker admits what the main app admits: " + release["ID"])
+    for release in ({"ID": "zorin", "ID_LIKE": "ubuntu", "VERSION_ID": "18"}, {"ID": "fedora", "VERSION_ID": "43"}, {"ID": "ubuntu", "VERSION_ID": "invalid"}):
         with patch("sys.platform", "linux"), patch("platform.freedesktop_os_release", return_value=release):
             try:
                 host_check()
