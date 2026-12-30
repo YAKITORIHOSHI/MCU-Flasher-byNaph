@@ -194,6 +194,8 @@ impl Palette {
             ink: self.ink,
             background: self.terminal,
             system,
+            contrast: 3.0,
+            assistant: false,
         }
     }
 }
@@ -689,6 +691,21 @@ fn action_row<R>(
         )
     };
     ui.allocate_ui_with_layout(size, layout, add)
+}
+
+/// A turning arc for work without a known end. egui's own spinner asks for every picture that the computer
+/// can draw: without a graphics card that took several cores from the work it waited for.
+pub(crate) fn spinner(ui: &mut egui::Ui, size: f32, color: Color32) {
+    let (rect, response) = ui.allocate_exact_size(Vec2::splat(size), Sense::hover());
+    response.widget_info(|| egui::WidgetInfo::new(egui::WidgetType::ProgressIndicator));
+    if ui.is_rect_visible(rect) {
+        ui.ctx().request_repaint_after(Duration::from_millis(80));
+        let start = ui.input(|input| input.time % 1.0) as f32 * std::f32::consts::TAU;
+        let point =
+            |step| rect.center() + (size / 2.0 - 2.0) * Vec2::angled(start + step as f32 * 0.3);
+        let arc = (0..16).map(point).collect();
+        ui.painter().line(arc, Stroke::new(3.0_f32, color));
+    }
 }
 
 /// The room a raised button keeps around its frame, for its shadow.
@@ -1697,6 +1714,7 @@ impl LiteApp {
         self.code_tab = left.code_tab;
         self.terminal.open = left.terminal;
         self.terminal.height = left.terminal_height;
+        self.terminal.tabs = left.terminal_tabs;
         self.serial_tab = left.serial_tab;
         self.compact_controls = left.compact_controls;
         self.autoscroll = left.follow;
@@ -1723,6 +1741,7 @@ impl LiteApp {
         now.code_tab = self.code_tab;
         now.terminal = self.terminal.open;
         now.terminal_height = self.terminal.height.round();
+        now.terminal_tabs = self.terminal.tabs;
         now.serial_tab = self.serial_tab;
         now.compact_controls = self.compact_controls;
         now.follow = self.autoscroll;
@@ -2264,7 +2283,7 @@ impl LiteApp {
             .show(ui, |ui| {
                 ui.set_width(ui.available_width());
                 ui.horizontal(|ui| {
-                    ui.add(egui::Spinner::new().size(18.0).color(INK));
+                    spinner(ui, 18.0, INK);
                     ui.label(RichText::new("Loading Lite").font(bold(14.0)).color(INK));
                     ui.add(egui::Label::new(RichText::new(detail).color(INK)).truncate());
                 });
@@ -2869,7 +2888,7 @@ impl LiteApp {
                         format!("Opening {name} when Lite is ready…")
                     });
                     ui.horizontal(|ui| {
-                        ui.add(egui::Spinner::new().size(14.0));
+                        spinner(ui, 14.0, Palette::from_context(ui.ctx()).ink);
                         ui.add(
                             egui::Label::new(waiting.unwrap_or_else(|| {
                                 "Lite is still loading. Choose a sketch; it opens when Lite is ready."
@@ -3054,7 +3073,7 @@ impl LiteApp {
                 if !status.is_empty() {
                     ui.horizontal(|ui| {
                         if self.cloud.busy {
-                            ui.add(egui::Spinner::new().size(14.0));
+                            spinner(ui, 14.0, Palette::from_context(ui.ctx()).ink);
                         }
                         let color = if self.cloud.failed {
                             palette.log_color(LogTone::Error)
@@ -5411,7 +5430,7 @@ impl LiteApp {
             if self.keys_waiting || !self.keys.status.is_empty() {
                 ui.horizontal(|ui| {
                     if self.keys_waiting {
-                        ui.add(egui::Spinner::new().size(14.0));
+                        spinner(ui, 14.0, Palette::from_context(ui.ctx()).ink);
                     }
                     let color = if self.keys.problem {
                         palette.log_color(LogTone::Error)

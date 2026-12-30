@@ -3,6 +3,7 @@
 mod ansi;
 mod bridge;
 mod desktop;
+mod glyphs;
 mod links;
 mod preferences;
 mod restore;

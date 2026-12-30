@@ -1,5 +1,22 @@
 # Lite verification
 
+## Start without OpenGL 2.0, terminal list and drawing (main app round of 2026-12-31)
+
+- The fault: on a Windows without a graphics driver Lite closed with "egui_glow requires opengl 2.0+". In the Windows 11 VM
+  the whole Bootstrap now sees that, places Qt's `opengl32sw.dll` as `LITE-MODE/opengl32.dll` and opens Lite.
+  `direct/verify_lite_launch.py` covers it, and the plain message when Lite still cannot start.
+- 110 Rust tests pass (one is ignored) and strict Clippy has no warnings.
+- `WINDOWS.exe` in that VM, with a stand-in for the Python worker: PowerShell and CMD side by side through the app's own
+  `OpenConsole.exe`, the list hidden and shown, the pane dragged smaller and larger without a doubled or lost line, and a
+  terminal ended by its cross.
+- `UBUNTU` on a private X11 display: nano, top, less and a curses program with the mouse, links, selection past the edge,
+  light and dark. A drag of the pane tells the shell one size.
+- Load while the tools start, drawn by the processor: 0.8 cores instead of 7.5. Idle: about 12% of one core, as before.
+- `tools/verify_layout.py` renders all previews. All three programs are rebuilt; the Linux ones need nothing newer than
+  GLIBC_2.39. After the runs in the VM `WINDOWS.exe` was built once more to take the builder's folder names out of its texts.
+- A clean copy of the commit with an empty home on a private display: the setup ran through and Lite opened.
+- Not tried: a file dropped on the terminal, Linux's middle-click paste, a real PC without OpenGL 2.0.
+
 ## Uploads over USB on Linux (main app round of 2026-12-29)
 
 - The fault on the last version: Lite's worker compiled a sketch, then stopped at the upload with "Ubuntu Reset requires
@@ -46,7 +63,8 @@
   `WINDOWS.exe` holds all eight pictures of `assets/lite.ico`. Main's `direct/verify_lite_launch.py` (10 tests) passes.
 - On Windows 11 (a VirtualBox machine, started from Program Files) `WINDOWS.exe` opens a sketch, colors its code, types
   below the last line, saves with Ctrl+S and runs PowerShell in the sketch folder. The machine's display adapter has no
-  OpenGL 2, so Qt's software `opengl32.dll` stood beside the program for this test; without it Lite does not start there.
+  OpenGL 2, so Qt's software `opengl32.dll` stood beside the program for this test; Bootstrap now
+  places it by itself.
 
 ## Boot bar, action locks and Serial clear default (main app round of 2026-12-21)
 

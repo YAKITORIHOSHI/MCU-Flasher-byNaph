@@ -32,8 +32,11 @@ uses the same build tools, boards and libraries. To open and use it, see the
   A window left maximized fills the screen again at the next start.
 - **Terminal.** The button at the monitor's bottom-right, or Ctrl+`, shows or hides
   a shell in the sketch's folder: your own shell on Linux, PowerShell or CMD on
-  Windows, with colors, scrollback, copy and paste. It keeps running while hidden,
-  and closing Lite asks while a program runs in it.
+  Windows, with colors, scrollback, copy, paste and links that open with a click. Several
+  terminals run side by side in a list at the right, which **>** hides and **<** shows. They
+  keep running while hidden, and closing Lite asks while a program runs in one.
+- **Works without a graphics driver.** On a Windows without OpenGL 2.0, such as a virtual
+  machine, Lite draws with the processor instead.
 - **Cloud sketches.** The Open sketch dialog's Cloud tab signs in to your MCU
   Flasher Cloud account, or stays signed in when the main app or Lite kept the
   session, and lists your Cloud sketches. Choosing one downloads it into the main

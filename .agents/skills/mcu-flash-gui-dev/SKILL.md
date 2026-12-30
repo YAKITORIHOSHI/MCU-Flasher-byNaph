@@ -209,7 +209,9 @@ sketch's `secret_keys.json`, which Clean keeps) settles a name both stores hold;
 Lite. The Android app has no such choice yet: the sketch's own key wins there.
 
 **Lite.** `src/editor.rs` and `src/code.rs` are the Code editor, `src/terminal.rs` the terminal; `LITE-MODE/AGENTS.md`
-has their rules. The port list refreshes by itself, and recent boards are only in their own menu.
+has their rules. `lite_launch.follow_start` watches Lite's start: on a Windows without OpenGL 2.0 it places Qt's software
+`opengl32.dll` beside Lite and starts it once more, and Bootstrap removes that file again
+once a graphics driver offers it (`drop_software_opengl`). Verify with `verify_lite_launch.py`. The port list refreshes by itself, and recent boards are only in their own menu.
 
 ## December 16: the AI presses Clean/Compile/Upload, monitor logs, status button, web colors
 

@@ -22,6 +22,7 @@ pub struct Style {
     pub dim: bool,
     pub italic: bool,
     pub underline: bool,
+    pub strike: bool,
     pub inverse: bool,
 }
 
@@ -37,10 +38,12 @@ impl Style {
                 3 => self.italic = true,
                 4 => self.underline = true,
                 7 => self.inverse = true,
+                9 => self.strike = true,
                 22 => (self.bold, self.dim) = (false, false),
                 23 => self.italic = false,
                 24 => self.underline = false,
                 27 => self.inverse = false,
+                29 => self.strike = false,
                 code @ 30..=37 => self.fg = Some(Color::Index((code - 30) as u8)),
                 code @ 90..=97 => self.fg = Some(Color::Index((code - 90 + 8) as u8)),
                 39 => self.fg = None,
@@ -169,6 +172,10 @@ pub struct Colors {
     pub background: Color32,
     /// The 16 system colors (30–37, then the bright 90–97), readable on the monitor.
     pub system: [Color32; 16],
+    /// The least contrast of text with what is under it.
+    pub contrast: f32,
+    /// A program's own blocks follow this look, light or dark.
+    pub assistant: bool,
 }
 
 // The classic console colors, for backgrounds: a device that paints one means that color.
@@ -232,9 +239,39 @@ fn mix(a: Color32, b: Color32, amount: f32) -> Color32 {
     )
 }
 
+/// An AI assistant's block on this page, by the rule of the main app's terminals (`mcuBlockColor` in
+/// src/editor/terminal_links.js): one made for the other look is drawn as the same tint of this one.
+fn block(color: Color32, page: Color32) -> Color32 {
+    let rgb = [color.r(), color.g(), color.b()].map(f32::from);
+    let page_rgb = [page.r(), page.g(), page.b()].map(f32::from);
+    let mean = rgb.iter().sum::<f32>() / 3.0;
+    let high = rgb.iter().copied().fold(0.0, f32::max);
+    let low = rgb.iter().copied().fold(255.0, f32::min);
+    let light = luminance(page) > 0.4;
+    // White, black and vivid colors are meant as such.
+    let meant = low == 255.0 || high == 0.0 || (high > 200.0 && (high - low) / high > 0.6);
+    let own = luminance(color);
+    if meant || if light { own > 0.12 } else { own < 0.35 } {
+        return color;
+    }
+    let (share, target) = if light {
+        (0.03 + 0.0006 * mean, 0.0)
+    } else {
+        (0.06 + 0.0015 * (255.0 - mean), 255.0)
+    };
+    let tinted = ((high - low) / 30.0).min(1.0);
+    let gray = page_rgb.iter().sum::<f32>() / 3.0;
+    let channel = |index: usize| {
+        let under = page_rgb[index] + (gray - page_rgb[index]) * tinted;
+        let base = under + (target - under) * share;
+        (base + 1.6 * (rgb[index] - mean)).round().clamp(0.0, 255.0) as u8
+    };
+    Color32::from_rgb(channel(0), channel(1), channel(2))
+}
+
 /// Move `color` toward white or black, keeping its hue, until it reads on `background`.
-fn readable(color: Color32, background: Color32) -> Color32 {
-    if contrast(color, background) >= 3.0 {
+fn readable(color: Color32, background: Color32, least: f32) -> Color32 {
+    if contrast(color, background) >= least {
         return color;
     }
     let target = if luminance(background) < 0.18 {
@@ -244,7 +281,7 @@ fn readable(color: Color32, background: Color32) -> Color32 {
     };
     (1..=10)
         .map(|step| mix(color, target, step as f32 / 10.0))
-        .find(|candidate| contrast(*candidate, background) >= 3.0)
+        .find(|candidate| contrast(*candidate, background) >= least)
         .unwrap_or(target)
 }
 
@@ -270,18 +307,35 @@ impl Colors {
         let mut fg = fg.map_or(if style.bold { self.ink } else { base }, |c| {
             self.resolve(c, false)
         });
-        let mut bg = style.bg.map(|c| self.resolve(c, true));
+        let mut bg = style.bg.map(|c| match (self.assistant, c) {
+            (false, _) | (_, Color::Index(..16)) => self.resolve(c, true),
+            _ => block(self.resolve(c, true), self.background),
+        });
         if style.inverse {
             let back = bg.unwrap_or(self.background);
             bg = Some(fg);
             fg = back;
         }
         let surface = bg.unwrap_or(self.background);
-        fg = readable(fg, surface);
+        fg = readable(fg, surface, self.contrast);
         if style.dim {
             fg = mix(fg, surface, 0.4);
         }
         (fg, bg)
+    }
+
+    /// `ink` where it stands on `surface` instead, such as a selection.
+    pub fn on(&self, ink: Color32, surface: Color32) -> Color32 {
+        readable(ink, surface, self.contrast)
+    }
+}
+
+/// The line under or through a text that has one.
+pub fn line(on: bool, color: Color32) -> Stroke {
+    if on {
+        Stroke::new(1.0_f32, color)
+    } else {
+        Stroke::NONE
     }
 }
 
@@ -303,11 +357,8 @@ pub fn layout(text: &str, font: FontId, base: Color32, colors: &Colors) -> Layou
                 color: fg,
                 background: bg.unwrap_or(Color32::TRANSPARENT),
                 italics: style.italic,
-                underline: if style.underline {
-                    Stroke::new(1.0_f32, fg)
-                } else {
-                    Stroke::NONE
-                },
+                underline: line(style.underline, fg),
+                strikethrough: line(style.strike, fg),
                 ..Default::default()
             },
         );
@@ -337,6 +388,8 @@ mod tests {
             ink: Color32::from_rgb(240, 240, 230),
             background: Color32::from_rgb(26, 30, 28),
             system,
+            contrast: 3.0,
+            assistant: false,
         }
     }
 
@@ -372,6 +425,40 @@ mod tests {
             job.sections[0].format.background,
             Color32::from_rgb(255, 0, 0)
         );
+    }
+
+    #[test]
+    fn an_assistants_block_follows_the_look() {
+        let (dark, light) = (colors().background, Color32::from_rgb(255, 253, 247));
+        let gray = Color32::from_rgb(40, 44, 52);
+        assert_eq!(block(gray, dark), gray);
+        assert!(luminance(block(gray, light)) > 0.7);
+        let pale = Color32::from_rgb(218, 251, 225); // an added line, made for a light page
+        assert_eq!(block(pale, light), pale);
+        let shown = block(pale, dark);
+        assert!(luminance(shown) < 0.1 && shown.g() > shown.r(), "{shown:?}");
+        for meant in [
+            Color32::WHITE,
+            Color32::BLACK,
+            Color32::from_rgb(230, 40, 40),
+        ] {
+            assert_eq!((block(meant, dark), block(meant, light)), (meant, meant));
+        }
+        // Text on it stays readable, and a device's own colors stay its own.
+        let terminal = Colors {
+            background: light,
+            contrast: 7.0,
+            assistant: true,
+            ..colors()
+        };
+        let style = Style {
+            fg: Some(Color::Rgb(200, 200, 200)),
+            bg: Some(Color::Rgb(40, 44, 52)),
+            ..Default::default()
+        };
+        let (ink, surface) = terminal.paint(&style, Color32::BLACK);
+        assert!(contrast(ink, surface.unwrap()) >= 7.0);
+        assert_eq!(colors().paint(&style, Color32::BLACK).1, Some(gray));
     }
 
     #[test]

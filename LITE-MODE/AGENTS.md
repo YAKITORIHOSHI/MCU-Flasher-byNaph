@@ -40,8 +40,12 @@ animation. Verify the painted frame in the Secret Keys Rust fixture.
 
 Python is a headless tool worker over bounded JSON lines on stdio. Never expose
 arbitrary module names, methods, commands or shell strings over that protocol.
-The terminal (`src/terminal.rs`) stays outside it: `alacritty_terminal` runs one shell
-from the Rust window, in the open sketch's folder.
+The terminal (`src/terminal.rs`) stays outside it: `alacritty_terminal` runs each session's shell
+from the Rust window, in the open sketch's folder. It is not the main app's xterm.js: Lite draws the cells itself.
+Cells are whole pixels, and `src/glyphs.rs` draws box lines, blocks and Braille into them; a font leaves gaps. Tell a
+shell its new size only once the pane rests (`Session::fit`), or ConPTY doubles lines. Load the computer's fonts only
+when a letter is missing. Animate with `ui::spinner`, never `egui::Spinner`: that one redraws without a pause, which
+costs several cores where the processor draws.
 Reuse the main backend from a private source snapshot. Changes to the original
 backend should be adopted on the next worker start; do not fork its build logic.
 The snapshot is not the app folder: a main module that finds the app from its own file sees the state

@@ -168,7 +168,7 @@ impl eframe::App for RestoreWindow<'_> {
                     }
                 };
                 ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                    ui.add(egui::Spinner::new().size(18.0).color(INK));
+                    crate::ui::spinner(ui, 18.0, INK);
                     ui.label(RichText::new(message).color(INK));
                 });
             });

@@ -140,9 +140,12 @@ is still there after a restart. With the terminal closed, files that another pro
 
 **Terminal** (Ctrl+`) shows or hides a shell in the sketch's folder under the monitor;
 drag its top edge to resize it. Linux starts your own shell; Windows offers
-PowerShell and CMD. Hiding it keeps its program running, **End session** stops it,
-and closing Lite asks while one runs. Ctrl+C copies a selection and otherwise
-interrupts; Ctrl+V pastes.
+PowerShell and CMD. **New** opens another terminal, and the list at the right switches
+between them: **>** hides the list, **<** shows it, and the cross on a row ends that terminal.
+Hiding the terminal keeps its programs running, **End session** stops the chosen one,
+and closing Lite asks while a program runs in any. Ctrl+C copies a selection and otherwise
+interrupts; Ctrl+V pastes (Ctrl+Shift+V on Linux). Ctrl+Shift+A selects everything, and a
+click on an address opens it in the browser.
 
 ### MicroPython
 
@@ -361,8 +364,9 @@ Windows Actions. It never starts Python tools, opens an account or touches devic
 
 ## Platform evidence
 
-Target scope is native Ubuntu 24.04+ (x64/ARM64) and Windows 10/11 x64, with a
-working OpenGL driver and the main backend's four-core resource floor. Other
+Target scope is native Ubuntu 24.04+ (x64/ARM64) and Windows 10/11 x64, with
+OpenGL 2.0 and the main backend's four-core resource floor. On a Windows whose graphics
+driver has no OpenGL 2.0, Bootstrap lets Lite draw with the processor instead. Other
 operating systems and Windows ARM64 are refused by the worker before setup.
 
 Local evidence covers Ubuntu 26.04.1 x64, isolated X11/software-rendered GUI,

@@ -630,7 +630,7 @@ them, see the [README](README.md).
 - **MCU Lite.** A separate lightweight workbench for Ubuntu and Windows
   that shares the prepared tools, boards and libraries with the main app. Its
   **Code editor** tab edits the sketch's files with syntax colors, undo and Find,
-  and a **Terminal** button opens a shell in the sketch's folder under the monitor.
+  and a **Terminal** button opens shells in the sketch's folder under the monitor.
   Open sketches refresh after external saves. Upload checks the latest saved
   source bytes after tool preparation before reusing a build.
   Sketch and board pickers keep their confirmation actions visible on small
