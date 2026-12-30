@@ -238,44 +238,41 @@ class Settled(NamedTuple):
 class Nearby:
     """What came and went on the map since its wires were laid. A wire that none of it reaches keeps its way."""
 
-    def __init__(self, settled, fixed, obstacles, pins):
-        """``fixed`` are the routes that somebody gives, such as those led by hand."""
-        self._settled, self._came, self._went = settled, [], []
+    def __init__(self, settled, fixed, signatures, obstacles, pins):
+        """``fixed`` are the routes that somebody gives, such as those led by hand, and ``signatures`` the ends of all wires."""
+        self._settled, self._came, self._went, self._runs = settled, [], [], []
         if settled is None:
             return
         for before, now in ((settled.obstacles, set(obstacles)), (settled.pins, set(pins))):
             self._came += (box if len(box) == 4 else box * 2 for box in now - before)
             self._went += (box if len(box) == 4 else box * 2 for box in before - now)
         for uid, route in fixed.items():
-            self.replaced(settled.routes.get(uid), route)
-        self._left = settled.routes.keys() - fixed.keys()
+            self.replaced(settled.routes.get(uid), route, signatures[uid])
 
     def old_route(self, uid, ends, start, finish):
-        """The way of a wire up to now, if both of its pins are where they were. Ask for every wire before the first `reaches`."""
+        """The way of a wire up to now, if both of its pins are where they were."""
         if self._settled is None or (route := self._settled.routes.get(uid)) is None:
             return None
-        if self._settled.ends.get(uid) == ends and route[0] == start and route[-1] == finish:
-            self._left = self._left - {uid}
-            return route
-        return None
+        return route if self._settled.ends.get(uid) == ends and route[0] == start and route[-1] == finish else None
 
-    def replaced(self, before, now) -> None:
+    def replaced(self, before, now, ends) -> None:
         if self._settled is not None and before != now:
-            self._went += _run_boxes(before or ())
-            self._came += _run_boxes(now)
+            self._runs += ((box, ends) for box in _run_boxes(now))
 
-    def reaches(self, route) -> bool:
-        """Whether something came onto a route, or something went that may have made it longer than it needs to be."""
-        if self._left:  # wires that are gone, or that moved with a pin
-            self._went += (box for uid in self._left for box in _run_boxes(self._settled.routes[uid]))
-            self._left = None
+    def reaches(self, route, ends) -> bool:
+        """Whether something came onto a route, or a body went that may have made it longer than it needs to be.
+
+        Another wire only counts where it lies on this one. It may cross it, and wires of one pin may share their way. Nor does
+        a wire that went count, or one moved part would lay half of a large circuit anew.
+        """
         x, y, right, bottom = _box(route)
         around = x - GRID, y - GRID, right + GRID, bottom + GRID
         came = [box for box in self._came if _touch(box, around)]
-        if came:
-            for left, top, end, low in _run_boxes(route):
-                run = left - GRID, top - GRID, end + GRID, low + GRID
-                if any(_touch(box, run) for box in came):
+        runs = [box for box, others in self._runs if _touch(box, around) and ends[0] not in others and ends[1] not in others]
+        if came or runs:
+            for own in _run_boxes(route):
+                run = own[0] - GRID, own[1] - GRID, own[2] + GRID, own[3] + GRID
+                if any(_touch(box, run) for box in came) or any(_touch(box, run) and not _cross(box, own) for box in runs):
                     return True
         way = sum(abs(a[0] - b[0]) + abs(a[1] - b[1]) for a, b in _segments(route))
         if len(route) <= 4 and way <= abs(route[0][0] - route[-1][0]) + abs(route[0][1] - route[-1][1]):
@@ -283,6 +280,11 @@ class Nearby:
         room = 2 * SPACING
         around = x - room, y - room, right + room, bottom + room
         return any(_touch(box, around) for box in self._went)
+
+
+def _cross(first, second) -> bool:
+    """Whether one of two straight runs is upright and the other level, and each goes on beyond the other."""
+    return any(a[0] == a[2] and b[1] == b[3] and b[0] < a[0] < b[2] and a[1] < b[1] < a[3] for a, b in ((first, second), (second, first)))
 
 
 def _run_boxes(route):

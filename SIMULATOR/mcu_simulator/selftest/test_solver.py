@@ -3,6 +3,7 @@
 import json
 import random
 import sys
+from collections import deque
 from math import inf
 from pathlib import Path
 
@@ -91,7 +92,7 @@ def check_switched_off() -> None:
 
     engine = SimulatorEngine()
     engine.add_part(create_part("ic-74hc595", "chip"))
-    engine.set_wires([((MCU, "5V"), ("chip", "VCC")), ((MCU, "GND1"), ("chip", "GND"))])
+    engine.set_wires([((MCU, "5V"), ("chip", "VCC")), ((MCU, "GND"), ("chip", "GND"))])
     hub, solved = engine.hub, []
     real, hub.recompute = hub.recompute, lambda net, **options: (solved.append(net), real(net, **options))
     for live in (True, False):
@@ -102,8 +103,44 @@ def check_switched_off() -> None:
     print("A circuit that is off does not solve the outputs of its chips again")
 
 
+def check_order() -> None:
+    """Two nets on the same paths keep their own voltages, from whichever of them the circuit is solved."""
+    from sim.engine import SimulatorEngine
+    from sim.parts import create_part
+    from sim.pinhub import MCU
+
+    engine = SimulatorEngine()
+    for part in (create_part("diode", "leaf"), create_part("resistor", "up", {"ohms": 10_000.0}), create_part("resistor", "down", {"ohms": 10_000.0})):
+        engine.add_part(part)
+    engine.set_wires([((MCU, "5V"), ("up", "1")), (("up", "2"), ("leaf", "A")), (("up", "2"), ("down", "1")), (("down", "2"), (MCU, "GND"))])
+    engine.set_live(True)
+    hub = engine.hub
+    held, leaf = (hub.nets[hub.term_net["leaf", pin]] for pin in "AK")
+    seen = []
+    for start in (held, leaf, held):
+        hub._settle(start, set())
+        seen.append((held.loose, leaf.analog, leaf.loose is not None))
+        assert seen[-1] == (None, None, True) and abs(held.analog - 2.5) < .01, seen
+    print("Two nets on the same paths keep their own voltages")
+
+
+def check_lately() -> None:
+    """A meter shows the average while a pin switches quickly, and the present once that has stopped."""
+    from sim.pinhub import METER_WINDOW, Branch
+
+    branch = Branch.__new__(Branch)
+    branch.flows, branch.seen, branch._means = [], deque(), None
+    for at in range(8):  # 5 us HIGH and 5 us LOW
+        branch.record([(1.0, 5.0 * (at % 2), .1 * (at % 2))], None, 80 * at, at % 2)
+    amps = lambda now: sum(share * amps for share, _, amps in branch.lately(now))
+    assert abs(amps(80 * 7 + 40) - .05) < .001 and amps(80 * 7 + 40_000) == .1, (amps(600), amps(40_560))
+    assert 40_560 < METER_WINDOW
+
+
 if __name__ == "__main__":
     check_reference()
     check_steady()
     check_limits()
     check_switched_off()
+    check_order()
+    check_lately()

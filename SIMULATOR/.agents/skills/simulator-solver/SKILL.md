@@ -45,6 +45,8 @@ A part with a store keeps its state between two groups: `sim/parts/base.py::Part
 - **What a chip waits for** comes from the chip: `sim/parts/base.py::Part.compares` names the pins that it reads, and `sim/parts/base.py::Part.watches` the thresholds, as a share of another pin's voltage and some volts. The core compares them at the end of each step and finds the moment in between by itself, `sim/transient.py::Charging.expect`. This also holds for a group without a capacitor beside an AC supply or a generator, for a threshold that itself moves, and for the 74HC14 and 74HC132, which oscillate with a resistor and a capacitor.
 - **AC supplies and generators go first.** `sim/engine.py::SimulatorEngine._swing` takes their steps in the order of time, and `sim/pinhub.py::Net.since` says when a step began, so whatever switches in the middle of a step sees the voltage of that moment and not the step from its start again.
 - Switch every path that turns at the same moment in one go, `sim/pinhub.py::PinHub._answer`. One after the other, a bridge conducts in a state that it never has.
+- Whatever `sim/pinhub.py::PinHub._solve` and `sim/pinhub.py::PinHub._work_out` remember is kept by its paths **and the order of its nets**. The same group can be found from another end, and then two nets would swap their voltages.
+- `sim/pinhub.py::Branch.lately` averages a pin that switches quickly only while it does. After a few short pulses a meter shows the present.
 - While the circuit is off, a pin drives nothing. `sim/pinhub.py::PinHub.outputs_changed` then follows only switched conductors. Otherwise every chip would have its loose pins solved again at Stop, which took 34 s with 48 chips.
 
 ## When it finds no answer

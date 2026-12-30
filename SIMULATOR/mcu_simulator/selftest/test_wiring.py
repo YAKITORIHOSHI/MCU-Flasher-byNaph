@@ -385,6 +385,21 @@ def check_short_routes() -> None:
             scene._route_scheduled()
         assert not scene._partial_routes and routed.call_count == 1
 
+    # Wires of one pin share their way and others cross it, so none of them minds when one part moves.
+    scene = CircuitScene()
+    scene.add_part(create_part("resistor", "hub"), QPointF(520, 400))
+    for row in range(8):
+        scene.add_part(create_part("resistor", f"leaf{row}"), QPointF(900, 100 + 90 * row))
+        scene.wire(("hub", "2"), (f"leaf{row}", "1"))
+    for name, x, y in (("above", 760, -20), ("below", 830, 860)):
+        scene.add_part(create_part("resistor", name), QPointF(x, y))
+    scene.wire(("above", "1"), ("below", "1"))
+    before, own = dict(scene._routes), next(uid for uid, ends in scene.wire_signatures.items() if ("leaf0", "1") in ends)
+    with patch("gui.circuit_canvas.route_wire", wraps=route_wire) as routed:
+        scene.part_items["leaf0"].moveBy(30, -30)
+        scene._route_wires()
+    assert routed.call_count == 1 and [uid for uid, route in before.items() if scene._routes[uid] != route] == [own], routed.call_count
+
     bodies = [(10, -5, 90, 5), (-10, -18, 5, -2), (-10, 2, 5, 18)]
     route = route_wire(((0, 0),), ((100, 0),), bodies, [])
     assert len(route) >= 5 and route[0] == (0, 0) and route[-1] == (100, 0), route
@@ -560,7 +575,7 @@ def check_joints(app) -> None:
         return view.mapFromScene(QPointF(*point))
 
     def double_click(point):
-        for send in (QTest.mouseClick, QTest.mouseDClick):  # as a real one: press, release, double-click, release
+        for send in (QTest.mouseClick, QTest.mouseDClick, QTest.mouseRelease):  # as a real one, and QTest would hold the button down for the next check
             send(view.viewport(), Qt.MouseButton.LeftButton, pos=at(point))
         app.processEvents()
 

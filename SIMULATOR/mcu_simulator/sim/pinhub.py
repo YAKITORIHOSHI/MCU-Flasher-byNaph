@@ -185,7 +185,7 @@ class Branch:
     def lately(self, now) -> list:
         """What a meter sees as [(share of the time, volts, amps), ...].
 
-        That is the present, or the last whole cycles once a sketch switches a pin faster than a meter follows.
+        That is the present, or the last whole cycles while a sketch switches a pin faster than a meter follows.
         """
         present = [(share / len(self.flows), volts, amps) for flow in self.flows for share, volts, amps in flow]
         seen = tuple(self.seen)
@@ -202,6 +202,8 @@ class Branch:
                 first = at
         first = turns[0] if first is None else first
         span, passed = seen[last][0] - seen[first][0], {}
+        if now - seen[last][0] > span:  # it has stopped, as after a few short pulses
+            return present
         for at in range(first, last):
             start, length, flow, _ = seen[at]
             whole = seen[at + 1][0] - start
@@ -1027,7 +1029,7 @@ class PinHub:
         for net in nets:
             self._charging_nets.pop(net, None)
         key = (*branches, *((net.nid, net.source, net.high, net.pwm, net.ref) for net in held),
-               *((net.pull_up, net.pull_down) for net in nets), *(branch.on for branch in branches))
+               *((net.nid, net.pull_up, net.pull_down) for net in nets), *(branch.on for branch in branches))
         if island.bistable or (solved := self._solved.get(key)) is None:
             if len(self._solved) > 10_000:
                 self._solved.clear()
@@ -1228,7 +1230,7 @@ class PinHub:
         pulses += [on for _, on in chopping]
         closed = {branch: branch.on[0] if isinstance(branch.on, tuple) else branch.on for branch in branches}
         volts = {net: net.source for net in held}
-        wiring = (*branches, *((net.nid, net.ref) for net in held), *((net.pull_up, net.pull_down) for net in nets))
+        wiring = (*branches, *((net.nid, net.ref) for net in held), *((net.nid, net.pull_up, net.pull_down) for net in nets))
         readings, flows = [[] for _ in nets], [[] for _ in branches]
         if (equations := self._equations.get(wiring)) is None:
             equations = self._equations[wiring] = Equations(self, nets, branches, held)

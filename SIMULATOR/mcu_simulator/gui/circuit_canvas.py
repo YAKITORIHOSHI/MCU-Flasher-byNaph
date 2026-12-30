@@ -1160,18 +1160,18 @@ class CircuitScene(QGraphicsScene):
             pins = [self._terminal_point((uid, pad.name)) for uid, item in self.part_items.items()
                     if not isinstance(item, BreadboardItem) for pad in item.pads()]
         if pending:
-            nearby = Nearby(settled, routes, obstacles, pins)
+            nearby = Nearby(settled, routes, self.wire_signatures, obstacles, pins)
             stay = {uid: nearby.old_route(uid, self.wire_signatures[uid], a[0], b[0]) for _, uid, a, b in pending}
             # Short connections claim the direct lanes; long ones detour around them.
             for _distance, uid, a, b in sorted(pending, key=lambda entry: entry[0]):
-                if stay[uid] is not None and not nearby.reaches(stay[uid]):
+                if stay[uid] is not None and not nearby.reaches(stay[uid], self.wire_signatures[uid]):
                     routes[uid] = stay[uid]
                     continue
                 ends, earlier, own = set(self.wire_signatures[uid]), [], []
                 for other, route in routes.items():
                     (earlier if ends.isdisjoint(self.wire_signatures[other]) else own).extend(zip(route, route[1:]))
                 routes[uid] = route_wire(a, b, obstacles, earlier, own=own, pins=pins, steps=steps)
-                nearby.replaced(stay[uid], routes[uid])
+                nearby.replaced(stay[uid], routes[uid], self.wire_signatures[uid])
         self._routes = routes
         if prune_junctions:
             self._collapse_junctions(routes)

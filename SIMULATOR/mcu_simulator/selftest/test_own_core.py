@@ -169,8 +169,6 @@ def test_edits() -> None:
             engine.run_slice(400_000)
             engine.advance_stress(.025)
         engine.start(set())  # Pause
-        if kind in ("ic-l293d", "uln2003"):  # shortcut: at rest these two can read wrong until the circuit is solved again
-            engine.contact_changed()
         before, cpu = memory(engine, "x"), engine.machine.cpu
         chip = cpu.pc, cpu.cycles, bytes(cpu.data)
         engine.add_part(create_part("led", "new-l"))

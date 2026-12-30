@@ -50,7 +50,7 @@ One place decides what the pointer is on, so that the picture and the click agre
 A circuit that an assistant made can have hundreds of wires, so `gui/circuit_canvas.py::CircuitScene._lay_wires` works out only what a change reaches:
 
 - While the pointer moves something, `moving` keeps it to the wires that move. Joints are looked for, and the other wires asked, when it rests.
-- After an edit `gui/wire_routes.py::Nearby` compares the map with `gui/wire_routes.py::Settled`, from the edit before. A wire keeps its way when nothing came onto it and nothing went that may have made it longer. `fresh` leads them all anew, as `arrange` does.
+- After an edit `gui/wire_routes.py::Nearby` compares the map with `gui/wire_routes.py::Settled`, from the edit before. A wire keeps its way when nothing came onto it and no body went that may have made it longer. Wires that cross it or share a pin with it do not count, nor do wires that went. Otherwise one moved chip laid three quarters of a large circuit anew. `fresh` leads them all anew, as `arrange` does.
 - `gui/wire_routes.py::WirePaths` draws again only the wires that moved and those that they cross or join. The result is the same as from the start, which `selftest/test_wiring.py::check_moving_in_a_large_circuit` compares.
 - Which pieces lie under a part is worked out when a charge first moves there, `gui/canvas_items.py::WireItem.hidden`. Nothing asks for it in a stopped circuit.
 - Reading a circuit sets `resting` until all parts are there, so the wires are laid once and not after each part.
