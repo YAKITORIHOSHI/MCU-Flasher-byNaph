@@ -132,7 +132,7 @@ class SimulatorEngine:
         self.unos: dict[object, UnoState] = {}
         self._cpu = None  # the processor whose clock is the present time while it runs
         self._step = self.CHUNK
-        self.running = False
+        self.running = self._ticking = False
         self.configure_boards(self.board_keys)
         self.hub._now = lambda: self.cpu_cycles() if self.hub.moment is None else self.hub.moment
         self.hub.on_mcu_input = self._on_hub_input
@@ -235,7 +235,7 @@ class SimulatorEngine:
         if live == self.live:
             return
         self.live = self.hub.live = live
-        self.set_wires(self.wires)
+        self.set_wires(self.wires, keep=False)
         if not live:
             self._reset_parts()
         for part in self.parts.values() if live else ():
@@ -677,8 +677,7 @@ class SimulatorEngine:
     # ── parts ────────────────────────────────────────────────────────────────
     def add_part(self, part) -> None:
         self._register_part(part)
-        self.hub.rebuild(self.wires)
-        self._refresh_supply_loads()
+        self.set_wires(self.wires)
 
     def _register_part(self, part) -> None:
         part.hub = self.hub
@@ -723,12 +722,30 @@ class SimulatorEngine:
             self._empty_circuit()
         for part in parts:
             self._register_part(part)
+        self.set_wires(wires, keep=False)
+
+    def change_circuit(self, parts, wires: list[tuple], board_keys) -> None:
+        """Take over a changed circuit while this one is on. The parts and boards in both keep the state they are in."""
+        self._exchange(parts, board_keys)
         self.set_wires(wires)
 
+    def _exchange(self, parts, board_keys) -> None:
+        stay = {part.id for part in parts if self.parts.get(part.id) is part}
+        for uid in [uid for uid in self.parts if uid not in stay]:
+            self._forget_part(uid)
+        if board_keys != self.board_keys:
+            SimulatorEngine.configure_boards(self, board_keys)
+        for part in parts:
+            if part.id not in stay:
+                self._register_part(part)
+
     def remove_part(self, part_id: str) -> None:
-        part = self.parts.pop(part_id, None)
-        if part is None:
-            return
+        if part_id in self.parts:
+            self._forget_part(part_id)
+            self.set_wires(self.wires)
+
+    def _forget_part(self, part_id: str) -> None:
+        part = self.parts.pop(part_id)
         if part_id in self.part_order:
             self.part_order.remove(part_id)
         self._part_ticks.pop(part_id, None)
@@ -743,17 +760,22 @@ class SimulatorEngine:
         except Exception:
             pass
         self.hub.unregister_part(part_id)
-        self.set_wires(self.wires)
 
-    def set_wires(self, wires: list[tuple]) -> None:
+    def set_wires(self, wires: list[tuple], *, keep=True) -> None:
+        """Wire the circuit anew. While it is on, whatever the change does not reach keeps the state it is in."""
         self.wires = list(wires)
-        self.hub.rebuild(self.wires)
+        self.hub.rebuild(self.wires, keep=keep and self.live, still=self._still)
         self._refresh_supply_loads()
         self._wiring_dirty = True
 
+    @property
+    def _still(self) -> bool:
+        """Whether no time passes, as in Pause, so that nothing measures the circuit anew by itself."""
+        return not (self.running or self._ticking)
+
     def contact_changed(self) -> None:
         """A button joined or parted two circuits. Everything else keeps the state it is in."""
-        self.hub.rebuild(self.wires, keep=True)
+        self.hub.rebuild(self.wires, keep=True, still=self._still)
         self._refresh_supply_loads()
 
     def terminals_changed(self, part) -> None:
@@ -1426,6 +1448,8 @@ class SimulatorEngine:
         for uid, uno in self.unos.items():
             uno.started = boards is None or uid in boards
         self.running = any(map(self._executes, self.unos.values()))
+        if self.live and not self.running:
+            self.hub.present()  # Pause stops everything at the same moment
         return self.running
 
     def stop(self) -> None:
@@ -1558,6 +1582,13 @@ class SimulatorEngine:
 
     def _tick_parts(self, previous):
         """Bring the circuit from the last look to now: first what moves by itself, in order, and then everything that looks at it."""
+        self._ticking = True
+        try:
+            self._move_on(previous)
+        finally:
+            self._ticking = False
+
+    def _move_on(self, previous):
         cycles = self.cpu_cycles()
         self._swing((cycles - previous) / self.freq, cycles)
         self.hub.reach()

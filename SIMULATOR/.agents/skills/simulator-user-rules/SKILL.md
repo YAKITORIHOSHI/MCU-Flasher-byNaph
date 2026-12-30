@@ -175,6 +175,13 @@ Do not bring these back unless the owner asks.
 - **Also:** 2026-12-30, with a picture of the "Local project" button in the title bar: "We already have Project and Cloud Button, why do we even need that Local Project button?" So there is no button for it, and none comes back.
 - **Ours:** the cloud of the Cloud button has a check mark when the project is linked, and an arrow when it is only on this computer. Its hint says the same in words.
 
+### Pause stops the time and opens the circuit
+
+- **Asked:** 2026-12-30, "The simulation only pauses and not actually reset, meaning the status and configuration of every component will stay still and as it is." And: "User may add components, remove wires, or even replace or remove components without affecting the others as it is."
+- **Where:** `gui/main_window.py::MainWindow._update_controls` opens the editing, `sim/engine.py::SimulatorEngine.change_circuit` exchanges parts and boards, and `sim/pinhub.py::PinHub.rebuild` with `keep` carries the rest over.
+- **Guard:** `selftest/test_wiring.py::check_pause` and `selftest/test_own_core.py::test_edits`.
+- **Ours:** what is new shows its values at once, and a new board runs from the next Play. Undo takes back only the edit: a battery stays as empty as it is, and a deleted part comes back as it was.
+
 ### F keys run the circuit
 
 - **Asked:** 2026-12-30, "Add shortcut keys for Play, Stop, Pause, Charge Flow,and Reset - ONLY F KEYS (E.g. F1)".

@@ -2924,6 +2924,146 @@ def check_draining_battery(app) -> None:
         close_fixture(window)
 
 
+def check_pause(app) -> None:
+    """Pause only stops the time. Parts, wires and boards can come, go and change then, and the rest stays as it is until Play goes on."""
+    from gui.projects import new_project
+
+    window = ghost_window()
+    try:
+        window._replace_project(new_project())
+        scene, engine = window.scene, window.engine
+
+        def add(kind, x, y, **props):
+            uid = window._add_part(kind, QPointF(x, y), 0, False, props)
+            assert uid, kind
+            return uid
+
+        def wire(*pairs):
+            for a, b in pairs:
+                assert window.scene.wire(a, b), (a, b, [pad.name for end in (a, b) if end[0] != MCU for pad in window.scene.part_items[end[0]].pads()])
+
+        assert window._add_part("board:uno", QPointF(0, 0)) == MCU
+        battery, load = add("battery-aa", 0, -400, charged=60, drain="an hour in a second"), add("resistor", 0, -520, ohms=10, watts=50)
+        slow, store = add("resistor", 300, -520, ohms=100_000), add("capacitor-electrolytic", 300, -400)
+        motor, led, ohms = add("dc-motor", 600, -400), add("led", 800, -400), add("resistor", 800, -520, ohms=330)
+        fives, ground = (MCU, "5V"), (MCU, "GND1")
+        wire(((battery, "V+"), (load, "1")), ((load, "2"), (battery, "GND")), (fives, (slow, "1")), ((slow, "2"), (store, "+")), ((store, "-"), ground),
+             (fives, (motor, "M+")), ((motor, "M-"), ground), ((MCU, "13"), (ohms, "1")), ((ohms, "2"), (led, "A")), ((led, "K"), ground))
+        assert window._load_firmware(str(Path(__file__).parent / "sketches" / "io.hex"))
+
+        def wait(done, why):
+            until = time.monotonic() + 15
+            while not done():
+                assert time.monotonic() < until, why
+                app.processEvents()
+                window._refresh_live()
+                time.sleep(.005)
+
+        def now(uid):
+            part = engine.parts[uid]
+            return {"props": dict(part.props), **part.state()}
+
+        def same(one, other):  # a battery works out its volts again after every small step of its charge
+            return all(abs(value - other[name]) <= .001 + .01 * abs(value) if isinstance(value, float) else value == other[name]
+                       for name, value in one.items())
+
+        wait(lambda: engine.parts[battery].props["charged"] < 58 and engine.parts[store].volts > .3 and engine.parts[motor].rpm > 100, "It runs")
+        assert not scene.editable
+        window._pause_btn.click()
+        app.processEvents()
+        window._refresh_live()
+        assert scene.editable and window._status_text == "paused" and window._play_btn.isEnabled() and window._stop_btn.isEnabled()
+        cycles, kept = engine.cpu_cycles(), {uid: now(uid) for uid in (battery, load, slow, store, motor, led, ohms)}
+        process = engine._link.pid if engine.away else None
+
+        def still(what, *gone):
+            app.processEvents()
+            window._refresh_live()
+            assert engine.live and engine.cpu_cycles() == cycles and not engine.running and window._status_text == "paused", what
+            assert window.scene.editable and (engine._link.pid if engine.away else None) == process, what
+            assert engine.parts.keys() == window.scene.part_items.keys() and engine.board_keys == window._board_keys(), what
+            assert all(item.part is engine.parts[uid] for uid, item in window.scene.part_items.items()), what
+            for uid in kept.keys() - set(gone):
+                assert same(kept[uid], now(uid)), (what, uid, kept[uid], now(uid))
+
+        def after(what, *gone):
+            """An edit, then Undo and Redo of it."""
+            window._record_edit()
+            still(what, *gone)
+            window._undo_edit()
+            still(("undo", what))
+            window._redo_edit()
+            still(("redo", what), *gone)
+
+        still("Pause")
+        light, more = add("led", 1000, -400), add("resistor", 1000, -520, ohms=1000)
+        after("two more parts")
+        wire((fives, (more, "1")), ((more, "2"), (light, "A")), ((light, "K"), ground))
+        after("their wires")
+        assert engine.measure().part(light).amps > .002 and engine.parts[light].state()["display_brightness"] > 0, "A new LED lights up in Pause"
+        window._set_properties(more, {"ohms": 500})
+        after("another property")
+        assert engine.measure().part(light).amps > .004
+        board = add("relay-board", 1200, -400)
+        window._set_properties(board, {"channels": 2})
+        after("another number of pins")
+        assert {pad.name for pad in window.scene.part_items[board].pads()} == set(engine.parts[board].terminals())
+        window._delete_part(board)
+        after("a part less")
+        row = next(uid for uid, ends in window.scene.wire_signatures.items() if (motor, "M+") in ends)
+        window.scene._remove_wire(row)
+        window.scene.changed.emit()
+        after("a wire less", motor)
+        assert engine.measure().part(motor).amps == 0
+        window._undo_edit()
+        still("the wire is back")
+        window._delete_part(motor)
+        after("the motor is gone", motor)
+        kept.pop(motor)
+        other = window._add_part("board:uno", QPointF(0, 500))
+        after("a second board")
+        assert not window._programs[other].active and engine.unos.keys() == {MCU, other}
+        window._delete_part(other)
+        after("it is gone again")
+        window.scene.part_items[store].moveBy(10, 10)
+        window.scene.changed.emit()
+        after("a part that only moves")
+
+        charge, left = engine.parts[store].volts, engine.parts[battery].props["charged"]
+        window._play_btn.click()
+        wait(lambda: engine.cpu_cycles() > cycles + 1_000_000, "Play goes on")
+        assert engine.parts[store].volts >= charge and engine.parts[battery].props["charged"] <= left and not window.scene.editable
+        window._stop_btn.click()
+        app.processEvents()
+        assert not engine.live and window.scene.editable and engine.parts[battery].props["charged"] <= left
+        left = engine.parts[battery].props["charged"]
+        window._delete_part(more)
+        window._record_edit()
+        window._undo_edit()
+        assert engine.parts[battery].props["charged"] == left, "Undo does not charge a battery"
+
+        # A circuit without a board pauses in the same way, also when its first board comes, or its last one goes.
+        window._delete_part(MCU)
+        window._play_btn.click()
+        wait(lambda: engine.parts[battery].props["charged"] < left, "It drains without a board")
+        window._pause_btn.click()
+        app.processEvents()
+        window._refresh_live()
+        cycles, kept = engine.cpu_cycles(), {battery: now(battery), load: now(load)}
+        process = engine._link.pid if engine.away else None
+        board = window._add_part("board:uno", QPointF(0, 500))
+        after("its first board")
+        window._delete_part(board)
+        after("its last board")
+        window._play_btn.click()
+        left = engine.parts[battery].props["charged"]
+        wait(lambda: engine.parts[battery].props["charged"] < left, "It drains on")
+        window._stop_btn.click()
+        assert not engine.live
+    finally:
+        close_fixture(window)
+
+
 def check_burning_label(app) -> None:
     """An LED just over its rating has no label on the map, and one over its damage limit has one. Other warnings stay."""
     window = ghost_window()
@@ -5444,7 +5584,7 @@ CHECKS = (
     check_every_part_is_kept, check_schematic_file,
     check_schematic_view, check_schematic_landscape,
     check_schematic_editing,
-    check_title_bar, check_empty_places, check_schematic_stays_neat, check_draining_battery,
+    check_title_bar, check_empty_places, check_schematic_stays_neat, check_draining_battery, check_pause,
     check_panel_tabs,
     check_open_map,
     check_power_and_pins,

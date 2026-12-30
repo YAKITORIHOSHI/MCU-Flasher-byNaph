@@ -444,27 +444,54 @@ class OwnCoreEngine(SimulatorEngine):
         return True
 
     # ── another circuit ──────────────────────────────────────────────────────
-    # The window changes the circuit only while it is off. Whatever does it at another time gets it switched off first.
     def replace_circuit(self, *arguments, **options) -> None:
+        """Another circuit altogether, so the one that runs is switched off first."""
         self.set_live(self.live and not self.away)
         super().replace_circuit(*arguments, **options)
 
+    # A person can change a circuit that is paused. Then both sides change, and what stays keeps its state.
+    def change_circuit(self, parts, wires, board_keys) -> None:
+        if not self.away:
+            super().change_circuit(parts, wires, board_keys)
+            return
+        parts, boards = list(parts), dict(self.unos)
+        plan = [part.id if self.parts.get(part.id) is part else (part.KIND, part.id, state_of(part)) for part in parts]
+        self._exchange(parts, board_keys)
+        for uid, uno in self.unos.items():
+            if boards.get(uid) is not uno:  # a new board, whose chip Stop has to make
+                self._home[uid], uno.light = (None, uno.light, b""), ShownLight()
+        self.wires = list(wires)
+        self.hub.part_branches = {uid: paths for uid, paths in self.hub.part_branches.items() if uid in self.parts}
+        try:
+            self._call("change_circuit", plan, self.wires, dict(board_keys))
+        except CircuitLost:
+            self._lose()
+
     def configure_boards(self, keys) -> None:
-        self.set_live(self.live and not self.away)
-        super().configure_boards(keys)
+        if self.away:
+            self.change_circuit(self.parts.values(), self.wires, keys)
+        else:
+            super().configure_boards(keys)
 
     def add_part(self, part) -> None:
-        self.set_live(self.live and not self.away)
-        super().add_part(part)
+        if self.away:
+            self.change_circuit([*self.parts.values(), part], self.wires, self.board_keys)
+        else:
+            super().add_part(part)
 
     def remove_part(self, part_id) -> None:
-        self.set_live(self.live and not self.away)
-        super().remove_part(part_id)
+        if self.away:
+            self.change_circuit([part for uid, part in self.parts.items() if uid != part_id],
+                                [wire for wire in self.wires if part_id not in (wire[0][0], wire[1][0])], self.board_keys)
+        else:
+            super().remove_part(part_id)
 
-    def set_wires(self, wires) -> None:
+    def set_wires(self, wires, *, keep=True) -> None:
         if self.away:
             self.wires = list(wires)
-        self._wire_there(wires)
+            self._wire_there(self.wires)
+        else:
+            super().set_wires(wires, keep=keep)
 
     # ── what the window reads ────────────────────────────────────────────────
     def measure(self):

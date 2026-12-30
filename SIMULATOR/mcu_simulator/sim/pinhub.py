@@ -79,7 +79,7 @@ def net_roots(connections):
 class Net:
     __slots__ = ("nid", "members", "level", "pull_up", "pull_down", "shorted", "pwm", "analog", "rail_voltage",
                  "strength", "nominal", "floating", "subs", "source", "high", "ref", "phase", "rise", "lasts", "wave", "passive", "loose",
-                 "ends", "grounded", "since")
+                 "ends", "grounded", "since", "noise")
 
     def __init__(self, nid: int):
         self.nid = nid
@@ -107,6 +107,7 @@ class Net:
         self.wave: tuple | None = None  # a function generator's: (shape, middle, height, period, when it began)
         self.passive = False  # its level only arrives through resistors or LEDs
         self.loose: tuple[float, float] | None = None  # the voltages it drifts between while nothing holds it
+        self.noise = nid  # which way it drifts then
 
 
 def _sums(flow) -> tuple:
@@ -281,6 +282,8 @@ class PinHub:
         self._solved = {}
         self._states = {}  # the same without a duty cycle
         self._equations = {}  # for each group of nets, as long as the wiring stays
+        self._gone = {}  # the parts that were removed since the last rewiring
+        self.kept = False  # whether the circuit went on through its last rewiring
         self._drifting = {}  # loose nets that something listens to: the level last told
         self._charging = {}  # branch of a capacitor: the group of nets that it is in now
         self._charging_nets = {}
@@ -319,18 +322,25 @@ class PinHub:
         self._part_terminals[part.id] = part.terminals()
 
     def unregister_part(self, part_id: str) -> None:
-        self._parts.pop(part_id, None)
+        if (part := self._parts.pop(part_id, None)) is not None:
+            self._gone[part_id] = part
         self._part_terminals.pop(part_id, None)
 
-    def rebuild(self, wires: list[tuple], *, keep: bool = False) -> None:
+    def rebuild(self, wires: list[tuple], *, keep: bool = False, still: bool = False) -> None:
         """Rebuild nets from wire list [(part_a, pin_a, part_b, pin_b)].
 
         Endpoints are MCU pins, part terminals or passive (JUNCTION, id) nodes.
         Unconnected terminals get singleton nets so parts still resolve their state.
-        ``keep`` carries the levels over, for a running circuit in which only a button opened or closed.
+        ``keep`` carries the levels over, for a circuit that is on while a button opens or closes, or somebody changes it.
+        ``still`` says that no time passes there. Then what is seen and measured has to be right at once, too.
         """
+        self.kept = keep
         before = {end: self.nets[nid] for end, nid in self.term_net.items()} if keep else {}
         read = self._paths() if keep else {}
+        still = still and keep
+        blinking = self._blinking() if still else {}
+        fed = {(branch.part.id, branch.index, branch.pins): self._ends_fed(branch) for group in dict.fromkeys(self._charging.values())
+               for branch in group.branches if branch.part is not None} if still else {}
         self.wire_style_revision += 1
         endpoints = {end for wire in wires for end in wire}
         self.wired = frozenset(endpoints)
@@ -355,13 +365,16 @@ class PinHub:
                 self._next_nid += 1
             self.term_net[ep] = nets[root]
             self.nets[nets[root]].members.add(ep)
-        joined = []  # terminals that just met a net that was already driven
+        joined, noises = [], set()  # terminals that just met a net that was already driven
         for net in self.nets.values() if keep else ():
             earlier = {id(old): old for end in net.members if (old := before.get(end)) is not None}
             if earlier:
                 carried = next((old for old in earlier.values() if old.source is not None), next(iter(earlier.values())))
                 for name in NET_STATE:
                     setattr(net, name, getattr(carried, name))
+                if net.noise in noises:  # it broke in two
+                    net.noise = net.nid
+                noises.add(net.noise)
                 joined += (end for end in net.members if before.get(end) not in (carried, None))
         joins = {pid for pid, part in self._parts.items() if part.ONLY_JOINS}
         self._watching, self._compared = {}, {}
@@ -399,8 +412,10 @@ class PinHub:
                 net.subs.append((pid, name))
         self._wire_branches()
         for name, branch in self._paths().items() if read else ():
-            if (old := read.get(name)) is not None:  # its last reading holds until the next
-                branch.flows, branch.seen, branch.x, branch.y = old.flows, old.seen, old.x, old.y
+            if (old := read.get(name)) is not None:  # its last reading holds until the next, unless something that fed it is gone
+                branch.x, branch.y = old.x, old.y
+                if name not in fed or all(map(set.issubset, fed[name], self._ends_fed(branch))):
+                    branch.flows, branch.seen = old.flows, old.seen
         self._find_references()
         for part in self._parts.values():
             if hasattr(part, "on_rewire"):
@@ -408,6 +423,39 @@ class PinHub:
         self.recompute_all()
         for end in joined:
             self._tell(end, self.nets[self.term_net[end]], self._now())
+        for group in dict.fromkeys(self._charging.values()) if still else ():
+            for at, branch in enumerate(group.branches) if group.phase is None and group.core is not None else ():
+                if not branch.flows and all(self._ends_fed(branch)):  # it begins at this moment, also where the time stands still
+                    branch.record([(1.0, group.core.volts[at], group.core.amps[at])], None, self._now(), group)
+        # A light that blinks faster than the eye sees, such as a digit of a display, looks as before unless its own way changed.
+        now = self._blinking(blinking) if blinking else {}
+        for light, (level, past, drivers) in blinking.items():
+            if light in now and abs(now[light][0] - level) < 1e-6 and all(map(set.issubset, drivers, now[light][2])):
+                self._parts[light[0]].glow[light[1]].past = past
+        self._gone.clear()
+
+    def _blinking(self, lights=None) -> dict:
+        """The lights that went on and off in the last moments, or these ones, and what drives either side of each."""
+        return {(pid, pin): (glow.now, glow.past, [self._drivers(net) for net in (branch.a, branch.b)])
+                for pid, part in self._parts.items() for pin, glow in getattr(part, "glow", {}).items()
+                if ((pid, pin) in lights if lights is not None else len(glow.past[0]) > 1)
+                for branch in self.part_branches.get(pid, ()) if pin in branch.pins}
+
+    def _ends_fed(self, branch) -> list:
+        return [self._drivers(net, past=branch) for net in (branch.a, branch.b)]
+
+    def _drivers(self, net, past=None) -> set:
+        """The outputs on this net, or on the first driven nets that anything but a light joins to it, or anything but ``past``."""
+        def drives(kind, key) -> bool:
+            part = self._parts.get(kind) or self._gone.get(kind)
+            return kind == MCU or part is not None and (part.GIVES or key in part.drives)
+        found, waiting = {net}, [net]
+        for net in waiting:
+            for branch in self._branches.get(net.nid, ()) if net.source is None else ():
+                if (branch is not past if past is not None else not hasattr(branch.part, "glow")) and (more := {branch.a, branch.b} - found):
+                    found |= more
+                    waiting += more
+        return {end for net in found for end in net.ends if drives(*end)}
 
     def _paths(self) -> dict:
         """Every conducting path, under a name that stays the same when the nets are built anew."""
@@ -1138,11 +1186,19 @@ class PinHub:
         if self._charging_nets.get(net) is None or self._reaching and self.moment is None:
             return
         self.reach()
-        group, now = self._charging_nets.get(net), self._now()
-        if group is None:
-            return
+        if (group := self._charging_nets.get(net)) is not None:
+            self._present_group(group)
+
+    def _present_group(self, group) -> None:
+        now = self._now()
         if group.glimpse(now) if group.phase is not None else group.advance(now, exact=True):
             self._show_charge(group, now)
+
+    def present(self) -> None:
+        """Bring everything that holds a charge or turns to this very moment, for a picture or for Pause."""
+        self.reach()
+        for group in dict.fromkeys(self._charging.values()):
+            self._present_group(group)
 
     def unknowns(self, nets, held):
         """The rows of a group's equations: one for each net, and one for each supply on a ground of its own."""
@@ -1247,7 +1303,7 @@ class PinHub:
             return 0.0
         low, high = net.loose
         step, passed = divmod(self._now(), DRIFT_CYCLES)
-        first, second = (hash((net.nid, at)) % 997 / 996 for at in (step, step + 1))
+        first, second = (hash((net.noise, at)) % 997 / 996 for at in (step, step + 1))
         return low + (high - low) * (first + (second - first) * passed / DRIFT_CYCLES)
 
     def input_level(self, net: Net) -> int:

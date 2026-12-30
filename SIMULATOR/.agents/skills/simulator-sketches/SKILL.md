@@ -10,7 +10,7 @@ description: How MCU Simulator builds and runs code. Covers Play, Pause, Stop, R
 | Action | Result | Code |
 | --- | --- | --- |
 | Play | Builds only the sketches that changed, then runs all boards | `gui/main_window.py::MainWindow._play` |
-| Pause | Freezes boards and circuit, and keeps the picture | `gui/main_window.py::MainWindow._pause` |
+| Pause | Stops the time, keeps all states, unlocks editing | `gui/main_window.py::MainWindow._pause` |
 | Stop | Switches the circuit off, resets and repairs it, and unlocks editing | `gui/main_window.py::MainWindow._stop_simulation` |
 | Reset | Restarts all boards with the code they have and repairs damage, without compiling. Clears the Build Console and Serial Monitor of every board | `gui/main_window.py::MainWindow._reset` |
 | Compile & Upload | Builds one sketch and loads it onto that board only | `gui/main_window.py::MainWindow._upload` |

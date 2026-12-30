@@ -166,7 +166,7 @@ def _end(value) -> tuple[str, str]:
     return tuple(value)
 
 
-def _read_parts(scene: CircuitScene, rows) -> None:
+def _read_parts(scene: CircuitScene, rows, kept) -> None:
     if not isinstance(rows, list):
         raise ValueError("Invalid schematic parts.")
     for row in rows:
@@ -197,7 +197,9 @@ def _read_parts(scene: CircuitScene, rows) -> None:
         mirrored = row.get("mirrored", False)
         if type(mirrored) is not bool:
             raise ValueError("Invalid component mirror setting.")
-        scene.add_part(create_part(kind, pid, props), QPointF(*_point(row.get("position"))), angle, mirrored)
+        if (part := kept.get(pid)) is None or part.KIND != kind or part.props != props:
+            part = create_part(kind, pid, props)
+        scene.add_part(part, QPointF(*_point(row.get("position"))), angle, mirrored)
         _read_keys(scene, scene.part_items[pid], row.get("keys"))
 
 
@@ -513,7 +515,8 @@ def _replace_old_pins(scene: CircuitScene, drawings: int) -> None:
                 scene._insert_wire((uid, name), hole)
 
 
-def restore_circuit(data: dict, *, limit=False) -> CircuitScene:
+def restore_circuit(data: dict, *, limit=False, kept=None) -> CircuitScene:
+    """The circuit of a file or of the history. ``kept`` are the parts of the one that is on now, which go on in it."""
     legacy = data.get("version", 1) == 1
     old = data.get("pitch") is None
     if old:
@@ -547,7 +550,7 @@ def restore_circuit(data: dict, *, limit=False) -> CircuitScene:
             scene.boards[uid].own_ma = own_ma
         _read_keys(scene, scene.boards[uid], row.get("keys"))
     scene.resting = True
-    _read_parts(scene, data.get("parts"))
+    _read_parts(scene, data.get("parts"), kept or {})
     scene.resting = False
     drawings = drawings if type(drawings := data.get("drawings", 0)) is int else 0
     if old:  # parts were never in a breadboard's holes before, so none may slip into them now

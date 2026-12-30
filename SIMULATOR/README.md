@@ -117,7 +117,8 @@ Parts, ESP32 boards, the ATtiny and the micro:bit's breakout also stand in a bre
 | Save, open | `Ctrl+S`, `Ctrl+O` |
 
 - **Play** first compiles only the sketches that changed. **Compile & Upload** loads one board and leaves the others running.
-- **Stop** ends the simulation, so that you can change the circuit. **Reset** repairs broken parts and boards, restarts them with the code they have, and clears the Build Console and Serial Monitor of every board.
+- **Pause** stops the time and leaves everything as it is. You can add, change, rewire or remove parts then, and **Play** goes on from there.
+- **Stop** ends the simulation. **Reset** repairs broken parts and boards, restarts them with the code they have, and clears the Build Console and Serial Monitor of every board.
 - **Sketch** opens every file of the project: `.ino`, `.c`, `.cpp`, `.h`, `.hpp`, or `.py` for MicroPython, then `.md` with a preview, `.txt`, `.html`, `.css` and `.js`. The web files come after a divider.
 - The small red key beside those tabs opens MCU Flasher's Secret Keys. A sketch uses a key by its name, as it does there.
 - **Build** has the board's Build Console. The card at the lower left of the map lists how the build of every board went.

@@ -119,7 +119,7 @@ class PartCard(_Sheet, QWidget):
             changeable = editable or live and name in self.part.LIVE
             editor.setEnabled(changeable)
             whole = editor.text() or str(self.part.usual_folder()) if info.ptype == "folder" else ""
-            editor.setToolTip(whole if changeable else "Stop the simulation to change this")
+            editor.setToolTip(whole if changeable else "Pause or stop the simulation to change this")
             value = self.part.props.get(name, info.default)
             if property_value(info, editor) != value and not editor.hasFocus() and not getattr(editor, "waits", False):
                 editor.blockSignals(True)

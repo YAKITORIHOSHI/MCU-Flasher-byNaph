@@ -152,7 +152,7 @@ class SchematicViewport(_Viewport):
         if kind == "pin":
             self.select(("wire", self.scene.pin_nets[key]))
             if not self.can_rewire:
-                self.message.emit("Stop the simulation to rewire.")
+                self.message.emit("Pause or stop the simulation to rewire.")
                 return
         elif kind == "symbol":
             self.select(grabbed)

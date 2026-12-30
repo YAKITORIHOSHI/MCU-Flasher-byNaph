@@ -45,6 +45,15 @@ class Glow:
         self._light.clear()
         self._supply.clear()
 
+    @property
+    def past(self) -> tuple:
+        """What the eye still remembers of it."""
+        return self._light.steps, self._supply.steps
+
+    @past.setter
+    def past(self, past) -> None:
+        self._light.steps, self._supply.steps = past
+
     def record(self, cycles, light, strength):
         self.now = light * strength
         self._light.record(cycles, light)

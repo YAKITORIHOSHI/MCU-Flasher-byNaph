@@ -40,6 +40,16 @@ class LightOutput:
     def clear(self) -> None:
         self._steps.clear()
 
+    @property
+    def steps(self) -> tuple:
+        """What it did in the last moments."""
+        return tuple(self._steps)
+
+    @steps.setter
+    def steps(self, steps) -> None:
+        self._steps.clear()
+        self._steps.extend(steps)
+
     def record(self, cycles: int, level: float) -> None:
         steps = self._steps
         if steps:

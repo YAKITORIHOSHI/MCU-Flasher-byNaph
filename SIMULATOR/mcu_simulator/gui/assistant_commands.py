@@ -168,7 +168,7 @@ class Commands:
 
     def _editable(self):
         if not self.scene.editable:
-            raise Refused("The circuit cannot change while it runs. Use `sim stop` first.")
+            raise Refused("The circuit cannot change while it runs. Use `sim pause` or `sim stop` first.")
 
     def _changed(self):
         self.scene._route_wires()
@@ -228,7 +228,7 @@ class Commands:
                  else "with changes that are not saved" if window._unsaved() else "saved")
         lines = [f"project {window._folder.root} ({saved})",
                  f"simulation {window._status_chip.text()}. The circuit "
-                 + ("can be changed." if self.scene.editable else "cannot be changed before `sim stop`.")]
+                 + ("can be changed." if self.scene.editable else "cannot be changed before `sim pause` or `sim stop`.")]
         for uid, program in window._programs.items():
             reading = {name: value for name, value in window._board_reading(uid).items() if value}
             folder = program.sketch.files.folder
@@ -727,7 +727,7 @@ class Commands:
             return
         if not window._can_edit_properties(part):
             raise Refused("While the circuit runs, only sliders, resistors, supplies, meters and wireless parts change. "
-                          "Use `sim stop` first.")
+                          "Use `sim pause` or `sim stop` first.")
         with window.engine_thread.lock:
             window.engine.change_part(uid, values)
         window._history_timer.start(0)
@@ -925,7 +925,7 @@ class Commands:
 
     def do_pause(self):
         """pause
-        Freeze the simulation. `sim play` goes on."""
+        Freeze the simulation. The circuit can be changed then, and everything else in it stays as it is. `sim play` goes on."""
         if not self.window._pause_btn.isEnabled():
             raise Refused("Nothing is running.")
         self.window._pause()

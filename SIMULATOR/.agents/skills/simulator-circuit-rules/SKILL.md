@@ -41,7 +41,7 @@ This is a part of `simulator-user-rules`. The parts themselves are in `simulator
 - **Guard:** `selftest/test_wiring.py::check_power_and_pins`.
 - **Also:** 2026-12-26, "Changes for AC/DC PSU behavior, they should have lighter color when the simulation is not running so that user may see what is the configuration of their external power." So a stopped supply shows what it is set to, on a paler display: `gui/canvas_items.py::paint_setting`. The function generator does the same.
 - **Also:** 2026-12-26, with a picture of an LED on four AA cells: "It was already ON even if the simulator were not running yet." A battery brings its own voltage, so `sim/pinhub.py::PinHub._wire_branches` takes that away while the circuit is off. `selftest/test_new_parts.py::test_batteries` holds it.
-- **Ours:** Pause keeps the picture as it is, and the supply's knobs can be set while stopped.
+- **Ours:** Pause keeps everything as it is, and the supply's knobs can be set while stopped.
 
 ### Diagnostics warns about parts that will not run, and shows shorts as errors
 

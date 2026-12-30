@@ -240,7 +240,7 @@ def main() -> int:
     app.processEvents()
     check("pause stops CPU", not window.engine.running and window._play_btn.isEnabled())
     check("USB stays connected while paused", window.scene.board.usb_connected)
-    check("paused circuit stays locked", not window.scene.editable)
+    check("paused circuit can be edited", window.scene.editable and window._status_text == "paused")
     before = window.engine.machine.cpu.cycles
     window._prop_changed(pot_pid, "percent", 20.0)
     window._interact(but_pid, True)

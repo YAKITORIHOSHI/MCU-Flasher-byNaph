@@ -131,7 +131,7 @@ class TriggerKeys(QObject):
         return False
 
     def _control(self, event, field):
-        if (not self.window._circuit_on or event.modifiers() & COMMANDS or QApplication.activePopupWidget() is not None
+        if (not self.window._circuit_on or self.window.scene.editable or event.modifiers() & COMMANDS or QApplication.activePopupWidget() is not None
                 or self._typing(field)):
             return None
         return self.owner(key) if (key := key_name(event)) else None

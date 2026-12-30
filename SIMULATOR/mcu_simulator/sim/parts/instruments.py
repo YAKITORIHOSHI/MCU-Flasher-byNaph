@@ -191,7 +191,9 @@ class OscilloscopePart(Part):
     def on_clock_reset(self):
         self._clear()
 
-    on_rewire = on_clock_reset
+    def on_rewire(self):
+        if not self.hub.kept:  # somebody who moves a clip still sees what came before
+            self._clear()
 
     @property
     def grounded(self) -> bool:

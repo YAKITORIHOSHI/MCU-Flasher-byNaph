@@ -104,6 +104,19 @@ class CircuitProcess:
         engine.set_live(False)  # closes the files of its parts
         return kept
 
+    def change_circuit(self, plan, wires, board_keys) -> None:
+        """Somebody changed the circuit while it is paused. ``plan`` has the names of the parts that stay, and how the new ones are."""
+        parts = []
+        for one in plan:
+            if isinstance(one, str):
+                parts.append(self.engine.parts[one])
+            else:
+                kind, uid, state = one
+                parts.append(part := create_part(kind, uid, state["props"]))
+                put_state(part, state)
+        self.engine.change_circuit(parts, wires, board_keys)
+        self._watcher = Watcher(self.engine)  # the next frame tells everything, also of a part that took over an old name
+
     def paced(self, speed, active) -> None:
         self._speed, self._active = speed, active
 
@@ -156,6 +169,8 @@ class CircuitProcess:
         if how == "ask":
             send(self._out, b"A", number, (value, problem))
         elif how == "call":
+            if not (self._active or self.engine.running):  # paused, so this may be the last picture for a while
+                self._watcher.hurry()
             frame = self._frame() if name != "leave" else {"events": self._events}
             send(self._out, b"F", number, (value, problem, frame))
         if name == "leave":

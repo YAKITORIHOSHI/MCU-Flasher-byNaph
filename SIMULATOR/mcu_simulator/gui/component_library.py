@@ -289,7 +289,7 @@ class ComponentLibrary(QWidget):
 
     def _unavailable(self, kind):
         if not self._editable():
-            return "Stop the simulation to add components."
+            return "Pause or stop the simulation to add components."
         return "This circuit already has the most boards it can hold."
 
     def _pick(self, row):

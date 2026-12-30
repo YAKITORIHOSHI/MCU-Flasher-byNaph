@@ -156,7 +156,7 @@ class _Row(QFrame):
                 button = self.buttons[label] = QPushButton(label)
                 button.setProperty("look", "quiet")
                 button.setEnabled(page.editable)
-                button.setToolTip("" if page.editable else "Stop the simulation to change the circuit.")
+                button.setToolTip("" if page.editable else "Pause or stop the simulation to change the circuit.")
                 button.clicked.connect(lambda _=False, act=act: act(finding))
                 buttons.addWidget(button)
         if finding.more:

@@ -45,7 +45,7 @@ class IrReceiverPart(PoweredPart):
         self._schedule = lambda at, fn: engine.add_scheduled(self.id, at, fn)
 
     def on_rewire(self):
-        self._drive(1)
+        self._drive(1 if self.drives.get("OUT") is None else self.drives["OUT"])  # it may be in the middle of a code
 
     def on_clock_reset(self):
         self._until, self.command = 0, None

@@ -123,12 +123,16 @@ class Watcher:
         self._flash = {uid: uno.flash for uid, uno in engine.unos.items()}
         self._lights = [part for part in engine.parts.values() if isinstance(part, _LightPart)]
 
+    def hurry(self) -> None:
+        """Tell everything in the next frame, also what usually comes less often."""
+        self._slowly = 0.0
+        self._later.clear()
+
     def frame(self) -> dict:
         engine, hub, now = self.engine, self.engine.hub, time.monotonic()
         cycles = engine.cpu_cycles()
         if hub.live:
-            for net in {id(group): net for net, group in hub._charging_nets.items()}.values():
-                hub._present(net)
+            hub.present()
         for part in self._lights:
             part.sample_light(cycles)
         found = {"cycles": cycles, "seconds": engine.circuit_seconds, "running": engine.running,

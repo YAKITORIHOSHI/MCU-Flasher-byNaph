@@ -6,6 +6,7 @@ from __future__ import annotations
 import itertools
 import os
 import pickle
+import re
 import subprocess
 import sys
 import time
@@ -20,7 +21,7 @@ sys.path.append(str(Path(__file__).resolve().parents[3]))  # MCU Flasher's folde
 from sim import own_core
 from sim.engine import SimulatorEngine
 from sim.firmware import load_firmware
-from sim.mirror import NOTHING, Seen, ShownChip, ShownLight, Watcher, show
+from sim.mirror import NOTHING, Seen, ShownChip, ShownLight, Watcher, show, state_of
 from sim.own_core import OwnCoreEngine
 from sim.part_files import PartFiles
 from sim.parts import CATALOG, create_part
@@ -109,6 +110,83 @@ def test_parts() -> None:
         window.close()
 
 
+NUMBER = re.compile(r"(?<![\w.])-?\d+(?:\.\d+)?(?:e-?\d+)?")
+
+
+def spelled(value):
+    """A value with whatever its objects hold in place of where they lie."""
+    if isinstance(value, dict):
+        return {name: spelled(one) for name, one in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [spelled(one) for one in value]
+    held = getattr(value, "__dict__", None) or {name: getattr(value, name) for name in getattr(type(value), "__slots__", ()) if hasattr(value, name)}
+    return {type(value).__name__: spelled(held)} if held and " at 0x" in repr(value) else value
+
+
+def memory(engine, uid) -> dict:
+    """Everything that a part remembers and shows, as text."""
+    part, hub, reading = engine.parts[uid], engine.hub, engine.measure().part(uid)
+    worked_out = "_told", "measured", "reading", "glow", "rotor", *(["_amps"] if part.KIND == "ac-supply" else [])  # anew when somebody asks
+    seen = {name: value for name, value in state_of(part).items() if name not in worked_out}
+    seen["glow"] = {pin: (glow.now, glow.seen) for pin, glow in getattr(part, "glow", {}).items()}
+    seen["turned"] = (part.rotor.place, part.rotor.wanted) if hasattr(part, "rotor") else None
+    pins = {pin: (hub.volts((uid, pin)), hub.nets[hub.term_net[uid, pin]].level) for pin in part.terminals()}
+    return {name: repr(spelled(value)) for name, value in {**seen, "its pins": pins, "its state": part.state(), "it reads": reading and reading.amps}.items()}
+
+
+def changes(before, after) -> dict:
+    """What is another now by more than a thousandth, which a leak through a switched-off transistor stays below."""
+    def same(one, other):
+        return NUMBER.sub("#", one) == NUMBER.sub("#", other) and all(
+            abs(float(a) - float(b)) <= max(.001, .01 * abs(float(a))) for a, b in zip(NUMBER.findall(one), NUMBER.findall(other)))
+    return {name: (before.get(name), after.get(name)) for name in before.keys() | after.keys()
+            if not same(before.get(name, "-"), after.get(name, "-"))}
+
+
+def test_edits() -> None:
+    """A change of a paused circuit leaves every other part, and the sketch, exactly as they are."""
+    beside = [(V, ("new-r", "1")), (("new-r", "2"), ("new-l", "A")), (("new-l", "K"), G)]
+    for kind in CATALOG:
+        parts, wires, free = {"x": (kind, {})}, [], iter(range(2, 13))
+        pins = list(create_part(kind, "x").terminals())
+        if "VCC" in pins and "V+" in pins or CATALOG[kind].GIVES:
+            pins = [pin for pin in pins if pin in ("GND", "VCC")]
+        for at, pin in enumerate(pins):  # every pin on a net of its own that something holds
+            if pin in ("VCC", "V+", "+", "VM", "VCC2", "VCCA", "VCCB"):
+                wires.append((V, ("x", pin)))
+            elif pin in ("GND", "-", "K"):
+                wires.append((G, ("x", pin)))
+            else:
+                parts[f"hold{at}"] = "resistor", {"ohms": 10_000.0}
+                wires += [(("x", pin), (f"hold{at}", "1")), ((f"hold{at}", "2"), V if at % 2 else G)]
+                if (number := next(free, None)) is not None:
+                    wires.append(((MCU, number), ("x", pin)))
+        engine = fill(SimulatorEngine(), parts, wires)
+        engine.load_firmware(SKETCHES / "parts.hex")
+        engine.set_live(True)
+        engine.start()
+        for _ in range(4):
+            engine.run_slice(400_000)
+            engine.advance_stress(.025)
+        engine.start(set())  # Pause
+        if kind in ("ic-l293d", "uln2003"):  # shortcut: at rest these two can read wrong until the circuit is solved again
+            engine.contact_changed()
+        before, cpu = memory(engine, "x"), engine.machine.cpu
+        chip = cpu.pc, cpu.cycles, bytes(cpu.data)
+        engine.add_part(create_part("led", "new-l"))
+        engine.add_part(create_part("resistor", "new-r", {"ohms": 1000.0}))
+        assert not (other := changes(before, memory(engine, "x"))), ("two more parts", kind, other)
+        engine.set_wires([*wires, *beside])
+        assert engine.measure().part("new-l").amps > .002, (kind, "a new LED lights up at once")
+        assert not (other := changes(before, memory(engine, "x"))), ("three more wires", kind, other)
+        engine.set_wires([*wires, *beside[:2]])
+        assert engine.measure().part("new-l").amps < 1e-6 and not changes(before, memory(engine, "x")), ("a wire less", kind)
+        engine.remove_part("new-l")
+        engine.remove_part("new-r")
+        assert not (other := changes(before, memory(engine, "x"))), ("two parts less", kind, other)
+        assert chip == (cpu.pc, cpu.cycles, bytes(cpu.data)) and engine.machine.cpu is cpu, kind
+
+
 def test_regulator() -> None:
     """The card of a regulator with a load, which reads its current from its net."""
     engine = fill(OwnCoreEngine(usb_power=False), {"p": ("dc-supply", {"voltage": 9.0}), "x": ("lm7805", {}), "l": ("resistor", {"ohms": 50.0, "watts": 1.0})},
@@ -178,6 +256,109 @@ def test_play_and_stop() -> None:
     assert engine.away and engine._link.pid == pid, "the next Play takes the same process"
     engine.close()
     assert wait(engine, lambda: gone(pid)) < 2
+
+
+def test_blinking() -> None:
+    """The digits of a display that take turns all stay lit in a paused circuit, except for the one that loses its wire."""
+    wires = [wire for uid, pin in (("a", 15), ("b", 16)) for wire in (((MCU, pin), (f"r{uid}", "1")), ((f"r{uid}", "2"), (uid, "A")), ((uid, "K"), G))]
+    engine = fill(SimulatorEngine(), {"a": ("led", {}), "b": ("led", {}), "ra": ("resistor", {"ohms": 330.0}), "rb": ("resistor", {"ohms": 330.0})}, wires)
+    engine.load_firmware(SKETCHES / "eeprom.hex")
+    engine.set_live(True)
+    engine.start()
+    for turn in range(200):
+        for pin in 15, 16:
+            engine.hub.mcu_update(pin, mode="out", level=(turn + pin) % 2)
+        engine.run_slice(16_000)
+    engine.start(set())
+
+    def seen() -> list:
+        for part in engine.parts.values():
+            if hasattr(part, "sample_light"):
+                part.sample_light(engine.cpu_cycles())
+        return [round(engine.parts[uid].glow["A"].seen, 3) if uid in engine.parts else None for uid in "abc"]
+
+    a, b, _ = seen()
+    assert .3 < a / engine.parts["a"].glow["A"].past[0][-1][1] < .7 if engine.parts["a"].brightness else .1 < a < .9, a
+    engine.add_part(create_part("led", "c"))
+    engine.set_wires([*wires, (("ra", "2"), ("c", "A"))])
+    assert seen() == [a, b, 0.0]
+    engine.change_part("rb", {"ohms": 331.0})
+    engine.remove_part("c")
+    assert seen()[0] == a
+    engine.set_wires(wires[1:])
+    assert seen()[0] == 0.0 < b, "without its wire it is dark at once, also in a moment in which it is off anyway"
+    engine.set_wires(wires)
+    engine.start()
+    engine.run_slice(16_000)
+    assert engine.running
+
+
+def test_change_while_paused() -> None:
+    """A person changes the paused circuit in its own process: the rest stays, Play goes on, and Stop still ends it."""
+    engine = fill(OwnCoreEngine(usb_power=False), {
+        "l": ("led", {}), "r": ("resistor", {"ohms": 330.0}), "slow": ("resistor", {"ohms": 100_000.0}), "c": ("capacitor-electrolytic", {}),
+        "b": ("battery-9v", {}), "bulb": ("resistor", {"ohms": 90.0}), "m": ("dc-motor", {}), "s": ("servo", {}), "k": ("button", {}),
+        "ff": ("ic-74hc74", {}), "lcd": ("lcd-i2c", {}), "pot": ("pot", {"percent": 30.0})},
+        [((MCU, 13), ("r", "1")), (("r", "2"), ("l", "A")), (("l", "K"), G), (V, ("slow", "1")), (("slow", "2"), ("c", "+")), (("c", "-"), G),
+         (("b", "V+"), ("bulb", "1")), (("bulb", "2"), ("b", "GND")), (V, ("m", "M+")), (("m", "M-"), G), (V, ("s", "VCC")), (("s", "GND"), G),
+         ((MCU, 9), ("s", "SIG")), (V, ("ff", "VCC")), (G, ("ff", "GND")), (V, ("lcd", "VCC")), (G, ("lcd", "GND"))])
+    ends = [end for pair in engine.wires for end in pair if end[0] in engine.parts]
+    assert all(pin in engine.parts[uid].terminals() for uid, pin in ends), ends
+    engine.load_firmware(SKETCHES / "parts.hex", start=False)
+    play(engine)
+    pid = engine._link.pid
+    wait(engine, lambda: engine.parts["c"].volts > .2 and engine.parts["m"].rpm > 100)
+    engine.start(set())  # Pause
+    engine.paced(1.0, False)
+    engine.look()
+    turns = engine.parts["m"].rpm
+    kept, cycles, wires = list(engine.parts), engine.cpu_cycles(), list(engine.wires)
+    before = {uid: memory(engine, uid) for uid in kept}
+
+    def still(what, *but):
+        time.sleep(.02)
+        engine.look()
+        assert engine.away and engine._link.pid == pid and not engine.running and engine.cpu_cycles() == cycles, what
+        assert list(engine.parts)[:len(kept)] == kept, what
+        for uid in kept:
+            assert uid in but or not (other := changes(before[uid], memory(engine, uid))), (what, uid, other)
+
+    still("nothing")
+    for kind in CATALOG:
+        engine.add_part(create_part(kind, "new"))
+        assert set(engine.parts["new"].terminals()) <= {pin for uid, pin in engine.hub.term_net if uid == "new"}, kind
+        still(("added", kind))
+        engine.remove_part("new")
+        assert "new" not in engine.parts and "new" not in engine.hub.part_branches, kind
+    still("all of them are gone")
+    engine.add_part(create_part("led", "new-l"))
+    engine.add_part(create_part("resistor", "new-r", {"ohms": 1000.0}))
+    engine.set_wires([*wires, (V, ("new-r", "1")), (("new-r", "2"), ("new-l", "A")), (("new-l", "K"), G)])
+    wait(engine, lambda: engine.measure().part("new-l").amps > .002)
+    still("a new LED")
+    engine.change_part("new-r", {"ohms": 500.0})
+    wait(engine, lambda: engine.measure().part("new-l").amps > .004)
+    still("another resistor")
+    engine.configure_boards({MCU: "uno", "two": "uno", "esp": "esp32s3"})
+    engine.set_wires([*engine.wires, (("two", "GND"), G)] if ("two", "GND") in engine.hub.term_net else engine.wires)
+    still("two more boards")
+    engine.configure_boards({MCU: "uno", "two": "attiny85"})
+    still("one of them is another")
+    engine.set_wires([wire for wire in engine.wires if ("m", "M+") not in wire])
+    still("the motor has no wire", "m")
+    engine.set_wires([*engine.wires, (V, ("m", "M+"))])
+    assert engine.parts["m"].rpm == turns > 100, "its axle still turns as fast"
+    engine.remove_part("new-l")
+    charge = engine.parts["c"].volts
+    engine.start({MCU})
+    engine.paced(1.0, True)
+    wait(engine, lambda: engine.cpu_cycles() > cycles + 1_000_000)
+    assert engine.parts["c"].volts >= charge > .2, "it charges on from where it was"
+    engine.set_live(False)
+    engine.reset()
+    assert not engine.away and list(engine.parts) == [*kept, "new-r"] and engine.unos.keys() == {MCU, "two"}
+    assert type(engine.unos["two"].light) is type(SimulatorEngine().unos[MCU].light) and engine.unos["two"].machine is None
+    engine.close()
 
 
 def test_serial_between_boards() -> None:

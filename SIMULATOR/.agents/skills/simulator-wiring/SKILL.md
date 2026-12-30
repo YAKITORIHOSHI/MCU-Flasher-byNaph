@@ -16,7 +16,7 @@ Both views show one circuit. The canvas owns the parts and wires. The schematic 
 - Pins of two parts on one spot are joined as well, and `gui/circuit_canvas.py::CircuitScene._joints` holds both kinds. `gui/circuit_canvas.py::CircuitScene.in_holes` gives only those in a breadboard.
 - A part turns in steps of `gui/canvas_items.py::PartItem.TURN`. At 45° its pins would miss the grid, so `gui/canvas_items.py::PartItem._bend_legs` leads each one to the next place on it, and the drawing gets short legs to there. Read a pin's place from `gui/canvas_items.py::PartItem.pads`, never from the drawing. `gui/canvas_items.py::PartItem.fits_holes` says whether it can stand in a breadboard that way.
 - `gui/circuit_canvas.py::CircuitScene.nets` lists what is wired together, through breadboards too and with every button up. Colors and the schematic use it. What the engine measures can differ while a button is down.
-- The circuit can be edited only while the simulation is stopped. See `gui/circuit_canvas.py::CircuitScene.set_editable`.
+- The circuit can be edited only while the simulation is stopped or paused. See `gui/circuit_canvas.py::CircuitScene.set_editable`.
 
 The canvas is an open map. This is an owner's rule, so never bring back a scrollbar or an edge.
 
@@ -64,7 +64,7 @@ Routing is in `gui/wire_routes.py`. `gui/wire_routes.py::route_wire` finds the p
 - A net of a supply or of ground can be in pieces. A `gui/schematic_routes.py::Link` with `mark` ends at a ground sign or a tag with the net's name, and starts a piece that no wire joins to the others. Only one net has the ground sign, `gui/schematic_view.py::CircuitSchematic._mark` draws tags for any other.
 - `gui/schematic_view.py::CircuitSchematic.settle` follows a drag with `gui/schematic_view.py::CircuitSchematic._adapt` alone, which is quick. The tidying waits for the release: `gui/schematic_view.py::CircuitSchematic._untangle` tries the few wires with the most to gain, `gui/schematic_view.py::TRIES`. Laying a whole net of 24 pins anew for one bad wire took 0.3 s, so it lays single wires.
 - Moving, turning, mirroring and shifting lines change only the drawing. They work at any time, can be undone and are saved with the project.
-- Dragging a wire's end to another pin changes the real circuit through `gui/main_window.py::MainWindow._rewire_schematic`, and only while stopped.
+- Dragging a wire's end to another pin changes the real circuit through `gui/main_window.py::MainWindow._rewire_schematic`, and only while stopped or paused.
 - **Nothing in the schematic deletes a part or a wire.** This is an owner's rule, so add no delete key or menu entry there.
 - An assistant arranges it with `sim schematic`. `gui/schematic_view.py::CircuitSchematic.lead` takes a wire through chosen corners, and `gui/schematic_view.py::CircuitSchematic.problems` names what overlaps or crosses.
 - Symbols come from the electronic symbol set in `../src/assets/simulator_models`. `gui/schematic_view.py::_device_symbol` picks the shape, and a part without one gets a box with its pins.

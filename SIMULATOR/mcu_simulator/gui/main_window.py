@@ -206,6 +206,7 @@ class MainWindow(FramedWindow, QMainWindow):
         self._project_label = ""
         self._project_picker = None
         self._history = deque(maxlen=64)
+        self._removed_parts = {}  # what left the paused circuit, so that Undo brings it back as it was
         self._redo = []
         self._clipboard = []
         QApplication.clipboard().dataChanged.connect(self._copied)
@@ -641,11 +642,13 @@ class MainWindow(FramedWindow, QMainWindow):
     def _sync_programs(self, sources=None):
         from main.qt.combo_popup import install_combo_popup
 
-        sources = sources or {}
+        sources, on = sources or {}, self._circuit_on
         for uid in tuple(self._programs):
             board = self.scene.boards.get(uid)
             if board is None or board.board_key != self._programs[uid].key:
                 self._close_program(uid, keep_source=True)
+        if on and not self._circuit_on:  # the last board that ran is gone, but the circuit stays paused
+            self._bench_state = "paused"
         for uid, board in self.scene.boards.items():
             if uid in self._programs:
                 continue
@@ -892,9 +895,7 @@ class MainWindow(FramedWindow, QMainWindow):
     @property
     def _circuit_on(self) -> bool:
         """Power reaches the circuit from Play until Stop, also while it is paused."""
-        if self._programs:
-            return any(program.active for program in self._programs.values())
-        return self._bench_state != "stopped"
+        return self._bench_state != "stopped" or any(program.active for program in self._programs.values())
 
     def _sync_board_power(self):
         self._power_timer.stop()
@@ -951,7 +952,7 @@ class MainWindow(FramedWindow, QMainWindow):
             executing = self.engine.running or any(
                 program.esp and program.esp.state == "running" and self.engine.powered(uid)
                 for uid, program in self._programs.items())
-            active = any(program.active for program in self._programs.values())
+            active = self._circuit_on
             paused = active and all(not program.active or program.paused for program in self._programs.values())
             can_play = any(not program.active or program.paused for program in self._programs.values())
             # The circuit keeps running around a board that has burned out or lost its supply.
@@ -993,7 +994,7 @@ class MainWindow(FramedWindow, QMainWindow):
                 if uid in self._programs and self._programs[uid].active and not self.engine.powered(uid)))
         self._refresh_damage_status()
         self.diagnostics.refresh()
-        self._update_circuit_editing(editable=self._project_open and not (busy or active))
+        self._update_circuit_editing(editable=self._project_open and not busy and (paused or not active))
         self._update_window_title()
 
     def _circuit_lost(self, reason) -> None:
@@ -1545,7 +1546,7 @@ class MainWindow(FramedWindow, QMainWindow):
         """Move every circuit wire on one schematic pin to another pin."""
         editor = self._schematic_canvas.viewport
         if not self.scene.editable:
-            editor.message.emit("Stop the simulation to rewire.")
+            editor.message.emit("Pause or stop the simulation to rewire.")
             return
         # The arrangement on screen becomes the starting point, so the other wires stay where they are.
         self.scene.schematic_layout = editor.scene.layout()
@@ -1573,20 +1574,47 @@ class MainWindow(FramedWindow, QMainWindow):
         dialog.exec()
         dialog.deleteLater()
 
+    def _keep_run_values(self) -> None:
+        """What the run changed by itself, such as the charge of a battery, is no edit. So Undo leaves it as it is now."""
+        if self._history_timer.isActive():
+            self._record_edit()
+        with self.engine_thread.lock:
+            now = {uid: item.part.serialize() for uid, item in self.scene.part_items.items()}
+        changed = {}
+        for row in self._history[-1]["parts"]:
+            if (part := now.get(row["id"])) is not None and part["kind"] == row["kind"] and part["props"] != row["props"]:
+                changed[row["id"], row["kind"]] = {name: value for name, value in part["props"].items() if row["props"].get(name) != value}
+        for state in (*self._history, *self._redo) if changed else ():
+            for row in state["parts"]:
+                row["props"] |= changed.get((row["id"], row["kind"]), {})
+
     def _restore_edit(self, state) -> bool:
+        on = self.engine.live
+        if on:  # paused, so whatever is the same in both circuits stays as it is
+            with self.engine_thread.lock:
+                for row in state["parts"]:
+                    if (part := self.engine.part(row["id"])) is not None and part.KIND == row["kind"]:
+                        if values := {name: value for name, value in row["props"].items() if part.props.get(name) != value}:
+                            self.engine.change_part(row["id"], values)
         try:
-            scene = schematic.restore_circuit(state)
+            self._removed_parts |= self.engine.parts if on else {}
+            scene = schematic.restore_circuit(state, kept=self._removed_parts)
         except ValueError as exc:
             QMessageBox.warning(self, "Circuit history", str(exc))
             return False
         center = self.view.mapToScene(self.view.viewport().rect().center())
         scene._board_counter = max(scene._board_counter, self.scene._board_counter)
         self._install_scene(scene)
+        parts = [item.part for item in scene.part_items.values()]
         with self.engine_thread.lock:
-            self.engine.replace_circuit([item.part for item in scene.part_items.values()], scene.engine_wires(),
-                                        keep_firmware=True, board_keys=self._board_keys())
+            if on:
+                self.engine.change_circuit(parts, scene.engine_wires(), self._board_keys())
+            else:
+                self.engine.replace_circuit(parts, scene.engine_wires(), keep_firmware=True, board_keys=self._board_keys())
             self._update_uart_links()
         self._sync_programs()
+        if on:
+            self._sync_board_power()
         self.view.centerOn(center)
         self._sync_parts_panel()
         scene.update_power_flows()
@@ -1664,7 +1692,7 @@ class MainWindow(FramedWindow, QMainWindow):
             kind = data["kind"]
             pid = self._new_part_id(kind)
             part = create_part(kind, pid, data["props"])
-            with self.engine_thread.lock:
+            with self.engine_thread.lock:  # shortcut: a paused circuit is worked out once for each part. Hand them over together if large ones get slow.
                 self.engine.add_part(part)
             self.scene.add_part(part, position + offset, rotation, mirrored)
             item = self.scene.part_items[pid]
@@ -1881,6 +1909,8 @@ class MainWindow(FramedWindow, QMainWindow):
 
     def _finish_run(self):
         targets, self._run_targets = self._run_targets, ()
+        if not self._failed_builds and not self._uploading:
+            self._bench_state = "stopped"  # from here on the boards keep the circuit on
         if self._failed_builds:
             self._chips.waiting.clear()
             self._update_controls()
@@ -2190,6 +2220,8 @@ class MainWindow(FramedWindow, QMainWindow):
             uid = self.scene.add_board(kind.removeprefix("board:"), position)
             if uid is not None:
                 self._sync_programs()
+                if self._circuit_on:
+                    self._sync_board_power()
                 self._select_board(uid, edit=True)
                 self.view.ensureVisible(self.scene.boards[uid].sceneBoundingRect(), 24, 24)
             return uid
@@ -2217,11 +2249,15 @@ class MainWindow(FramedWindow, QMainWindow):
         self.scene.update_power_flows()
         with self.engine_thread.lock:
             keys = self._board_keys()
+            wires, live = self.scene.engine_wires(), self.engine.live
             if keys != self.engine.board_keys:
                 self.engine.configure_boards(keys)
-            self.engine.set_wires(self.scene.engine_wires())
+            if not live or wires != self.engine.wires:  # a part that only moved leaves a paused circuit alone
+                self.engine.set_wires(wires)
             self._update_uart_links()
             self.scene.refresh_wires(self.engine.hub)
+        if live:
+            self._refresh_live()
         self._sync_inspector()
         if not self._programs and not keys:
             self._update_controls()
@@ -2238,8 +2274,12 @@ class MainWindow(FramedWindow, QMainWindow):
         if part_id in self.scene.boards:
             self.scene.remove_board(part_id)
             self._sync_programs()
+            if self._circuit_on:
+                self._sync_board_power()
             return
         with self.engine_thread.lock:
+            if self.engine.live:
+                self._removed_parts[part_id] = self.engine.parts[part_id]
             self.engine.remove_part(part_id)
         self.scene.remove_part(part_id)
         self._sync_parts_panel()
@@ -2283,6 +2323,10 @@ class MainWindow(FramedWindow, QMainWindow):
         return not self._compiling or any(program.active for program in self._programs.values())
 
     def _update_circuit_editing(self, editable) -> None:
+        if editable and not self.scene.editable and self._history:
+            self._keep_run_values()
+        if not (editable and self.engine.live):
+            self._removed_parts.clear()
         self.scene.set_editable(editable)
         if not editable:
             self._drawing.end()
@@ -2297,7 +2341,7 @@ class MainWindow(FramedWindow, QMainWindow):
 
     def _update_palette_hint(self, label: str = "") -> None:
         if not self.scene.editable:
-            hint = "Stop the simulation to edit the circuit."
+            hint = "Pause or stop the simulation to edit the circuit."
         elif label:
             hint = f"Click the canvas to place {label}."
             hint += " Esc cancels." if isinstance(self.scene._placement, BoardItem) else " R rotates, M mirrors, Esc cancels."
