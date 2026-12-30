@@ -9386,8 +9386,10 @@ def _spawn_main_gui() -> "tuple[subprocess.Popen | None, Path | None]":
     import subprocess as sp
 
     if "--lite" in sys.argv:
-        from src.modules.lite_launch import lite_command
+        from src.modules.lite_launch import drop_software_opengl, lite_command
         command = lite_command(SCRIPT_DIR, sys.argv[1:])
+        if sys.platform == "win32":
+            drop_software_opengl(SCRIPT_DIR)
         folder = SCRIPT_DIR / "logs"
         folder.mkdir(parents=True, exist_ok=True)
         with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=folder,
@@ -11030,9 +11032,15 @@ def _run_setup_in_thread(gui: BootstrapGUI):
             gui.root.after(0, gui.close)
             return
 
-        # Fast probe (0.5s) to detect an immediate startup crash before disposing
-        time.sleep(0.5)
-        exit_code = proc.poll()
+        crash_help = None
+        if "--lite" in sys.argv:
+            from src.modules import lite_launch
+            proc, gui_log, exit_code, crash_help = lite_launch.follow_start(
+                proc, gui_log, _spawn_main_gui, SCRIPT_DIR, _get_target_site_packages_dirs(), _record_bootstrap_log)
+        else:
+            # Fast probe (0.5s) to detect an immediate startup crash before disposing
+            time.sleep(0.5)
+            exit_code = proc.poll()
         if exit_code is not None and exit_code != 0:
             # Main GUI crashed immediately
             _record_bootstrap_log(
@@ -11049,10 +11057,10 @@ def _run_setup_in_thread(gui: BootstrapGUI):
                 import ctypes
                 ctypes.windll.user32.MessageBoxW(
                     0,
-                    f"The GUI crashed immediately (code {exit_code}).\n\n"
-                    + (crash_text[:600] if crash_text else "(no output captured)")
+                    (crash_help or f"The GUI crashed immediately (code {exit_code}).\n\n"
+                                   + (crash_text[:600] if crash_text else "(no output captured)"))
                     + f"\n\nLog: {gui_log}",
-                    "MCU Flasher — Crash",
+                    "MCU Lite" if crash_help else "MCU Flasher — Crash",
                     0x10,
                 )
             except Exception:

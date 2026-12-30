@@ -146,6 +146,46 @@ class LiteLaunchChecks(unittest.TestCase):
         self.assertEqual(spawn.call_args.args[0], [str(self.root / "LITE-MODE/WINDOWS.exe"), "--from-bootstrap", "--project", self.project])
         self.assertEqual(spawn.call_args.kwargs["startupinfo"].wShowWindow, 4)
 
+    def test_lite_draws_with_the_processor_when_the_driver_has_no_opengl(self):
+        # MCU Lite on a Windows without a graphics driver, 2026-12-31: "The GUI crashed immediately", and then nothing at all.
+        site, target = self.root / "site", self.root / "LITE-MODE/opengl32.dll"
+        (site / "PySide6").mkdir(parents=True)
+        log, notes, starts = self.root / "lite.log", [], []
+
+        def start(needed=lambda: not target.exists()):
+            failed = needed()
+            starts.append(failed)
+            log.write_text('Error: OpenGL(PainterError("egui_glow requires opengl 2.0+. "))\n' if failed else "", encoding="utf-8")
+            return SimpleNamespace(pid=1, poll=lambda: 1 if failed else None), log
+
+        def follow(start):
+            starts.clear()
+            return lite_launch.follow_start(*start(), start, self.root, [str(site)], lambda *note: notes.append(note))[2:]
+
+        with patch.object(lite_launch, "_shows_window", return_value=True):
+            self.assertEqual(follow(start), (1, lite_launch.OPENGL_HELP), "Qt's file is missing, so it says what helps")
+            self.assertEqual((starts, notes), ([True], []))
+            (site / "PySide6/opengl32sw.dll").write_bytes(b"software")
+            self.assertEqual(follow(start), (None, None))
+            self.assertEqual((starts, len(notes), target.read_bytes()), ([True, False], 1, b"software"))
+            self.assertEqual(follow(start), (None, None))
+            self.assertEqual(starts, [False], "The next start opens at once")
+            self.assertEqual(follow(lambda: start(lambda: True)), (1, lite_launch.OPENGL_HELP))
+            self.assertEqual(starts, [True], "It never starts over and over")
+        for version, stays in (((1, 1), True), ((0, 0), True), ((4, 6), False)):
+            with patch.object(lite_launch, "driver_opengl", return_value=version):
+                lite_launch.drop_software_opengl(self.root)
+            self.assertEqual(target.exists(), stays, version)
+        self.assertEqual(sorted(path.name for path in target.parent.iterdir()), ["UBUNTU", "WINDOWS.exe"])
+
+    def test_a_lite_that_ends_later_is_noticed_and_other_errors_stay_as_they_are(self):
+        codes = iter([None] * 12 + [101])
+        process, log = SimpleNamespace(pid=1, poll=lambda: next(codes)), self.root / "lite.log"
+        log.write_text("thread 'main' panicked at src/ui.rs\n", encoding="utf-8")
+        with patch.object(lite_launch, "_shows_window", return_value=False), patch.object(lite_launch.time, "sleep"):
+            found = lite_launch.follow_start(process, log, Mock(side_effect=AssertionError("started again")), self.root, [], Mock())
+        self.assertEqual(found[2:], (101, None))
+
     def test_legacy_installed_launcher_reuses_its_runtime_and_keeps_new_lite_sources(self):
         installed = self.root / "older-owned-installation"
         script = installed / "direct/ubuntu/launch.py"

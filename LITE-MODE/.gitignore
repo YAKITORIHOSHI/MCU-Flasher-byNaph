@@ -10,3 +10,5 @@ __pycache__/
 !/UBUNTU_ARM64
 !/WINDOWS.exe
 /temp/
+/opengl32.dll
+/opengl32.part
