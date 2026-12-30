@@ -28,7 +28,7 @@ from gui.circuit_canvas import CircuitScene
 from gui.chip_programming import holds, steps
 from gui.main_window import MainWindow
 from gui.projects import Project, SaveProject, new_project
-from gui.panels import IDLE, PropertyDialog
+from gui.panels import PropertyDialog
 from gui.sketch_project import BoardSketch, Sketch, SketchFolder
 from gui.uno_sketch import EMPTY_SKETCH, _shared_arduino_inputs
 from direct.verify_secret_keys import Computer, FakeVault
@@ -519,7 +519,8 @@ void loop() {
         path = save_as(window, folder, "PWM")
         window._open_project(path)
         window._open_page(window._inspector_page)
-        until(window, lambda: readout() == IDLE, 2)
+        led = window.engine.parts[led_id]
+        until(window, lambda: readout() == f"{led.data()}\n{led.advice}", 2)
     print("Compiled PWM rendered five increasing light levels and preserved resistor attenuation")
 
 

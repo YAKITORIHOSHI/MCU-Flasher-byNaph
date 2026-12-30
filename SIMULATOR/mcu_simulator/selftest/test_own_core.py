@@ -168,6 +168,40 @@ def test_play_and_stop() -> None:
     assert wait(engine, lambda: gone(pid)) < 2
 
 
+def test_serial_between_boards() -> None:
+    """Stop comes in the middle of a byte from one Uno to the other, whose programs came while the circuit ran."""
+    engine, heard, other = OwnCoreEngine(usb_power=False), bytearray(), "uno-2"
+    engine.on("line_byte", lambda byte, board_id, uart: heard.append(byte))
+    engine.set_live(False)
+    engine.replace_circuit([], [((MCU, 12), G), ((MCU, 5), (MCU, (other, 0))), (G, (MCU, (other, "GND")))], board_keys={MCU: "uno", other: "uno"})
+    engine.set_serial_lines({}, {(other, 0): ((other, 0), 9600, (5,))})
+    for turn in range(7):
+        engine.set_live(True)
+        engine.paced(1.0, True)
+        engine.set_usb_power({MCU, other})
+        if turn in (0, 3, 5):
+            for uid, uno in engine.unos.items():
+                if turn:
+                    engine.unload_firmware(uid)
+                engine.load_firmware(SKETCHES / "pair.hex", start=False, board_id=uid)
+        engine.start()
+        assert engine.away and engine.running, turn
+        heard.clear()
+        wait(engine, lambda: b"ping\r\n" in heard)
+        # At 9600 baud every other moment is within a byte.
+        wait(engine, lambda: engine.hub.mcu[5]["mode"] == "out" and engine.hub.nets[engine.hub.term_net[MCU, (other, 0)]].level)
+        if turn == 5:  # and the same when the process ends by itself
+            engine._link._process.kill()
+            wait(engine, lambda: not engine.away)
+        engine.stop()
+        engine.set_live(False)
+        assert not engine.away and not engine.live and all(uno.machine is not None for uno in engine.unos.values()), turn
+        assert all(reader.bit is None for reader in engine._readers.values()), "the line rests after Stop"
+        engine.reset()
+        assert engine.cpu_cycles() == 0
+    engine.close()
+
+
 def test_memories() -> None:
     """The EEPROM of a board and the card of an SD module outlast Stop, and the card's file is free then."""
     with TemporaryDirectory(ignore_cleanup_errors=True) as place:
