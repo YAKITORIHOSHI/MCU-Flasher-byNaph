@@ -44,18 +44,18 @@ SYSTEM_LIBRARIES = (
     ("xcb-shm", "libxcb-shm0"), ("xcb-xfixes", "libxcb-xfixes0"),
     ("xcb-render", "libxcb-render0"), ("xcb-util", "libxcb-util1"),
     ("usb-1.0", "libusb-1.0-0"), ("udev", "libudev1"),
+    ("wayland-client", "libwayland-client0"), ("wayland-cursor", "libwayland-cursor0"),  # Qt's window on a Wayland desktop
+    ("wayland-egl", "libwayland-egl1"),
 )
 # Qt's ARM64 wheels link these against Ubuntu instead of bundling them. This
 # list comes from the PySide6 6.12.0 / WebEngine 6.12.0.140 ELF dependency closure
-# (workspace, xcb and Wayland client); keep amd64's existing prerequisites intact.
+# (workspace and xcb); keep amd64's existing prerequisites intact.
 ARM_SYSTEM_LIBRARIES = (
     ("opus", "libopus0"), ("lcms2", "liblcms2-2"),
     ("minizip", "libminizip1t64"), ("snappy", "libsnappy1v5"),
     ("webp", "libwebp7"), ("webpdemux", "libwebpdemux2"), ("webpmux", "libwebpmux3"),
     ("brotlidec", "libbrotli1"), ("zstd", "libzstd1"), ("z", "zlib1g"),
     ("expat", "libexpat1"), ("ICE", "libice6"), ("SM", "libsm6"),
-    ("wayland-client", "libwayland-client0"), ("wayland-cursor", "libwayland-cursor0"),
-    ("wayland-egl", "libwayland-egl1"),
 )
 SYSTEM_TOOLS = (("bash", "bash"), ("git", "git"), ("make", "build-essential"),
                 ("gcc", "build-essential"), ("g++", "build-essential"),

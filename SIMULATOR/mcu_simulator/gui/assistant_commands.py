@@ -285,7 +285,7 @@ class Commands:
                       if prop.ptype == "bool" else "text" if prop.ptype == "str" else "only a person makes it, on the map" if prop.ptype == "data" else
                       r"text, with \n for a new line" if prop.ptype == "note" else
                       f"{prop.minimum if prop.minimum is not None else 'any'} to "
-                      f"{prop.maximum if prop.maximum is not None else 'any'}")
+                      f"{prop.maximum if prop.maximum is not None else 'any'}" + (f", {prop.minimum} is '{prop.lowest}'" if prop.lowest else ""))
             lines.append(f"property {name} ({prop.label}): {choice}, starts as {prop.default}")
         self._told.add(kind)
         return "\n".join(lines + _in_practice(kind))

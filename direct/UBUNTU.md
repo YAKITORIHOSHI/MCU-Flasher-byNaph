@@ -220,6 +220,7 @@ sudo apt install python3-venv build-essential git libegl1 libgl1 libnss3 \
   libx11-6 libx11-xcb1 libxext6 libxcomposite1 libxdamage1 libxfixes3 \
   libxrandr2 libxrender1 libxtst6 libxkbfile1 libxkbcommon0 \
   libdbus-1-3 libfontconfig1 libfreetype6 libusb-1.0-0 libudev1 xdg-utils \
+  libwayland-client0 libwayland-cursor0 libwayland-egl1 \
   ripgrep xclip wl-clipboard libsecret-tools
 ```
 

@@ -26,6 +26,8 @@ SYSTEM_LIBRARIES = (
     ("xcb-shm", "libxcb"), ("xcb-xfixes", "libxcb"),
     ("xcb-render", "libxcb"), ("xcb-util", "xcb-util"),
     ("usb-1.0", "libusb1"), ("udev", "systemd-libs"),
+    ("wayland-client", "libwayland-client"), ("wayland-cursor", "libwayland-cursor"),
+    ("wayland-egl", "libwayland-egl"),
 )
 # The same ARM64 Qt wheel closure that Ubuntu's preflight lists.
 ARM_SYSTEM_LIBRARIES = (
@@ -34,8 +36,6 @@ ARM_SYSTEM_LIBRARIES = (
     ("webp", "libwebp"), ("webpdemux", "libwebp"), ("webpmux", "libwebp"),
     ("brotlidec", "libbrotli"), ("zstd", "libzstd"), ("z", "zlib-ng-compat"),
     ("expat", "expat"), ("ICE", "libICE"), ("SM", "libSM"),
-    ("wayland-client", "libwayland-client"), ("wayland-cursor", "libwayland-cursor"),
-    ("wayland-egl", "libwayland-egl"),
 )
 SYSTEM_TOOLS = (("bash", "bash"), ("git", "git-core"), ("make", "make"),
                 ("gcc", "gcc"), ("g++", "gcc-c++"),

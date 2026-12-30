@@ -124,6 +124,9 @@ def test_transformer():
     assert (part.props["primary"], part.props["secondary"]) == (12, 230) and part.spec() == "12 V to 230 V, 24 VA"
     part.set_prop("secondary", 6.0)
     assert part.props["type"] == "Step-down" and "CT" not in part.terminals()
+    part.set_prop("type", "Autotransformer")
+    part.set_prop("dots", "Inverted")
+    assert part.props["dots"] == "In phase" and not part.inverted, "One winding cannot be the other way around"
 
     # In phase the two voltages add up, and with the other dot below they work against each other.
     for dots, wanted in ("In phase", 253), ("Inverted", 207):

@@ -1,5 +1,6 @@
 """Offscreen checks for crossing geometry and explicit electrical junctions."""
 
+import base64
 import json
 import os
 import random
@@ -20,8 +21,8 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 os.environ.setdefault("MCU_SIM_EDITOR", "plain")  # test_editor.py checks Monaco
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from PySide6.QtCore import QRect, QEvent, QMimeData, QPoint, QPointF, QRectF, QSettings, QSizeF, Qt, QTimer, QUrl
-from PySide6.QtGui import QColor, QContextMenuEvent, QIcon, QImage, QKeyEvent, QMouseEvent, QPainter, QPainterPath, QTransform, QWheelEvent
+from PySide6.QtCore import QRect, QEvent, QMimeData, QObject, QPoint, QPointF, QRectF, QSettings, QSizeF, Qt, QTimer, QUrl
+from PySide6.QtGui import QColor, QContextMenuEvent, QIcon, QImage, QKeyEvent, QMouseEvent, QPainter, QPainterPath, QPixmap, QTransform, QWheelEvent
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import (
     QApplication, QCheckBox, QComboBox, QDoubleSpinBox, QGraphicsSceneContextMenuEvent, QLabel, QLineEdit, QMessageBox, QPushButton,
@@ -39,7 +40,7 @@ from gui.main_window import MainWindow
 from gui.map_layout import Arranger, Tangle, advice
 from gui.projects import SaveProject, new_project
 from gui.note_items import DrawingItem, picture_text
-from gui.panels import IDLE, FolderField, PropertyDialog
+from gui.panels import IDLE, FolderField, PropertyDialog, property_editor
 from gui.readouts import READOUTS
 from gui.schematic_view import _symbol_svg
 from gui.trigger_keys import KeyField, key_from
@@ -52,7 +53,6 @@ from sim.engine import SimulatorEngine
 from sim.esp32 import ESP_BOARDS
 from sim.part_files import PartFiles
 from sim.parts import CATALOG, create_part
-from sim.parts.base import DATA_LIMIT
 from sim.parts.notes import pixels, strokes
 from sim.pinhub import JUNCTION, MCU, PinHub, board_pin
 from sim.power import ATTINYS, MICROBITS
@@ -3892,6 +3892,29 @@ def check_transformer_charges() -> None:
     assert all(set(seen[name]) == {"−"} for name in ("return", "minus", "base")), seen
 
 
+def check_transformer_symbols() -> None:
+    """The winding for the lower voltage has fewer turns, the dots follow their setting, and a single winding has none to invert."""
+    pictures = {}
+    for name, props in (("down", {"type": "Step-down"}), ("up", {"type": "Step-up", "dots": "Inverted"}), ("two", {"type": "Isolation 1:1"}),
+                        ("tapped", {"type": "Center tap"}), ("tap right", {"type": "Autotransformer", "dots": "Inverted"})):
+        part = create_part("transformer", "t")
+        for key, value in props.items():
+            part.set_prop(key, value)
+        symbol = schematic_view._device_symbol(part, "T1")
+        assert symbol.winds == (name, "Laminated iron", name == "up"), (symbol.winds, part.props)
+        image = QImage(120, 120, QImage.Format.Format_RGB32)
+        image.fill(QColor("white"))
+        with QPainter(image) as painter:
+            painter.translate(60, 60)
+            painter.scale(2, 2)
+            schematic_view._paint_transformer(painter, QColor("black"), symbol.winds)
+        pictures[name] = [sum(image.pixelColor(x, y).lightness() < 128 for y in range(120) for x in side) for side in (range(38, 52), range(68, 82))]
+    (down, up, two) = (pictures[name] for name in ("down", "up", "two"))
+    assert down[1] < down[0] and up[0] < up[1] and two[0] == two[1], pictures
+    info = create_part("transformer", "t").prop_defs()["inductance"]
+    assert property_editor(info, 0.0).text() == info.lowest, "A field says what its lowest value means"
+
+
 def check_printed_parts() -> None:
     """Resistors, diodes and capacitors carry the marks of the real ones, and a new value draws them again."""
     from gui.component_art import capacitor_code
@@ -4339,9 +4362,17 @@ def check_pasted_image(app) -> None:
             window._paste_parts()
         assert len(images()) == 3 and empty.part.props["picture"].startswith("800x400 "), "A copied file fills the empty one"
 
-        noise = QImage(bytes(random.Random(1).randbytes(2400 * 1800 * 4)), 2400, 1800, QImage.Format.Format_ARGB32)
-        text = picture_text(noise)
-        assert len(text) <= DATA_LIMIT and max(pixels(text)) <= 1600
+        noise = QImage(bytes(random.Random(1).randbytes(1800 * 1200 * 4)), 1800, 1200, QImage.Format.Format_RGB32)
+        texts = []
+        for _ in range(8):
+            texts.append(picture_text(noise, texts))
+            assert max(pixels(texts[-1])) <= 1600 and not QPixmap.fromImage(QImage.fromData(base64.b64decode(texts[-1].partition(" ")[2]))).isNull()
+        assert sum(map(len, texts)) < 960_000, "A project with many pictures still fits into the Cloud, which takes 1 MiB per file"
+        window._delete_part(uid)
+        QApplication.clipboard().setImage(noise)
+        for _ in range(3):
+            window._paste_parts()
+        assert sum(len(item.part.props["picture"]) for item in images()) < 960_000, "What is on the map already counts"
         saved = schematic.circuit_snapshot(window.scene)
         again = schematic.restore_circuit(json.loads(json.dumps(saved)))
         assert [item.part.props for item in again.part_items.values()] == [item.part.props for item in window.scene.part_items.values()]
@@ -4791,6 +4822,34 @@ def check_circuit_lost(app) -> None:
     assert window.engine._link is None
 
 
+def check_seen_at_once(app) -> None:
+    """Without a graphics card, too, a wire shows as soon as it is there, also far from the middle of the map."""
+    window = ghost_window()
+    view, seen = window.view, []
+
+    class Watch(QObject):
+        def eventFilter(self, _watched, event):
+            if event.type() == QEvent.Type.Paint:
+                seen.append(event.region())
+            return False
+
+    try:
+        scene = window.scene
+        below = scene.sceneRect().bottom() + 200
+        one, two = (window._add_part("resistor", QPointF(x, below)) for x in (300, 600))
+        view.centerOn(500, below)
+        QTest.qWait(150)
+        watch = Watch()
+        view.viewport().installEventFilter(watch)
+        scene.wire((one, "2"), (two, "1"), waypoints=[(500, round(below) + 150)], free=True)
+        scene.edited.emit()
+        QTest.qWait(150)
+        corner = view.mapFromScene(QPointF(500, round(below) + 150))
+        assert view.viewport().rect().contains(corner) and any(region.contains(corner) for region in seen), (corner, seen)
+    finally:
+        close_fixture(window)
+
+
 def check_kept_picture(app) -> None:
     """The view keeps a picture of the map without its charges. After every edit it is the one that a fresh start draws."""
     with patch.dict(os.environ, MCU_SIM_CORE="window"):  # it sets a pin of the running circuit by itself
@@ -5047,12 +5106,12 @@ CHECKS = (
     check_flow_direction,
     check_data_charges,
     check_board_inputs,
-    check_alternating_charges, check_transformer_charges,
+    check_alternating_charges, check_transformer_charges, check_transformer_symbols,
     check_multimeter,
     check_printed_parts,
     check_drawing_and_engine_take_turns,
     check_circuit_lost,
-    check_kept_picture,
+    check_seen_at_once, check_kept_picture,
     check_dragged_map,
     check_serial_lines,
     check_older_sizes,

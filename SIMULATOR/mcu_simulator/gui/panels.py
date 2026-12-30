@@ -381,10 +381,10 @@ class PartsPanel(QWidget):
         role.setProperty("simRole", "muted")
         row.addWidget(role, 5)
         values = [QLabel("–") for _ in range(3)]
-        for label, name in zip(values, ("Voltage", "Current", "Power")):
+        for label, name, room in zip(values, ("Voltage", "Current", "Power"), (7, 7, 5)):  # two of them can end in AC
             label.setToolTip(name)
             label.setMinimumWidth(1)  # a longer reading never widens the panel
-            row.addWidget(label, 6)
+            row.addWidget(label, room)
         card.layout().addLayout(row)
 
         def update():
@@ -874,6 +874,7 @@ def property_editor(pd, current, part=None) -> QWidget:
                         float(pd.maximum if pd.maximum is not None else 1e6))
         editor.setSingleStep(float(pd.step or 1.0))
         editor.setDecimals(3 if pd.step == .001 else 2)
+        editor.setSpecialValueText(pd.lowest)
         editor.setValue(float(current))
     if isinstance(editor, QComboBox):
         editor.setMaxVisibleItems(16)

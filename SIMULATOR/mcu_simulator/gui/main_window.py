@@ -1624,20 +1624,23 @@ class MainWindow(FramedWindow, QMainWindow):
         if copied is not None and copied.hasImage():
             self._clipboard = []
 
+    def _picture_text(self, image) -> str:
+        return picture_text(image, [item.part.props["picture"] for item in self.scene.part_items.values() if isinstance(item, ImageItem)])
+
     def _paste_picture(self) -> None:
         """Put the copied picture into the chosen empty image, or on the map where the pointer is."""
         if (image := copied_picture()) is None:
             return
         chosen = [item for item in self.scene.selectedItems() if isinstance(item, ImageItem) and not item.part.props["picture"]]
         if chosen:
-            self._set_properties(chosen[0].part.id, {"picture": picture_text(image)})
+            self._set_properties(chosen[0].part.id, {"picture": self._picture_text(image)})
             return
         area = self.view.viewport()
         spot = area.mapFromGlobal(QCursor.pos())
         middle = self.view.mapToScene(spot if area.rect().contains(spot) else area.rect().center())
         wide = min(360, max(20, image.width()))
         self._add_part("image", middle - QPointF(wide, wide * image.height() / image.width()) / 2,
-                       props={"picture": picture_text(image), "width": wide})
+                       props={"picture": self._picture_text(image), "width": wide})
         self._history_timer.start(0)
 
     def _paste_parts(self) -> None:
@@ -2144,7 +2147,7 @@ class MainWindow(FramedWindow, QMainWindow):
 
     def _place_part(self, kind: str, position: QPointF, rotation: int, mirrored: bool) -> None:
         """A person put it on the map. The words of a note come next, and an image takes the picture that was copied last."""
-        props = {"picture": picture_text(image)} if kind == "image" and (image := copied_picture()) is not None else None
+        props = {"picture": self._picture_text(image)} if kind == "image" and (image := copied_picture()) is not None else None
         if (uid := self._add_part(kind, position, rotation, mirrored, props)) in self.engine.parts and self.engine.parts[uid].ONLY_WORDS:
             QTimer.singleShot(0, self._part_card.write)
 

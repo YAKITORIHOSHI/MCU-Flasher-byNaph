@@ -132,18 +132,22 @@ def _paint_ground(painter, x, y, ink):
 
 
 def _paint_transformer(painter, ink, winds):
-    """Two windings with their dots, and between them the lines of the core: none for air, one for iron, two for sheets of
-    iron, and two dashed ones for ferrite. An autotransformer has one winding with a tap."""
+    """Two windings with their dots, the one for the lower voltage with fewer turns, and between them the lines of the core:
+    none for air, one for iron, two for sheets of iron, and two dashed ones for ferrite. An autotransformer has one winding
+    with a tap."""
     kind, core, inverted = winds
     top, bottom, bumps = TRANSFORMER.top(), TRANSFORMER.bottom(), 4
     high = (bottom - top) / bumps
 
-    def winding(x, way, start, end):
+    def winding(x, way, start, end, turns=bumps):
         """Its turns bulge this way, and its ends lead to these edges."""
         path = QPainterPath(QPointF(start, top))
         path.lineTo(x, top)
-        for number in range(bumps):
-            path.arcTo(QRectF(x - high / 2, top + number * high, high, high), 90, -180 * way)
+        first = -turns * high / 2
+        path.lineTo(x, first)
+        for number in range(turns):
+            path.arcTo(QRectF(x - high / 2, first + number * high, high, high), 90, -180 * way)
+        path.lineTo(x, bottom)
         path.lineTo(end, bottom)
         painter.drawPath(path)
 
@@ -156,8 +160,8 @@ def _paint_transformer(painter, ink, winds):
         painter.drawLine(QPointF(0, 0), QPointF(way * right, 0))
         middle = -way * 9.0
     else:
-        winding(-13, 1, left, left)
-        winding(13, -1, right, right)
+        winding(-13, 1, left, left, 2 if kind == "up" else bumps)
+        winding(13, -1, right, right, 2 if kind == "down" else bumps)
         if kind == "tapped":
             painter.drawLine(QPointF(13, 0), QPointF(right, 0))
         painter.save()
@@ -359,8 +363,9 @@ def _device_symbol(part, reference):
             spots["S1" if part.ratio >= 1 else "P1"] = (x if part.ratio >= 1 else -x, 0)
         pins = [_Pin((part.id, key), key, QPointF(*spots[key]), QPointF(1 if spots[key][0] > 0 else -1, 0), info["label"].split(" ")[0])
                 for key, info in part.terminals().items()]
-        kinds = "tap left" if part.shares and part.ratio < 1 else "tap right" if part.shares else "tapped" if part.tapped else "two"
-        return _Symbol(title, kind, TRANSFORMER.adjusted(0, -10, 0, 10), pins, winds=(kinds, part.props["core"], part.props["dots"] == "Inverted"))
+        kinds = ("tap left" if part.ratio < 1 else "tap right") if part.shares else "tapped" if part.tapped else (
+            "down" if part.ratio > 1 else "up" if part.ratio < 1 else "two")
+        return _Symbol(title, kind, TRANSFORMER.adjusted(0, -10, 0, 10), pins, winds=(kinds, part.props["core"], part.inverted))
     if kind in _LEAD_ART:
         half = SYMBOL_SIZE / 2
         keys = part.terminals()

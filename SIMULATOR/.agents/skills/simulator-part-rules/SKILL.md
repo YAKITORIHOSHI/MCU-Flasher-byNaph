@@ -204,5 +204,5 @@ This is a part of `simulator-user-rules`. How parts look is in `simulator-look-r
 
 - **Asked:** 2026-12-30, "Additional Components: - Transformer", with pictures of the symbols for air, iron, laminated and ferrite cores, dots, step-up, step-down, isolation, center tap, autotransformer, a mains adapter, a flyback converter and a yellow taped transformer.
 - **Where:** `sim/parts/transformers.py::TransformerPart`, `gui/coil_items.py::TransformerItem` and `gui/component_art.py::transformer`.
-- **Guard:** `selftest/test_more_parts.py::test_transformer` and `selftest/test_wiring.py::check_transformer_charges`.
-- **Ours:** one part with a type, a core, dots, both voltages, a power and an inductance. The numbers of the windings follow from the voltages. Too much power burns it, and so does a battery across its primary.
+- **Guard:** `selftest/test_more_parts.py::test_transformer`, `selftest/test_wiring.py::check_transformer_charges` and `selftest/test_wiring.py::check_transformer_symbols`.
+- **Ours:** one part with a type, a core, dots, both voltages, a power and an inductance. The numbers of the windings follow from the voltages, and in the Schematic the one for the lower voltage has fewer turns, as in the pictures. An autotransformer has one winding, so its dots cannot be inverted. Too much power burns it, and so does a battery across its primary.

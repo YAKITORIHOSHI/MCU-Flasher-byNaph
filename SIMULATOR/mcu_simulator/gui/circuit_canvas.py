@@ -2315,6 +2315,8 @@ class CircuitView(QGraphicsView):
             return
         everything = self.scene().sceneRect()
         self._stale += [self.sceneRect() if area == everything else area for area in areas]
+        if everything in areas:
+            self.viewport().update()
 
     def redraw(self) -> None:
         (self._surface or self.viewport()).update()

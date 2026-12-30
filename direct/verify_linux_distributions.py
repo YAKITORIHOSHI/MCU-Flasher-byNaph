@@ -36,6 +36,15 @@ class PackageTables(unittest.TestCase):
             self.assertEqual([name for name, _ in fedora], [name for name, _ in ubuntu])
         self.assertEqual(fedora_packages.CLIPBOARD_PACKAGES, preflight.CLIPBOARD_PACKAGES)
 
+    def test_every_processor_gets_the_libraries_of_both_displays(self):
+        for record in (UBUNTU, MINT, FEDORA):
+            for architecture in ("amd64", "arm64"):
+                with self.subTest(record["ID"], architecture=architecture), host(record):
+                    names = [name for name, _ in preflight.system_libraries(architecture)]
+                    self.assertEqual(len(names), len(set(names)))
+                    self.assertLessEqual({"xcb-cursor", "xkbcommon-x11", "xcb-icccm", "xcb-keysyms", "EGL",  # X11
+                                          "wayland-client", "wayland-cursor", "wayland-egl"}, set(names))
+
     def test_no_ubuntu_package_name_reaches_fedora_setup(self):
         ubuntu_only = {package for _, package in preflight.SYSTEM_LIBRARIES + preflight.ARM_SYSTEM_LIBRARIES}
         ubuntu_only |= {"python3-venv", "build-essential", "libsecret-tools", *arm_qt5.SYSTEM_PACKAGES}

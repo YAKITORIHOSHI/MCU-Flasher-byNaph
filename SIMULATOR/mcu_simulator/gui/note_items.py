@@ -13,7 +13,6 @@ from PySide6.QtWidgets import QApplication
 
 from gui import theme
 from gui.canvas_items import PART_ITEM_CLASSES, PartItem, _raster_resolution, snap
-from sim.parts.base import DATA_LIMIT
 from sim.parts.notes import Stroke, pixels, strokes
 
 COLORS = {"black": "#1d2126", "white": "#f4f6f8", "grey": "#7d868e", "red": "#d8403a", "orange": "#dd7a1c", "green": "#2f9a58",
@@ -120,7 +119,8 @@ class TextItem(LabelItem):
 
 
 # ── pictures ─────────────────────────────────────────────────────────────────
-MOST_PIXELS = 1600  # along the longer side of a picture that is kept
+MOST_PIXELS, SMALLEST_SIDE = 1600, 200  # along the longer side of a picture that is kept
+CLOUD_ROOM = 960_000  # characters for all pictures of a project, because its circuit file can have 1 MiB in the Cloud
 
 
 def copied_picture() -> QImage | None:
@@ -139,24 +139,25 @@ def copied_picture() -> QImage | None:
     return None
 
 
-def picture_text(image: QImage) -> str:
-    """The picture as an `ImagePart` keeps it, small enough for a project."""
-    room = MOST_PIXELS
+def picture_text(image: QImage, others=()) -> str:
+    """The picture as an `ImagePart` keeps it. ``others`` are the texts of the pictures that are on the map already: a new one
+    takes a third of the room that they leave at most, so that the project always fits into the Cloud."""
+    room, side = (CLOUD_ROOM - sum(map(len, others))) // 3, MOST_PIXELS
     while True:
-        if max(image.width(), image.height()) > room:
-            image = image.scaled(room, room, Qt.AspectRatioMode.KeepAspectRatio, Qt.TransformationMode.SmoothTransformation)
-        files = []
-        for kind, quality in (("PNG", -1), *(() if image.hasAlphaChannel() else (("JPG", 88),))):
+        if max(image.width(), image.height()) > side:
+            image = image.scaled(side, side, Qt.AspectRatioMode.KeepAspectRatio, Qt.TransformationMode.SmoothTransformation)
+        texts = []
+        for kind, quality in ("PNG", -1), ("WEBP", 90), ("WEBP", 75):  # sharp to the pixel, or nearly so
             data = QByteArray()
             buffer = QBuffer(data)
             buffer.open(QIODevice.OpenModeFlag.WriteOnly)
-            image.save(buffer, kind, quality)
-            files.append(data)
-        best = files[-1] if files[-1].size() < files[0].size() / 2 else files[0]  # a photo, while a drawing stays sharp
-        text = f"{image.width()}x{image.height()} {bytes(best.toBase64()).decode('ascii')}"
-        if len(text) <= DATA_LIMIT:
-            return text
-        room = round(max(image.width(), image.height()) * .7)
+            if image.save(buffer, kind, quality):
+                texts.append(f"{image.width()}x{image.height()} {bytes(data.toBase64()).decode('ascii')}")
+                if len(texts[-1]) <= room:
+                    return texts[-1]
+        side = round(max(image.width(), image.height()) * .7)
+        if side < SMALLEST_SIDE:
+            return min(texts, key=len)
 
 
 @lru_cache(maxsize=16)

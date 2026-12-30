@@ -52,6 +52,8 @@ class TransformerPart(Part):
         if name in ("primary", "secondary") and self.props["type"] in ("Step-down", "Step-up", "Isolation 1:1"):
             ratio = self.ratio
             self.props["type"] = "Isolation 1:1" if ratio == 1 else "Step-down" if ratio > 1 else "Step-up"
+        if self.shares:
+            self.props["dots"] = "In phase"
         if name == "type" and self._engine is not None:
             self._engine.terminals_changed(self)
         elif self.hub is not None:
@@ -70,6 +72,11 @@ class TransformerPart(Part):
     def shares(self) -> bool:
         """Whether it has a single winding, so that nothing keeps its two sides apart."""
         return self.props["type"] == "Autotransformer"
+
+    @property
+    def inverted(self) -> bool:
+        """Whether the dot of its secondary is at the other end. A single winding has only one direction."""
+        return self.props["dots"] == "Inverted" and not self.shares
 
     @property
     def henries(self) -> float:
@@ -97,7 +104,7 @@ class TransformerPart(Part):
         wire, volts, watts = self.ohms("primary"), float(self.props["primary"]), float(self.props["power"])
         found = [("P1", "core", wire, 0.0), ("core", "P2", wire / 1000, laws.coil(self.henries, wire / 1000)),
                  ("core", "P2", volts ** 2 / (CORES[self.props["core"]][2] * watts), 0.0)]
-        turns = (-1 if self.props["dots"] == "Inverted" else 1) / self.ratio / len(self.halves)
+        turns = (-1 if self.inverted else 1) / self.ratio / len(self.halves)
         ohms = self.ohms("secondary") / len(self.halves)
         for top, bottom in self.halves:
             # A winding gives turns · volts of the core through its ohms, and the core gives what it takes. Six plain paths between
@@ -125,7 +132,7 @@ class TransformerPart(Part):
         core = flat(paths.get(1, ())) or still
         wire = self.ohms("primary")
         found = {"primary": [(share, volts + inner, amps, wire) for (share, *_), (_, volts, amps), (_, inner, _) in zip(still, flat(first), core)]}
-        turns = (-1 if self.props["dots"] == "Inverted" else 1) / self.ratio / len(self.halves)
+        turns = (-1 if self.inverted else 1) / self.ratio / len(self.halves)
         ohms = self.ohms("secondary") / len(self.halves)
         for number, (top, _) in enumerate(self.halves):
             across = flat(paths.get(3 + 6 * number, ())) or still  # both ends on one wire leave no path between them

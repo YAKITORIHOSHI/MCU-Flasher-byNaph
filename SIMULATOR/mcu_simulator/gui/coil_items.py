@@ -80,7 +80,7 @@ class TransformerItem(PrintedItem):
         volts, rating = self.part.spec().split(", ")
         ends = tuple(self.SPOTS[name][1] for name in self.part.terminals() if name[0] in "SC")
         return component_art.transformer(self.PICTURES[self.part.props["core"]], volts.replace(" V to ", ":"), rating, ends,
-                                         (45, 105 if self.part.props["dots"] == "Inverted" else 45))
+                                         (45, 105 if self.part.inverted else 45))
 
     def refresh(self) -> None:
         if len(self._pads) != len(self.part.terminals()):
