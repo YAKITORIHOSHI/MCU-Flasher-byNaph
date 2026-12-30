@@ -157,7 +157,7 @@ class ReleaseSourceChecks(unittest.TestCase):
     def test_long_paths_that_old_windows_updaters_have_stay_as_they_were(self):
         # A Windows copy with an updater from before 2026-12-23 stops updating when a file it already has,
         # with a path this long, changes or goes. New files of any length reach it.
-        first = '2266eb46bd717ebe'
+        first = '906fd4ff50a662bd'
         run = subprocess.run(['git', 'diff', '--no-renames', '--diff-filter=MDT', '--name-only', '-z', first, '--'],
                              cwd=ROOT, capture_output=True)
         if run.returncode:

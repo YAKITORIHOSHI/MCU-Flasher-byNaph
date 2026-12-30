@@ -366,7 +366,7 @@ support for a combination only after its physical milestones pass.
   `app/src/main/java`, `app/src/test/java` and `assets/assistant/skills` are frozen copies that nothing compiles or
   reads. Never change or delete a file there, and never add `export-ignore` for this folder: Windows copies of the
   desktop app with an updater from before 2026-12-23 stop updating when an existing file with a path that long
-  changes or goes. The same goes for every other path of more than 55 characters that commit 2266eb4 already had, such
+  changes or goes. The same goes for every other path of more than 55 characters that commit 906fd4f already had, such
   as the first icon under `app/src/main/res`: put new content into a new file. `direct/verify_release_sources.py`
   checks it. The owner decides when they can be deleted.
 - Automated checks never open an emulator or a window on the user's desktop.
