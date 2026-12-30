@@ -4572,6 +4572,18 @@ def check_trigger_keys(app) -> None:
         assert look()[3] == "0" and window.view.transform().m11() == scale, "A key of a button does not zoom the map as well"
         release(Qt.Key.Key_0)
         assert look() == idle
+
+        press(Qt.Key.Key_Q)
+        assert look()[0]
+        window._pause_btn.click()
+        release(Qt.Key.Key_Q)
+        assert look() == idle and scene.editable, "A key that is down at Pause still comes up"
+        press(Qt.Key.Key_Q)
+        assert look() == idle, "In Pause the circuit is edited, as when it is stopped"
+        release(Qt.Key.Key_Q)
+        window._play_btn.click()
+        settle(window, .1)
+        assert not scene.editable
         press(Qt.Key.Key_Up)
         settle(window, .1)
         assert scene.board.reset_pressed and window.engine.reset_held
