@@ -70,6 +70,7 @@ This is a part of `simulator-user-rules`. The parts themselves are in `simulator
 - **Where:** `sim/circuit.py::solve` and `sim/pinhub.py::PinHub`.
 - **Guard:** `selftest/test_components.py::test_inputs` and `selftest/test_components.py::test_resistors`.
 - **Also:** 2026-12-29, "Some users won't use the App for MCU but only for electronics/electrical simulation only so we need to make this accurate as much as possible." Every part follows the curve of its datasheet, and `selftest/test_accuracy.py::test_steady_circuits` and `selftest/test_accuracy.py::test_waves` compare 71 circuits with SPICE. A circuit needs no board: it starts, runs, is measured and saved without one. See `simulator-solver`.
+- **Also:** 2026-12-30, about a servo that trembled behind an NE556 while its knob stood still: "there was a problem on circuitry. So I need you to rundown on the components again!" The pulses are as even as those of a real one, `selftest/test_chips.py::test_servo_tester`.
 
 ### A loose input is unsteady, and the app doesn't say so
 

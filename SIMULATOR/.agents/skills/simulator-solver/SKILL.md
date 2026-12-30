@@ -41,6 +41,7 @@ A part with a store keeps its state between two groups: `sim/parts/base.py::Part
 - A group that nobody reads may lie behind for `sim/transient.py::MOST_DEFERRED`. A read brings it up to now, so call `sim/transient.py::Charging.look` before you use its voltages.
 - An AC supply gives its wave in steps of the hub. Each step tells the core its slope and how long that holds, or the source would run on in a straight line when the next step is late. That once put hundreds of volts on a capacitor behind a rectifier.
 - `sim/waves.py::Wave` keeps a whole AC cycle once four were alike, and puts it back. What works out the same paths in between calls `sim/waves.py::Wave.disturb`.
+- **What a circuit does must not depend on how often it is looked at.** A slow window looks ten times in a second, a fast one five hundred times. `sim/engine.py::SimulatorEngine.run_idle` cuts the time into looks of a millisecond, and `sim/pinhub.py::PinHub._reach` lets a chip act at the very moment when a voltage gets to its threshold. After each such act it works out the next threshold of every group that the act touched, also of one for which nobody waited before. Without that the second half of a 556 ended its pulse with the next look, and a servo trembled while its knob stood still. `selftest/test_chips.py::test_servo_tester` holds it.
 - Switch every path that turns at the same moment in one go, `sim/pinhub.py::PinHub._answer`. One after the other, a bridge conducts in a state that it never has.
 
 ## When it finds no answer

@@ -93,6 +93,7 @@ class UnoState:
 class SimulatorEngine:
     CHUNK = 4096  # cycles per execution chunk
     away = False  # whether the circuit runs in a process of its own, see `sim/own_core.py`
+    LONGEST_LOOK = 16_000  # cycles, 1 ms: how often the parts are looked at while no board runs, however long the window took
     LINKED_STEP = 256  # Unos that share a signal wire take turns this often, and see each other's edges 16 µs later
 
     def __init__(self, freq_hz: int = 16_000_000, *, usb_power=True):
@@ -1535,8 +1536,14 @@ class SimulatorEngine:
         """Keep the rest of the circuit moving while no board can run, such as after the Uno burns out."""
         if any(self.powered(uid) for uid in self.esp_boards.keys() - self.esp_held):
             return  # its GPIO samples already advance the circuit
+        left = int(seconds * self.freq)
+        while left > 0:  # in looks as short as with a board, or a circuit would do something else on a slow computer
+            cycles = min(left, self.LONGEST_LOOK - self.cpu_cycles() % self.LONGEST_LOOK)
+            left -= cycles
+            self._pass_idle(cycles)
+
+    def _pass_idle(self, cycles) -> None:
         previous = self.cpu_cycles()
-        cycles = int(seconds * self.freq)
         if not (unos := self._loaded()):
             self._esp_cycles += cycles
         target = max((uno.machine.cpu.cycles for uno in unos), default=0) + cycles

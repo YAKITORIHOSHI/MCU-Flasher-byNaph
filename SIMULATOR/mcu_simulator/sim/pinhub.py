@@ -1022,7 +1022,9 @@ class PinHub:
                 group.due = None
                 self._show_charge(group, self.moment)
                 self._tell(end, self.nets[self.term_net[end]], self.moment)
-                self._later = None
+                touched, self._later = self._later, None
+                for group in touched.intersection(self._charging.values()):  # also one that nobody waited for until now
+                    self._watch(group, now)
             for group in groups:  # too fast to follow
                 group.drop(now)
         finally:

@@ -49,7 +49,7 @@ def go(engine, seconds, step=.0005):
         engine.run_idle(step)
 
 
-def edges(engine, end, seconds):
+def edges(engine, end, seconds, step=.0005):
     """When a pin rose and fell, in seconds, going by the parts' own clock."""
     seen, before = [], []
     old = engine.hub.on_net_changed
@@ -64,7 +64,7 @@ def edges(engine, end, seconds):
             old(net)
 
     engine.hub.on_net_changed = look
-    go(engine, seconds)
+    go(engine, seconds, step)
     engine.hub.on_net_changed = old
     return seen
 
@@ -204,6 +204,44 @@ def test_timers():
     one = astable(1000, 10_000, 1e-7, "ic-ne556", trig="6", out="5", reset="4", thres="2", disch="1")
     engine = on(one[0], [*one[1], (V, ("u", "10")), (2, ("u", "8")), (G, ("u", "12"))])
     assert len(edges(engine, ("u", "5"), .02)) > 20 and reads(engine, 9) == "1", "TRIG is LOW"
+
+
+def test_servo_tester():
+    """One half of a 556 starts the other 50 times in a second, and a knob at its CTRL sets how long that one's pulse is.
+
+    No pulse may differ from the others, however rarely the circuit is looked at, or the servo trembles while nobody turns the knob.
+    """
+    ohms, nano = lambda value: ("resistor", {"ohms": value}), lambda value: ("capacitor-ceramic", {"capacitance": value})
+    plus, minus = ("s", "V+"), ("s", "GND")
+    parts = {"s": ("dc-supply", {"voltage": 5}), "u": ("ic-ne556", None), "p": ("pot", {"percent": 0}), "m": ("servo", None),
+             "a": ohms(270_000), "b": ohms(6800), "c": nano(100), "d": nano(10), "e": ohms(22_000), "f": nano(100), "g": nano(10),
+             "h": ohms(1000), "l": ohms(910), "k": ohms(1600)}
+    wires = [*((plus, end) for end in (("u", "VCC"), ("p", "VCC"), ("m", "VCC"), ("u", "4"), ("u", "10"))),
+             *((minus, end) for end in (("u", "GND"), ("p", "GND"), ("m", "GND"))),
+             *through("a", plus, ("u", "1")), *through("b", ("u", "1"), ("u", "2")), (("u", "2"), ("u", "6")), *through("c", ("u", "6"), minus),
+             *through("d", ("u", "3"), minus), (("u", "5"), ("u", "8")),
+             *through("e", plus, ("u", "13")), (("u", "13"), ("u", "12")), *through("f", ("u", "12"), minus), *through("g", ("u", "11"), minus),
+             *through("h", plus, ("u", "11")), *through("l", ("u", "11"), minus), *through("k", ("p", "W"), ("u", "11")), (("u", "9"), ("m", "SIG"))]
+    # What ngspice makes of the same circuit, in microseconds: its pulse at four places of the knob
+    for percent, width in ((0, 1110.8), (30, 1437.0), (60, 1566.4), (100, 2033.9)):
+        for look, longest in ((.0005, 16_000), (.1, 16_000), (.007, 10**9), (.05, 10**9)):
+            engine = SimulatorEngine()
+            engine.configure_boards({})
+            engine.set_live(False)
+            engine.LONGEST_LOOK = longest
+            for uid, (kind, props) in parts.items():
+                engine.add_part(create_part(kind, uid, props))
+            engine.set_wires(wires)
+            engine.parts["p"].set_prop("percent", percent)
+            engine.set_live(True)
+            go(engine, .5, max(look, .007))  # until the servo got there
+            angle = engine.parts["m"].angle
+            seen = edges(engine, ("u", "9"), .2, look)[1:]
+            pulses = [(fall - rise) * 1e6 for (rise, up), (fall, _) in zip(seen, seen[1:]) if up]
+            turns = [later - rise for (rise, up), _, (later, _) in zip(seen, seen[1:], seen[2:]) if up]
+            assert len(pulses) > 7 and all(abs(pulse / width - 1) < .002 for pulse in pulses), (percent, look, width, pulses)
+            assert max(pulses) - min(pulses) < .5 and all(abs(turn * 50.85 - 1) < .002 for turn in turns), (percent, look, pulses, turns)
+            assert abs(engine.parts["m"].angle - angle) < .1, (percent, look, angle, engine.parts["m"].angle)
 
 
 def test_comparators():
