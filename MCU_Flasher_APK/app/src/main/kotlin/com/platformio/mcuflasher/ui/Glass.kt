@@ -271,11 +271,23 @@ internal fun GlassMenu(
 }
 
 @Composable
-internal fun GlassMenuOption(label: String, chosen: Boolean, onClick: () -> Unit, enabled: Boolean = true) {
+internal fun GlassMenuOption(
+    label: String,
+    chosen: Boolean,
+    onClick: () -> Unit,
+    enabled: Boolean = true,
+    /** A small second line under the label. */
+    detail: String? = null,
+) {
     val rowShape = RoundedCornerShape(10.dp)
     val ink = if (chosen) FlasherMint else Frost
     DropdownMenuItem(
-        text = { Text(label, color = ink.copy(alpha = if (enabled) 1f else 0.55f)) },
+        text = {
+            Column {
+                Text(label, color = ink.copy(alpha = if (enabled) 1f else 0.55f))
+                if (detail != null) Text(detail, color = Mist, style = MaterialTheme.typography.labelSmall)
+            }
+        },
         onClick = onClick,
         enabled = enabled,
         modifier = Modifier.padding(horizontal = 5.dp)

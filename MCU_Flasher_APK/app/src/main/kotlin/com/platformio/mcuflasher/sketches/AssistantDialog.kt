@@ -1,5 +1,6 @@
 package com.platformio.mcuflasher.sketches
 
+import android.net.Uri
 import android.text.format.DateUtils
 import androidx.annotation.DrawableRes
 import androidx.compose.animation.animateContentSize
@@ -8,9 +9,13 @@ import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.content.ReceiveContentListener
+import androidx.compose.foundation.content.consume
+import androidx.compose.foundation.content.contentReceiver
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -33,6 +38,8 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.text.input.TextFieldLineLimits
+import androidx.compose.foundation.text.input.TextFieldState
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Checkbox
@@ -44,6 +51,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.layout.onSizeChanged
@@ -53,6 +61,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -80,7 +89,9 @@ import com.mikepenz.markdown.m3.markdownTypography
 import com.mikepenz.markdown.model.markdownAnimations
 import com.mikepenz.markdown.model.rememberMarkdownState
 import com.platformio.mcuflasher.R
+import com.platformio.mcuflasher.assistant.ChatFile
 import com.platformio.mcuflasher.assistant.ChatMessage
+import com.platformio.mcuflasher.assistant.ConversationId
 import com.platformio.mcuflasher.assistant.NimClient
 import com.platformio.mcuflasher.assistant.ReplyPart
 import com.platformio.mcuflasher.assistant.SketchAssistant
@@ -107,6 +118,8 @@ import kotlinx.coroutines.withContext
 @Composable
 internal fun AssistantDialog(model: SketchViewModel, document: SketchDocument, board: SketchBoard?, onDismiss: () -> Unit) {
     var choosingModel by rememberSaveable { mutableStateOf(false) }
+    /** The model list shows only models that read pictures, as the notice beside an attached picture asks. */
+    var forPictures by rememberSaveable { mutableStateOf(false) }
     var showingHistory by rememberSaveable { mutableStateOf(false) }
     var showDisclaimer by rememberSaveable { mutableStateOf(false) }
     var showingEdits by rememberSaveable { mutableStateOf(false) }
@@ -169,8 +182,11 @@ internal fun AssistantDialog(model: SketchViewModel, document: SketchDocument, b
             !model.assistantKeySaved -> KeySetup(model::saveAssistantKey)
             showingEdits -> AiEditList(model, document)
             showingHistory -> ConversationHistory(model, document) { showingHistory = false }
-            choosingModel -> ModelChooser(model) { choosingModel = false }
-            else -> AssistantChat(model, document, board) { choosingModel = true }
+            choosingModel -> ModelChooser(model, forPictures, { forPictures = it }) { choosingModel = false }
+            else -> AssistantChat(model, document, board) { pictures ->
+                forPictures = pictures
+                choosingModel = true
+            }
         }
     }
     // The notice opens as a card over the chat, which keeps its place.
@@ -200,9 +216,14 @@ private fun Disclaimer() {
             style = MaterialTheme.typography.bodySmall,
         )
         Text(
-            "MCU Flasher only sends your question, the sketch's tabs and the board to NVIDIA with your own API key. " +
-                "You use each model under its owner's and NVIDIA's own terms, with your own account.",
+            "MCU Flasher only sends your question, the files you attach, the sketch's tabs and the board to NVIDIA " +
+                "with your own API key. You use each model under its owner's and NVIDIA's own terms, with your own account.",
             style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.SemiBold,
+        )
+        Text(
+            "The values of this sketch's Secret Keys are taken out of the text of attached files. A picture goes as it " +
+                "is, without its place and camera: cover a password in it first.",
+            style = MaterialTheme.typography.bodySmall,
         )
     }
 }
@@ -231,15 +252,25 @@ private fun KeySetup(save: (String) -> Unit) {
 }
 
 @Composable
-private fun ColumnScope.ModelChooser(model: SketchViewModel, done: () -> Unit) {
+private fun ColumnScope.ModelChooser(model: SketchViewModel, forPictures: Boolean, setForPictures: (Boolean) -> Unit, done: () -> Unit) {
     var filter by rememberSaveable { mutableStateOf("") }
-    val shown = remember(model.assistantModels, filter) {
-        model.assistantModels.filter { it.contains(filter.trim(), ignoreCase = true) }
+    val shown = remember(model.assistantModels, filter, forPictures) {
+        model.assistantModels.filter {
+            it.contains(filter.trim(), ignoreCase = true) && (!forPictures || NimClient.readsPictures(it))
+        }
     }
     OutlinedTextField(
         value = filter, onValueChange = { filter = it }, modifier = Modifier.fillMaxWidth(),
         label = { Text("Search NVIDIA's models") }, singleLine = true, colors = glassFieldColors(),
     )
+    Row(
+        Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp))
+            .toggleable(forPictures, role = Role.Checkbox, onValueChange = setForPictures).padding(vertical = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Checkbox(forPictures, onCheckedChange = null, modifier = Modifier.padding(horizontal = 8.dp))
+        Text("Only models that read pictures", style = MaterialTheme.typography.bodyMedium)
+    }
     LazyColumn(Modifier.weight(1f).fillMaxWidth().smokedGlass().selectableGroup()) {
         if (shown.isEmpty() && !model.assistantLoadingModels) {
             item {
@@ -250,7 +281,7 @@ private fun ColumnScope.ModelChooser(model: SketchViewModel, done: () -> Unit) {
             GlassMenuOption(id, id == model.assistantModel, {
                 model.chooseAssistantModel(id)
                 done()
-            })
+            }, detail = if (NimClient.readsPictures(id)) "Reads pictures" else null)
         }
     }
     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -315,6 +346,7 @@ private fun ColumnScope.ConversationHistory(model: SketchViewModel, document: Sk
                         style = MaterialTheme.typography.bodySmall,
                         color = if (current) FlasherMint else MaterialTheme.colorScheme.onSurfaceVariant,
                     )
+                    ConversationIdLine(conversation.id)
                 }
                 IconButton(onClick = { deleting = conversation.id }, enabled = !model.assistantBusy) {
                     Icon(
@@ -349,8 +381,7 @@ private fun ColumnScope.ConversationHistory(model: SketchViewModel, document: Sk
 }
 
 @Composable
-private fun ColumnScope.AssistantChat(model: SketchViewModel, document: SketchDocument, board: SketchBoard?, chooseModel: () -> Unit) {
-    var question by rememberSaveable { mutableStateOf("") }
+private fun ColumnScope.AssistantChat(model: SketchViewModel, document: SketchDocument, board: SketchBoard?, chooseModel: (pictures: Boolean) -> Unit) {
     /** The message the user is going back to, while the card asks. */
     var restoring by rememberSaveable { mutableStateOf<Int?>(null) }
     val messages = document.assistant
@@ -370,7 +401,7 @@ private fun ColumnScope.AssistantChat(model: SketchViewModel, document: SketchDo
     }
     PickerRow(
         R.drawable.ic_glass_ai, "NVIDIA model", model.assistantModel ?: "Choose a model",
-        enabled = !model.assistantBusy, onClick = chooseModel,
+        enabled = !model.assistantBusy, onClick = { chooseModel(false) },
     )
     ThinkingRow(model)
     LazyColumn(
@@ -386,7 +417,9 @@ private fun ColumnScope.AssistantChat(model: SketchViewModel, document: SketchDo
                     "Ask about this sketch or ask for a change. The assistant reads every tab as it is in the editor, " +
                         "unsaved changes included, and the selected board, then edits the tabs directly. Undo in a tab " +
                         "takes a change back, and every AI edit of this sketch is kept under the pencil above. Past " +
-                        "conversations are under the clock. The arrow beside a message you sent goes back to it.",
+                        "conversations are under the clock. The arrow beside a message you sent goes back to it. The " +
+                        "paper clip attaches files and pictures. To continue another conversation here, write its ID, " +
+                        "such as ${ConversationId.PREFIX}…, in your message.",
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     style = MaterialTheme.typography.bodyMedium,
                 )
@@ -415,10 +448,11 @@ private fun ColumnScope.AssistantChat(model: SketchViewModel, document: SketchDo
             } else Modifier
             Box(growth) { when (message.role) {
                 "user" -> UserMessage(
-                    message.content,
+                    message, { model.chatFile(document, it) },
                     restore = if (model.assistantBusy) null else ({ restoring = index }),
                 )
                 SketchAssistant.SUMMARY_ROLE -> SummaryMarker(message.content)
+                SketchAssistant.CONTINUED_ROLE -> ContinuedMarker(message.note.orEmpty(), message.content)
                 else -> AssistantMessage(
                     message,
                     streaming = model.assistantBusy && index == messages.lastIndex,
@@ -440,7 +474,7 @@ private fun ColumnScope.AssistantChat(model: SketchViewModel, document: SketchDo
                 GlassButton(
                     "Go back",
                     {
-                        model.restoreConversation(document, index, takeBack && edits > 0)?.let { question = it }
+                        model.restoreConversation(document, index, takeBack && edits > 0)
                         restoring = null
                     },
                     enabled = !model.assistantBusy, primary = true, compact = true,
@@ -451,7 +485,7 @@ private fun ColumnScope.AssistantChat(model: SketchViewModel, document: SketchDo
                 buildString {
                     append("This message")
                     if (later > 0) append(if (later == 1) " and the 1 message after it" else " and the $later messages after it")
-                    append(" leave the conversation. Your message goes back into the box so you can change it and send it again.")
+                    append(" leave the conversation. Your message and its files go back into the box so you can change it and send it again.")
                 },
                 style = MaterialTheme.typography.bodyMedium,
             )
@@ -477,12 +511,16 @@ private fun ColumnScope.AssistantChat(model: SketchViewModel, document: SketchDo
             }
         }
     }
+    document.conversationId?.takeIf { messages.isNotEmpty() }?.let { ConversationIdLine(it) }
     ContextMeter(document)
+    AttachedRow(document, model.assistantModel, { model.detachFile(document, it) }, { chooseModel(true) })
+    val written by remember(document) { derivedStateOf { document.question.text.isNotBlank() } }
     Composer(
-        question, { question = it },
+        document.question,
         busy = model.assistantBusy,
-        canSend = question.isNotBlank() && model.assistantModel != null,
-        send = { if (model.askAssistant(document, board?.let { "${it.title} (${it.fqbn})" }, question)) question = "" },
+        canSend = (written || document.attached.isNotEmpty()) && document.attaching == 0 && model.assistantModel != null,
+        attach = { uris, source -> model.attachFiles(document, uris, source) },
+        send = { model.askAssistant(document, board?.let { "${it.title} (${it.fqbn})" }) },
         stop = model::stopAssistant,
     )
 }
@@ -510,30 +548,43 @@ private fun ContextMeter(document: SketchDocument) {
 }
 
 /**
- * The message box: one compact line that grows with the text up to five lines and then scrolls, with a round
- * Send (or Stop) button inside its rim.
+ * The message box: one compact line that grows with the text up to five lines and then scrolls, with the paper clip at
+ * its left and a round Send (or Stop) button inside its rim. A picture pasted into the text, from the clipboard or the
+ * keyboard, is attached.
  */
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun Composer(text: String, onText: (String) -> Unit, busy: Boolean, canSend: Boolean, send: () -> Unit, stop: () -> Unit) {
+private fun Composer(
+    text: TextFieldState, busy: Boolean, canSend: Boolean, attach: (List<Uri>, Any?) -> Unit, send: () -> Unit, stop: () -> Unit,
+) {
     val shape = RoundedCornerShape(20.dp)
     val style = MaterialTheme.typography.bodyMedium
+    val currentAttach by rememberUpdatedState(attach)
+    val paste = remember {
+        ReceiveContentListener { content ->
+            val files = content.clipEntry.clipData.fileUris()
+            if (files.isEmpty()) content else {
+                currentAttach(files, content)
+                // Any text that came along still goes into the box.
+                content.consume { it.uri in files }
+            }
+        }
+    }
     Row(
-        Modifier.fillMaxWidth().smokedGlass(shape).border(1.dp, FlasherMint.copy(alpha = 0.35f), shape)
-            .padding(start = 14.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
+        Modifier.fillMaxWidth().smokedGlass(shape).border(1.dp, FlasherMint.copy(alpha = 0.35f), shape).padding(4.dp),
         verticalAlignment = Alignment.Bottom,
     ) {
+        AttachButton(enabled = !busy) { attach(it, null) }
         BasicTextField(
-            value = text,
-            onValueChange = onText,
-            modifier = Modifier.weight(1f).padding(top = 9.dp, bottom = 9.dp, end = 8.dp),
+            state = text,
+            modifier = Modifier.weight(1f).contentReceiver(paste).padding(top = 9.dp, bottom = 9.dp, end = 8.dp),
             textStyle = style.copy(color = MaterialTheme.colorScheme.onSurface),
             cursorBrush = SolidColor(FlasherMint),
-            minLines = 1,
-            maxLines = 5,
+            lineLimits = TextFieldLineLimits.MultiLine(minHeightInLines = 1, maxHeightInLines = 5),
             keyboardOptions = KeyboardOptions(imeAction = ImeAction.Default),
-            decorationBox = { field ->
+            decorator = { field ->
                 Box {
-                    if (text.isEmpty()) {
+                    if (text.text.isEmpty()) {
                         Text(
                             "Ask, or describe a change to make", style = style,
                             color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis,
@@ -640,7 +691,7 @@ private fun PickerRow(@DrawableRes icon: Int, label: String, value: String, enab
 }
 
 @Composable
-private fun UserMessage(text: String, restore: (() -> Unit)?) {
+private fun UserMessage(message: ChatMessage, read: suspend (ChatFile) -> ByteArray?, restore: (() -> Unit)?) {
     Row(
         Modifier.fillMaxWidth().padding(start = if (restore == null) 40.dp else 0.dp),
         horizontalArrangement = Arrangement.spacedBy(2.dp, Alignment.End),
@@ -655,12 +706,17 @@ private fun UserMessage(text: String, restore: (() -> Unit)?) {
                 )
             }
         }
-        SelectionContainer(Modifier.weight(1f, fill = false)) {
-            Text(
-                text,
-                Modifier.background(FlasherMint.copy(alpha = 0.14f), RoundedCornerShape(14.dp)).padding(horizontal = 12.dp, vertical = 8.dp),
-                style = MaterialTheme.typography.bodyMedium,
-            )
+        Column(
+            Modifier.weight(1f, fill = false), horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            SelectionContainer {
+                Text(
+                    message.content,
+                    Modifier.background(FlasherMint.copy(alpha = 0.14f), RoundedCornerShape(14.dp)).padding(horizontal = 12.dp, vertical = 8.dp),
+                    style = MaterialTheme.typography.bodyMedium,
+                )
+            }
+            if (message.files.isNotEmpty()) SentFiles(message.files, read)
         }
     }
 }
@@ -668,20 +724,26 @@ private fun UserMessage(text: String, restore: (() -> Unit)?) {
 /** Where a compaction folded the earlier messages into a summary, which opens on a tap. */
 @Composable
 private fun SummaryMarker(summary: String) {
-    var open by rememberSaveable(summary) { mutableStateOf(false) }
+    FoldedNote(
+        "The messages above were summarised to keep the conversation under " +
+            "${SketchAssistant.COMPACT_AT_TOKENS / 1000}k tokens. ",
+        "summary",
+    ) { ChatMarkdown(summary) }
+}
+
+/** A note of the app's own in the chat; a tap opens [content], which [what] names. */
+@Composable
+internal fun FoldedNote(label: String, what: String, content: @Composable () -> Unit) {
+    var open by rememberSaveable(label) { mutableStateOf(false) }
     Column(
         Modifier.fillMaxWidth().smokedGlass(RoundedCornerShape(12.dp))
-            .clickable(role = Role.Button, onClickLabel = if (open) "Hide the summary" else "Show the summary") { open = !open }
+            .clickable(role = Role.Button, onClickLabel = if (open) "Hide $what" else "Show $what") { open = !open }
             .padding(10.dp)
             .animateContentSize(),
         verticalArrangement = Arrangement.spacedBy(6.dp),
     ) {
-        Text(
-            "The messages above were summarised to keep the conversation under " +
-                "${SketchAssistant.COMPACT_AT_TOKENS / 1000}k tokens. ${if (open) "Hide" else "Show"} summary",
-            style = MaterialTheme.typography.labelMedium, color = FlasherMint,
-        )
-        if (open) ChatMarkdown(summary)
+        Text(label + "${if (open) "Hide" else "Show"} $what", style = MaterialTheme.typography.labelMedium, color = FlasherMint)
+        if (open) content()
     }
 }
 

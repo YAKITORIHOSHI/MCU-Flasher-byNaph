@@ -1,7 +1,12 @@
 package com.platformio.mcuflasher.sketches
 
 import android.app.Application
+import android.net.Uri
+import android.util.Base64
 import android.util.Patterns
+import androidx.compose.foundation.text.input.TextFieldState
+import androidx.compose.foundation.text.input.clearText
+import androidx.compose.foundation.text.input.setTextAndPlaceCursorAtEnd
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateListOf
@@ -27,12 +32,18 @@ import com.platformio.mcuflasher.assistant.AiEditHistory
 import com.platformio.mcuflasher.assistant.AiFileChange
 import com.platformio.mcuflasher.assistant.AiRevert
 import com.platformio.mcuflasher.assistant.AssistantHistory
+import com.platformio.mcuflasher.assistant.AttachedFile
+import com.platformio.mcuflasher.assistant.ChatFile
+import com.platformio.mcuflasher.assistant.ChatFileReader
+import com.platformio.mcuflasher.assistant.ChatFiles
 import com.platformio.mcuflasher.assistant.RevertMode
 import com.platformio.mcuflasher.assistant.RevertPlan
 import com.platformio.mcuflasher.assistant.AssistantSettings
+import com.platformio.mcuflasher.assistant.ConversationId
 import com.platformio.mcuflasher.assistant.ConversationInfo
 import com.platformio.mcuflasher.assistant.ChatMessage
 import com.platformio.mcuflasher.assistant.NimClient
+import com.platformio.mcuflasher.assistant.PicturesRefused
 import com.platformio.mcuflasher.assistant.SketchAssistant
 import com.platformio.mcuflasher.assistant.Thinking
 import com.platformio.mcuflasher.compiler.SECRET_KEYS_HEADER
@@ -50,8 +61,11 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 
 /** One file of an open sketch: its tab in the editor. */
@@ -182,6 +196,11 @@ internal class SketchDocument(stored: StoredSketch, val buildFolder: File) {
      * redrew every message on screen, which made long conversations lag while a reply came in.
      */
     var streamingReply by mutableStateOf<String?>(null)
+    /** The message box: its text and its attached files stay while the assistant's window is closed. */
+    val question = TextFieldState()
+    val attached = mutableStateListOf<AttachedFile>()
+    /** How many picked or pasted files are still being read. */
+    var attaching by mutableIntStateOf(0)
 
     /** The Cloud sketch this one is linked to; [cloudLinkRead] once the Files & Cloud card has read it. */
     var cloudLink by mutableStateOf<CloudLinkState?>(null)
@@ -191,6 +210,8 @@ internal class SketchDocument(stored: StoredSketch, val buildFolder: File) {
     fun reopened(stored: StoredSketch, buildFolder: File, link: CloudLinkState?) = SketchDocument(stored, buildFolder).also {
         it.assistant.addAll(assistant)
         it.conversationId = conversationId
+        it.question.setTextAndPlaceCursorAtEnd(question.text.toString())
+        it.attached.addAll(attached)
         it.cloudLink = link
         it.cloudLinkRead = true
     }
@@ -660,10 +681,7 @@ internal class SketchViewModel(application: Application) : AndroidViewModel(appl
         viewModelScope.launch {
             val stores = withContext(Dispatchers.IO) {
                 try {
-                    listOf(
-                        active.secretKeys.values(SecretKeyStore.Scope.LOCAL, active.store.localSecretsFile(document.name)),
-                        active.secretKeys.values(SecretKeyStore.Scope.GLOBAL, null),
-                    )
+                    active.keysOf(document)
                 } catch (failure: CancellationException) {
                     throw failure
                 } catch (_: Exception) {
@@ -673,6 +691,11 @@ internal class SketchViewModel(application: Application) : AndroidViewModel(appl
             document.secrets = stores
         }
     }
+
+    private fun SketchSession.keysOf(document: SketchDocument): List<Map<String, SecretValue>> = listOf(
+        secretKeys.values(SecretKeyStore.Scope.LOCAL, store.localSecretsFile(document.name)),
+        secretKeys.values(SecretKeyStore.Scope.GLOBAL, null),
+    )
 
     /** The Secret Keys window for [document], or for Global and Cloud Keys alone when no sketch is open. */
     fun secretKeys(document: SketchDocument?, scope: CoroutineScope): SecretKeysController? {
@@ -869,138 +892,277 @@ internal class SketchViewModel(application: Application) : AndroidViewModel(appl
         assistantSettings.setThinking(model, level)
     }
 
-    /** Sends [question] with every tab's current text and the board; the reply streams into the chat. */
-    fun askAssistant(document: SketchDocument, board: String?, question: String): Boolean {
+    private val fileReader = ChatFileReader(application.contentResolver, application.cacheDir)
+    /** Reads one batch of files at a time, so the limits count every file before it. */
+    private val attachOrder = Mutex()
+    /** What gives the right to read a pasted picture, which ends when nothing holds it any more. */
+    private val pasted = mutableSetOf<Any>()
+
+    /**
+     * Adds the files at [uris], picked or pasted, to the message box: at most [ChatFiles.MAX_FILES], together below
+     * 50 MB. [source] is what a paste brought them in, held until they are read.
+     */
+    fun attachFiles(document: SketchDocument, uris: List<Uri>, source: Any? = null) {
+        val active = session ?: return
+        if (uris.isEmpty()) return
+        document.attaching += uris.size
+        source?.let { pasted += it }
+        viewModelScope.launch {
+            var waiting = uris.size
+            val problems = mutableListOf<String>()
+            try {
+                attachOrder.withLock {
+                    val secrets = withContext(Dispatchers.IO) { active.textSecrets(document) }
+                    for (uri in uris) {
+                        if (document.attached.size >= ChatFiles.MAX_FILES) {
+                            problems += "A message takes ${ChatFiles.MAX_FILES} files at most, so $waiting of them stayed out."
+                            break
+                        }
+                        val room = ChatFiles.MAX_TOTAL_BYTES - document.attached.sumOf { it.file.bytes }
+                        val textRoom = ChatFiles.MESSAGE_TEXT_CHARS - document.attached.sumOf { it.file.chars }
+                        try {
+                            document.attached += withContext(Dispatchers.IO) { fileReader.read(uri, room, textRoom, secrets) }
+                        } catch (failure: IOException) {
+                            problems += failure.message ?: "A file could not be read."
+                        }
+                        waiting--
+                        document.attaching--
+                    }
+                }
+            } finally {
+                document.attaching -= waiting
+                source?.let { pasted -= it }
+            }
+            // A reply that is coming in meanwhile keeps its own status.
+            if (problems.isNotEmpty() || !assistantBusy) {
+                assistantFailed = problems.isNotEmpty()
+                assistantStatus = problems.distinct().joinToString(" ").ifEmpty { null }
+            }
+        }
+    }
+
+    /** The Secret Keys whose values a file must not carry to an AI provider: names with their values, texts and long values only. */
+    private fun SketchSession.textSecrets(document: SketchDocument): List<Pair<String, String>> =
+        (runCatching { keysOf(document) }.getOrNull() ?: document.secrets).flatMap { it.entries }
+            .filter { (_, secret) -> secret.type in TEXT_SECRETS || secret.value.length >= 8 }
+            .map { (name, secret) -> name to secret.value }
+
+    fun detachFile(document: SketchDocument, file: AttachedFile) {
+        document.attached.remove(file)
+    }
+
+    /** The kept contents of a file attached in the open conversation, for its picture in the chat. */
+    suspend fun chatFile(document: SketchDocument, file: ChatFile): ByteArray? {
+        val uid = session?.uid ?: return null
+        val id = document.conversationId ?: return null
+        return withContext(Dispatchers.IO) { assistantHistory.file(uid, document.name.stem, id, file.id) }
+    }
+
+    /**
+     * The message [text] and [attached] make, and after it one message for each other conversation whose ID it names,
+     * which carries that conversation on here. Throws an IOException that says why when one is not on this phone.
+     */
+    private fun newMessages(uid: String, sketch: String, id: String, text: String, attached: List<AttachedFile>): List<ChatMessage> {
+        val continued = ConversationId.mentioned(text).filter { it != ConversationId.of(id) }.map { shown ->
+            val found = assistantHistory.find(uid, shown)
+                ?: throw IOException("No conversation with the ID $shown is on this phone for this account. Check the ID, or take it out to send.")
+            SketchAssistant.continuing(shown, found.conversation) { file -> found.file(file.id)?.decodeToString() }
+        }
+        attached.forEach { assistantHistory.putFile(uid, sketch, id, it) }
+        val words = text.ifEmpty { if (attached.size == 1) "Look at the attached file." else "Look at the attached files." }
+        return listOf(ChatMessage("user", words, files = attached.map { it.file })) + continued
+    }
+
+    /**
+     * Sends the message box, its text and files, with every tab's current text and the board; the reply streams into
+     * the chat. A message that cannot go stays in the box, and the status says why.
+     */
+    fun askAssistant(document: SketchDocument, board: String?) {
         val key = assistantSettings.apiKey()
         val model = assistantModel
         val thinking = assistantThinking
-        if (assistantBusy || question.isBlank() || key == null || model == null) return false
-        if (document.conversationId == null) document.conversationId = assistantHistory.newId()
-        document.assistant += ChatMessage("user", question.trim())
+        val uid = session?.uid
+        val question = document.question.text.toString().trim()
+        val attached = document.attached.toList()
+        if (assistantBusy || document.attaching > 0 || key == null || model == null || uid == null) return
+        if (question.isEmpty() && attached.isEmpty()) return
+        val sketch = document.name.stem
+        val conversation = document.conversationId ?: assistantHistory.newId()
         assistantBusy = true
         assistantFailed = false
+        assistantStatus = null
+        assistantJob = viewModelScope.launch {
+            var sent = false
+            try {
+                val added = withContext(Dispatchers.IO) { newMessages(uid, sketch, conversation, question, attached) }
+                document.conversationId = conversation
+                // A conversation named again takes its newest messages along, in place of the earlier copy.
+                val again = added.filter { it.role == SketchAssistant.CONTINUED_ROLE }.map { it.note?.substringBefore(' ') }
+                document.assistant.removeAll { it.role == SketchAssistant.CONTINUED_ROLE && it.note?.substringBefore(' ') in again }
+                document.assistant += added
+                document.question.clearText()
+                document.attached.removeAll(attached)
+                sent = true
+            } catch (failure: IOException) {
+                assistantFailed = true
+                assistantStatus = failure.message ?: "The message could not be sent."
+            } finally {
+                if (!sent) assistantBusy = false
+            }
+            if (sent) reply(document, board, question, NimClient(key), model, thinking, uid)
+        }
+    }
+
+    /** Streams [model]'s reply to the conversation's newest message, and does what the reply asks for. */
+    private suspend fun reply(
+        document: SketchDocument, board: String?, question: String, client: NimClient, model: String, thinking: Thinking, uid: String,
+    ) = coroutineScope {
         val work = getApplication<com.platformio.mcuflasher.FlasherApplication>().work
         work.aiStarted(document.name.stem)
-        assistantJob = viewModelScope.launch {
-            val client = NimClient(key)
-            val controller = getApplication<com.platformio.mcuflasher.FlasherApplication>().controller
+        val controller = getApplication<com.platformio.mcuflasher.FlasherApplication>().controller
+        val sketch = document.name.stem
+        val conversation = document.conversationId.orEmpty()
+        fun read(file: ChatFile) = assistantHistory.file(uid, sketch, conversation, file.id)
+        var reply = -1
+        val text = StringBuilder()
+        try {
             // The board's Flavour menus for this sketch, so the assistant can change them when asked.
             val source = document.buildSource()
             val flavour = withContext(Dispatchers.IO) { controller.flavourForAssistant(source) }
             fun system() = SketchAssistant.systemPrompt(
                 document.mainName, board, document.file.name, document.files.map { it.name to it.source }, skills,
                 SketchAssistant.summary(document.assistant), document.cSketch, document.plcSketch, flavour, document.pythonSketch,
+                SketchAssistant.continued(document.assistant), document.assistant.any { it.files.isNotEmpty() },
             )
-            var reply = -1
-            val text = StringBuilder()
-            try {
-                if (SketchAssistant.needsCompaction(system(), document.assistant)) compact(client, model, document)
-                val messages = SketchAssistant.conversation(system(), document.assistant.toList())
-                assistantStatus = "Waiting for $model…"
-                document.assistant += ChatMessage("assistant", "")
-                reply = document.assistant.lastIndex
-                // The model streams a few characters at a time; redrawing the chat for each piece kept the bubble
-                // resizing dozens of times a second. The chat now takes the text at most every STREAM_FRAME_MS.
-                var shownAt = 0L
-                suspend fun show(piece: String) {
-                    text.append(piece)
-                    val now = System.nanoTime() / 1_000_000
-                    if (now - shownAt < STREAM_FRAME_MS) return
-                    shownAt = now
-                    val shown = text.toString()
-                    withContext(Dispatchers.Main) {
-                        document.streamingReply = shown
-                        assistantStatus = if (SketchAssistant.stillThinking(shown)) "$model is thinking…" else null
-                    }
-                }
-                var finish = client.chat(model, messages, thinking) { show(it) }
-                // A reply that runs out of output tokens goes on by itself, so a long thought or a half-written edit
-                // never waits for the user to send "Continue".
-                var continued = 0
-                while (finish == "length" && continued < SketchAssistant.MAX_CONTINUATIONS) {
-                    continued++
-                    val partial = SketchAssistant.visible(text.toString())
-                    val request = if (partial.isBlank()) {
-                        messages.dropLast(1) + messages.last().let {
-                            it.copy(content = it.content + "\n\n" + SketchAssistant.ANSWER_NOW_NOTE)
-                        }
-                    } else {
-                        messages + ChatMessage("assistant", partial) + ChatMessage("user", SketchAssistant.CONTINUE_PROMPT)
-                    }
-                    assistantStatus = "$model is continuing its reply…"
-                    finish = client.chat(model, request, thinking) { show(it) }
-                }
-                val answer = text.toString()
-                document.assistant[reply] = ChatMessage("assistant", answer)
-                document.streamingReply = null
-                assistantStatus = null
-                if (SketchAssistant.visible(answer).isBlank()) {
-                    assistantFailed = true
-                    assistantStatus = "$model sent no answer. Send again or choose another model."
-                } else if (SketchAssistant.changesFiles(answer)) {
-                    // The user asked for edits in the editor, so a finished reply applies them; each tab's Undo reverts.
-                    applyAssistantEdits(document, reply)
-                }
-                // Libraries install only when the user's own question asked for one.
-                val libraries = SketchAssistant.libraryRequests(answer, question)
-                if (libraries.isNotEmpty()) {
-                    assistantStatus = "Installing ${libraries.joinToString()}…"
-                    val result = getApplication<com.platformio.mcuflasher.FlasherApplication>().controller
-                        .installLibrariesFor(libraries)
-                    document.assistant.getOrNull(reply)?.let { message ->
-                        document.assistant[reply] = message.copy(note = listOfNotNull(message.note, result).joinToString(" "))
-                    }
-                    assistantStatus = result
-                }
-                // The Flavour changes only when the user's own question was about the board's options.
-                SketchAssistant.flavourRequest(answer, question)?.let { request ->
-                    assistantStatus = "Changing the Flavour…"
-                    val result = withContext(Dispatchers.IO) { controller.applyFlavourRequest(document.buildSource(), request) }
-                    document.assistant.getOrNull(reply)?.let { message ->
-                        document.assistant[reply] = message.copy(note = listOfNotNull(message.note, result).joinToString(" "))
-                    }
-                    assistantStatus = result
-                }
-                SketchAssistant.unfinishedFile(answer)?.let { file ->
-                    assistantFailed = true
-                    assistantStatus = "The reply stopped before its change to $file was complete. Send Continue to finish it."
-                }
-            } catch (cancelled: CancellationException) {
-                assistantStatus = "Stopped."
-                throw cancelled
-            } catch (failure: Exception) {
-                // Stop closes the connection, so a stopped read ends in an IOException: not a failure.
-                assistantFailed = isActive
-                assistantStatus = if (isActive) failure.message ?: "Could not reach NVIDIA." else "Stopped."
-            } finally {
-                // A stopped or failed reply keeps every piece that arrived, including the last unshown ones.
-                if (reply >= 0) document.assistant.getOrNull(reply)?.let {
-                    if (it.role == "assistant" && !it.applied && it.content.length < text.length) {
-                        document.assistant[reply] = ChatMessage("assistant", text.toString())
-                    }
-                }
-                document.streamingReply = null
-                document.assistant.getOrNull(reply)?.let {
-                    if (it.role == "assistant" && SketchAssistant.visible(it.content).isBlank() && SketchAssistant.thoughts(it.content) == null) {
-                        document.assistant.removeAt(reply)
-                    }
-                }
-                assistantBusy = false
-                // In another app, the user hears how the reply ended.
-                work.aiFinished(document.name.stem, assistantFailed, assistantStatus, SketchAssistant.changesFiles(text.toString()))
-                saveConversation(document)
+            if (SketchAssistant.needsCompaction(system(), document.assistant)) compact(client, model, document, ::read)
+            val turns = SketchAssistant.conversation(system(), document.assistant.toList())
+            // A model that is not known to see pictures gets those of this question only, in case it does.
+            var pictures = SketchAssistant.pictures(turns, NimClient.readsPictures(model))
+            suspend fun withFiles() = withContext(Dispatchers.IO) {
+                turns.map { turn -> SketchAssistant.withFiles(turn, pictures, { Base64.encodeToString(it, Base64.NO_WRAP) }, ::read) }
             }
+            var messages = withFiles()
+            var picturesNote: String? = null
+            assistantStatus = "Waiting for $model…"
+            document.assistant += ChatMessage("assistant", "")
+            reply = document.assistant.lastIndex
+            // The model streams a few characters at a time; redrawing the chat for each piece kept the bubble
+            // resizing dozens of times a second. The chat now takes the text at most every STREAM_FRAME_MS.
+            var shownAt = 0L
+            suspend fun show(piece: String) {
+                text.append(piece)
+                val now = System.nanoTime() / 1_000_000
+                if (now - shownAt < STREAM_FRAME_MS) return
+                shownAt = now
+                val shown = text.toString()
+                withContext(Dispatchers.Main) {
+                    document.streamingReply = shown
+                    assistantStatus = if (SketchAssistant.stillThinking(shown)) "$model is thinking…" else null
+                }
+            }
+            var finish: String?
+            while (true) {
+                try {
+                    finish = client.chat(model, messages, thinking) { show(it) }
+                    break
+                } catch (refused: PicturesRefused) {
+                    // The question still gets its answer, and the note says what the model did not see.
+                    val missed = if (pictures.size == 1) "the picture, so it answered without it" else "the pictures, so it answered without them"
+                    pictures = pictures.take(refused.most)
+                    picturesNote = if (pictures.isEmpty()) {
+                        "$model did not take $missed. Choose a model marked Reads pictures, then ask again."
+                    } else "$model took only ${pictures.size} of the pictures, the newest."
+                    messages = withFiles()
+                }
+            }
+            // A reply that runs out of output tokens goes on by itself, so a long thought or a half-written edit
+            // never waits for the user to send "Continue".
+            var continued = 0
+            while (finish == "length" && continued < SketchAssistant.MAX_CONTINUATIONS) {
+                continued++
+                val partial = SketchAssistant.visible(text.toString())
+                val request = if (partial.isBlank()) {
+                    messages.dropLast(1) + messages.last().let {
+                        it.copy(content = it.content + "\n\n" + SketchAssistant.ANSWER_NOW_NOTE)
+                    }
+                } else {
+                    messages + ChatMessage("assistant", partial) + ChatMessage("user", SketchAssistant.CONTINUE_PROMPT)
+                }
+                assistantStatus = "$model is continuing its reply…"
+                finish = client.chat(model, request, thinking) { show(it) }
+            }
+            val answer = text.toString()
+            document.assistant[reply] = ChatMessage("assistant", answer, note = picturesNote)
+            document.streamingReply = null
+            assistantStatus = null
+            if (SketchAssistant.visible(answer).isBlank()) {
+                assistantFailed = true
+                assistantStatus = "$model sent no answer. Send again or choose another model."
+            } else if (SketchAssistant.changesFiles(answer)) {
+                // The user asked for edits in the editor, so a finished reply applies them; each tab's Undo reverts.
+                applyAssistantEdits(document, reply)
+            }
+            // Libraries install only when the user's own question asked for one.
+            val libraries = SketchAssistant.libraryRequests(answer, question)
+            if (libraries.isNotEmpty()) {
+                assistantStatus = "Installing ${libraries.joinToString()}…"
+                val result = getApplication<com.platformio.mcuflasher.FlasherApplication>().controller
+                    .installLibrariesFor(libraries)
+                document.assistant.getOrNull(reply)?.let { message ->
+                    document.assistant[reply] = message.copy(note = listOfNotNull(message.note, result).joinToString(" "))
+                }
+                assistantStatus = result
+            }
+            // The Flavour changes only when the user's own question was about the board's options.
+            SketchAssistant.flavourRequest(answer, question)?.let { request ->
+                assistantStatus = "Changing the Flavour…"
+                val result = withContext(Dispatchers.IO) { controller.applyFlavourRequest(document.buildSource(), request) }
+                document.assistant.getOrNull(reply)?.let { message ->
+                    document.assistant[reply] = message.copy(note = listOfNotNull(message.note, result).joinToString(" "))
+                }
+                assistantStatus = result
+            }
+            SketchAssistant.unfinishedFile(answer)?.let { file ->
+                assistantFailed = true
+                assistantStatus = "The reply stopped before its change to $file was complete. Send Continue to finish it."
+            }
+        } catch (cancelled: CancellationException) {
+            assistantStatus = "Stopped."
+            throw cancelled
+        } catch (failure: Exception) {
+            // Stop closes the connection, so a stopped read ends in an IOException: not a failure.
+            assistantFailed = isActive
+            assistantStatus = if (isActive) failure.message ?: "Could not reach NVIDIA." else "Stopped."
+        } finally {
+            // A stopped or failed reply keeps every piece that arrived, including the last unshown ones.
+            if (reply >= 0) document.assistant.getOrNull(reply)?.let {
+                if (it.role == "assistant" && !it.applied && it.content.length < text.length) {
+                    document.assistant[reply] = ChatMessage("assistant", text.toString())
+                }
+            }
+            document.streamingReply = null
+            document.assistant.getOrNull(reply)?.let {
+                if (it.role == "assistant" && SketchAssistant.visible(it.content).isBlank() && SketchAssistant.thoughts(it.content) == null) {
+                    document.assistant.removeAt(reply)
+                }
+            }
+            assistantBusy = false
+            // In another app, the user hears how the reply ended.
+            work.aiFinished(document.name.stem, assistantFailed, assistantStatus, SketchAssistant.changesFiles(text.toString()))
+            saveConversation(document)
         }
-        return true
     }
 
     /**
      * Folds everything but the newest messages into a summary written by [model], once the conversation reaches
      * [SketchAssistant.COMPACT_AT_TOKENS]. The summary stays in the chat as a marker and rides in the system prompt.
      */
-    private suspend fun compact(client: NimClient, model: String, document: SketchDocument) {
+    private suspend fun compact(client: NimClient, model: String, document: SketchDocument, read: (ChatFile) -> ByteArray?) {
         assistantStatus = "Compacting the conversation…"
-        val request = SketchAssistant.compactionRequest(document.assistant.toList())
+        val history = document.assistant.toList()
+        val request = withContext(Dispatchers.IO) {
+            SketchAssistant.compactionRequest(history) { file -> read(file)?.decodeToString() }
+        }
         val cut = SketchAssistant.compactionCut(document.assistant)
         val summary = StringBuilder()
         client.chat(model, request, Thinking.DEFAULT) { summary.append(it) }
@@ -1126,7 +1288,7 @@ internal class SketchViewModel(application: Application) : AndroidViewModel(appl
                 append(plan.problems.joinToString(" "))
             }
         }.ifEmpty { "Nothing to apply." }
-        document.assistant[index] = message.copy(applied = true, note = note)
+        document.assistant[index] = message.copy(applied = true, note = listOfNotNull(message.note, note).joinToString(" "))
         if (plan.problems.isNotEmpty()) {
             assistantFailed = true
             assistantStatus = "Some changes did not apply. Ask the assistant to try again."
@@ -1223,12 +1385,17 @@ internal class SketchViewModel(application: Application) : AndroidViewModel(appl
 
     /**
      * Goes back to message [index] of the open conversation: it and every message after it leave the chat, and its
-     * text is returned for the message box. With [takeBackEdits], the AI edits those replies made are reverted too,
-     * as "Go back to before it" in AI edits does.
+     * text and files go back into the message box. With [takeBackEdits], the AI edits those replies made are reverted
+     * too, as "Go back to before it" in AI edits does.
      */
-    fun restoreConversation(document: SketchDocument, index: Int, takeBackEdits: Boolean): String? {
-        if (assistantBusy) return null
-        val message = document.assistant.getOrNull(index)?.takeIf { it.role == "user" } ?: return null
+    fun restoreConversation(document: SketchDocument, index: Int, takeBackEdits: Boolean) {
+        if (assistantBusy) return
+        val message = document.assistant.getOrNull(index)?.takeIf { it.role == "user" } ?: return
+        document.question.setTextAndPlaceCursorAtEnd(message.content)
+        document.attached.clear()
+        viewModelScope.launch {
+            message.files.forEach { file -> chatFile(document, file)?.let { document.attached += AttachedFile(file, it) } }
+        }
         val removed = document.assistant.drop(index)
         val replies = removed.filter { it.role == "assistant" && it.applied }.map { AiEditHistory.replyKey(it.content) }.toSet()
         val conversation = document.conversationId
@@ -1252,7 +1419,6 @@ internal class SketchViewModel(application: Application) : AndroidViewModel(appl
                 applyAiRevert(document, plan)
             }
         }
-        return message.content
     }
 
     override fun onCleared() {
@@ -1260,6 +1426,9 @@ internal class SketchViewModel(application: Application) : AndroidViewModel(appl
         auth.removeAuthStateListener(authListener)
     }
 }
+
+/** The Secret Key types that hold text, such as a password; a short number of another type could be any value in a log. */
+private val TEXT_SECRETS = setOf("const char*", "char[]", "String", "std::string", "py:str", "py:bytes", "py:bytearray")
 
 /** The phone versions of MCU Flasher's sketch skills, sent to the assistant with every question. */
 private const val SKILLS = "assistant/guides"

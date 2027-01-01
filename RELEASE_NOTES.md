@@ -686,6 +686,9 @@ them, see the [README](README.md).
   each sketch keeps its compiled firmware until it changes, and Clean removes
   it. The screen stays on while the app works. Cloud sketches are shared with
   the desktop app, and the AI assistant uses NVIDIA NIM with your own key.
+  Every AI conversation has an ID such as `mc-flshr-AI-7K2QX9B4M1ZT8WRA`: naming
+  it in another conversation continues it there. A message takes up to 10 files,
+  together under 50 MB (code, logs, PDFs and pictures), and pasted images.
   New Sketch offers Arduino C (`.c`), Arduino C++ (`.ino`), PLC (`.S`, AVR
   boards) and MicroPython (`main.py`, ESP32 and ESP8266 boards). A MicroPython
   sketch uploads over USB: a board without MicroPython gets its firmware first,

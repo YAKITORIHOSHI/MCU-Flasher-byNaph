@@ -122,6 +122,22 @@ support for a combination only after its physical milestones pass.
   Manager name or one of its headers, `LibraryCatalog.release`) is installed through
   `FlashController.installLibrariesFor`, refused while a build runs, with close names suggested
   (`searchArduinoLibraries`); the result is the reply's note. An install that can't start says so instead of repeating the last install's message.
+- AI conversation IDs (`assistant/ConversationId.kt`): a conversation is saved under `mc-flshr-AI-` and 16 random capital letters and
+  digits, `<id>.json`. One from before January 2027 keeps its file name (its AI edits name it) and shows an ID worked out from that
+  name (`ConversationId.of`), always the same. `askAssistant` looks for IDs in the user's text (any case) and finds each in every
+  sketch of the account (`AssistantHistory.find`); an unknown one keeps the message in the box and says so. What the named
+  conversation holds (summary, newest messages, text of its files, 240,000 characters at most: `SketchAssistant.continuing`) goes
+  into the chat right after the user's message as a `CONTINUED_ROLE` message, which rides in the system prompt like a summary and is
+  folded into the next compaction. Its own pictures do not come along.
+- AI attachments (`assistant/ChatFiles.kt`, `ChatFileReader.kt`, `PdfText.kt`, `sketches/ChatFileViews.kt`): at most 10 files and
+  under 50 MB together per message, from the document picker, the photo picker, the clipboard or a paste into the message box
+  (`contentReceiver`, which needs the `TextFieldState` text field). Only what the model gets is kept, in `<conversation>.files/` beside
+  the conversation: a picture as an upright JPEG of at most 1568 px and 134 KB without EXIF, or text (UTF-8, UTF-16,
+  Windows-1252; PDF through the app's own reader, which refuses protected files and scans), 120,000 characters a file and 240,000 a
+  message. `ChatFiles.hideSecrets` puts the key's name in place of every Local and Global Secret Key value found in a text.
+  `NimClient.readsPictures` knows picture models by name, because NVIDIA's list does not say: add new families there. A model that
+  refuses pictures (`PicturesRefused`) is asked again with as many as it says it takes, or none, and the reply's note says so. To
+  check the PDF reader on a real file run `PdfTextTest` with `MCU_FLASHER_PDF=<file>` and compare `<file>.app.txt` with `pdftotext`.
 - AI and Flavour: `FlashController.flavourForAssistant` lists the selected board's menus (`- ID (Title): current, default; choices id=label`, supported choices only) for `SketchAssistant.systemPrompt(flavour =)`. When the question is about options (`flavourAsk`), a reply's ```` ```flavour ```` block (`MENU=CHOICE` lines, or `restore`) becomes a `FlavourRequest` that `FlashController.applyFlavourRequest` applies as the Flavour dialog does (restore first, ids or titles/labels, case ignored); the result is the reply's note. Skill: `assets/assistant/guides/7-flavour.md`.
 - AI edit previews (`AiEditsCard.ChangePreview`): `AiRevert.diff` marks removed lines `-` (red), lines that take a removed line's place `~` (blue, shown as `±`) and lines beyond them `+` (green), light colors on a 0.22 tint (`diffInk`).
 - No firmware package import: the user had the USB flasher's package flow removed (2026-12-06).

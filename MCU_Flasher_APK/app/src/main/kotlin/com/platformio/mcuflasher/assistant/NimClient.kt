@@ -15,7 +15,19 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 /** A chat message; [note] says what applying an assistant reply's edits did. */
-internal data class ChatMessage(val role: String, val content: String, val applied: Boolean = false, val note: String? = null)
+internal data class ChatMessage(
+    val role: String,
+    val content: String,
+    val applied: Boolean = false,
+    val note: String? = null,
+    /** The files the user attached to it. */
+    val files: List<ChatFile> = emptyList(),
+    /** The attached pictures as Base64 JPEGs, only in a message on its way to the model. */
+    val pictures: List<String> = emptyList(),
+)
+
+/** The model did not take a request's pictures; [most] is how many it takes, 0 when it said no number. */
+internal class PicturesRefused(val most: Int, message: String) : IOException(message)
 
 /** One streamed event: part of the answer, part of the model's thinking, and why the reply ended, when it did. */
 internal class StreamPiece(val content: String?, val reasoning: String?, val finish: String? = null)
@@ -45,6 +57,7 @@ internal class NimClient(private val apiKey: String, private val base: String = 
         model: String, messages: List<ChatMessage>, thinking: Thinking, onText: suspend (String) -> Unit,
     ): String? = coroutineScope {
         var connection = open("$base/chat/completions")
+        val pictures = messages.sumOf { it.pictures.size }
         // A blocked socket read ignores cancellation; closing the connection ends it when the user taps Stop.
         val closer = launch(Dispatchers.IO) {
             try {
@@ -56,10 +69,10 @@ internal class NimClient(private val apiKey: String, private val base: String = 
         try {
             withContext(Dispatchers.IO) {
                 // A roomy output limit first, so thinking and long edits fit; a model that refuses it gets the old one.
-                if (!send(connection, requestBody(model, messages, thinking, roomy = true), allowSmaller = true)) {
+                if (!send(connection, requestBody(model, messages, thinking, roomy = true), allowSmaller = true, pictures)) {
                     connection.disconnect()
                     connection = open("$base/chat/completions")
-                    send(connection, requestBody(model, messages, thinking), allowSmaller = false)
+                    send(connection, requestBody(model, messages, thinking), allowSmaller = false, pictures)
                 }
                 // NIM streams a reasoning model's thinking in reasoning_content; it is kept inside <think> tags,
                 // the form other reasoning models write inline, so the chat can show it apart from the answer.
@@ -91,9 +104,10 @@ internal class NimClient(private val apiKey: String, private val base: String = 
 
     /**
      * Posts [body] on [connection]. False when [allowSmaller] and NVIDIA refused the request's output limit, so the
-     * caller can ask again with a smaller one; any other refusal throws.
+     * caller can ask again with a smaller one; any other refusal throws, [PicturesRefused] when it is about the
+     * request's [pictures].
      */
-    private fun send(connection: HttpURLConnection, body: String, allowSmaller: Boolean): Boolean {
+    private fun send(connection: HttpURLConnection, body: String, allowSmaller: Boolean, pictures: Int): Boolean {
         connection.requestMethod = "POST"
         connection.doOutput = true
         connection.setRequestProperty("Content-Type", "application/json")
@@ -103,6 +117,7 @@ internal class NimClient(private val apiKey: String, private val base: String = 
         if (code in 200..299) return true
         val detail = connection.errorStream?.bufferedReader()?.use { it.readText() }.orEmpty()
         if (allowSmaller && (code == 400 || code == 422) && tokenLimit.containsMatchIn(detail)) return false
+        if (pictures > 0) picturesTaken(code, detail, pictures)?.let { throw PicturesRefused(it, errorMessage(code, detail)) }
         throw IOException(errorMessage(code, detail))
     }
 
@@ -144,6 +159,38 @@ internal class NimClient(private val apiKey: String, private val base: String = 
         private val alwaysThinking = Regex("deepseek-r1|thinking|qwq", RegexOption.IGNORE_CASE)
         private val deepseekSwitch = Regex("deepseek-v3\\.[1-9]|deepseek-v4", RegexOption.IGNORE_CASE)
 
+        /**
+         * Models that take pictures, by the names their makers give such models: NVIDIA's list does not say which do.
+         * Checked against the model cards at build.nvidia.com in January 2027.
+         */
+        private val seesPictures = Regex(
+            "vision|multimodal|omni|pixtral|paligemma|kosmos|fuyu|vila|neva|vlm|[-_.]vl([-_.]|$)|\\dv([-_.]|$)|" +
+                "gemma-[34]|llama-4|ministral|mistral-(small|medium|large)-[34]|kimi-k(2\\.[5-9]|[3-9])|" +
+                "qwen(3\\.[5-9]|[4-9])|minimax-m[3-9]|step-[3-9]|inkling|glm-(5\\.[3-9]|[6-9])|cosmos-reason",
+            RegexOption.IGNORE_CASE,
+        )
+        private val textOnly = Regex("coder|gemma-3-(1b|270m)", RegexOption.IGNORE_CASE)
+
+        /** Whether [model] is known to take pictures; another one may still do. */
+        fun readsPictures(model: String) = seesPictures.containsMatchIn(model) && !textOnly.containsMatchIn(model)
+
+        private val aboutPictures = Regex(
+            "image|picture|multi-?modal|vision|media|content.{0,60}(string|str\\b|text|list)", RegexOption.IGNORE_CASE,
+        )
+        private val mostPictures = Regex(
+            "(?:at most|up to|maximum(?: of| is)?|max|limit(?: of| is)?|only)\\s*(\\d+)\\s*(?:image|picture)", RegexOption.IGNORE_CASE,
+        )
+
+        /**
+         * How many pictures a model takes that refused a request with [sent] of them, as its answer says, or 0 when it
+         * takes none or does not say; null when the refusal is about something else.
+         */
+        fun picturesTaken(code: Int, detail: String, sent: Int): Int? {
+            if (code == 413) return sent / 2
+            if (code !in listOf(400, 415, 422, 500) || !aboutPictures.containsMatchIn(detail)) return null
+            return mostPictures.find(detail)?.groupValues?.get(1)?.toIntOrNull()?.takeIf { it < sent } ?: 0
+        }
+
         fun alwaysThinks(model: String) = alwaysThinking.containsMatchIn(model)
 
         /** The levels [model] takes on NVIDIA NIM, DEFAULT first; DEFAULT alone when it has no switch. */
@@ -174,7 +221,8 @@ internal class NimClient(private val apiKey: String, private val base: String = 
                 messages.forEach { message ->
                     add(JsonObject().apply {
                         addProperty("role", message.role)
-                        addProperty("content", message.content)
+                        if (message.pictures.isEmpty()) addProperty("content", message.content)
+                        else add("content", contentParts(message))
                     })
                 }
             })
@@ -203,6 +251,18 @@ internal class NimClient(private val apiKey: String, private val base: String = 
             )
             addProperty("stream", true)
         }.toString()
+
+        /** A message with pictures goes as a list of parts, its text first. */
+        private fun contentParts(message: ChatMessage) = JsonArray().apply {
+            add(JsonObject().apply {
+                addProperty("type", "text")
+                addProperty("text", message.content)
+            })
+            for (picture in message.pictures) add(JsonObject().apply {
+                addProperty("type", "image_url")
+                add("image_url", JsonObject().apply { addProperty("url", "data:image/jpeg;base64,$picture") })
+            })
+        }
 
         private val END_PIECE = StreamPiece(null, null)
 
