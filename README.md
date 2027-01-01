@@ -13,6 +13,10 @@ optional AI assistant in one window.
 [Mint and Fedora](direct/OTHER_PLATFORMS.md) · [Lite](LITE-MODE/README.md) ·
 [Simulator](SIMULATOR/README.md)
 
+![MCU Flasher in action: OpenCode writes a blink sketch, its changes are accepted, then it is compiled, uploaded to an Arduino Uno and read in the Serial Monitor](docs/images/mcu-flasher.gif)
+
+*MCU Flasher with a real Arduino Uno. The assistant's minute of work is sped up and shortened.*
+
 ---
 
 ## Supported systems
@@ -120,6 +124,8 @@ latest version.
   from a mapped network drive or a `\\server\share` folder.
 
 ## Using MCU Flasher
+
+![MCU Flasher with an AI assistant, uploading a blink sketch to an Arduino Uno](docs/images/mcu-flasher.webp)
 
 | Task | How |
 | --- | --- |
@@ -292,6 +298,8 @@ or revert in **AI Changes**. In Auto Mode the review bar stays hidden and edits
 are not colored; the review button beside **+** at the top opens the bar when
 you want it. Switch Auto Mode off to review pending conflicts or failed decisions.
 
+![Reviewing an AI assistant's edit in MCU Flasher: each changed line marked, with Accept and Reject](docs/images/mcu-flasher-review.webp)
+
 **Settings** covers the theme, interface size, editor behaviour, compiler
 parallelism and serial options. To auto-save, enable **Auto-Save** and type a
 delay from 500 to 10,000 ms. **Cloud Auto-Save** needs Auto-Save: once that has saved,
@@ -307,6 +315,10 @@ folder, then choose its exact board in **Connection**. Edit the sketch in Lite's
 **Code editor** tab or in your own editor. Lite uses the
 tools the main app prepared. See [Lite's guide](LITE-MODE/README.md).
 
+![MCU Lite with the code editor and an AI assistant in its terminal](docs/images/mcu-lite.webp)
+
+![MCU Lite in action: choosing a board, typing, then compiling](docs/images/mcu-lite.gif)
+
 ### MCU Simulator
 
 **MCU Simulator** runs Arduino C++, plain C, MicroPython and micro:bit sketches on a
@@ -318,7 +330,11 @@ main app open in it as copies, and a copy follows what you save. An AI assistant
 wire, code and test the circuit with you. See the
 [Simulator's guide](SIMULATOR/README.md).
 
+![MCU Simulator in action: the last wire is drawn on an Arduino Uno circuit, a button gets a trigger key, and the running sketch turns a servo and shows its angle on a display](docs/images/mcu-simulator.gif)
+
 ### Android app
+
+![The Android app: first setup, a sketch in the editor, and the board list](docs/images/android.webp)
 
 1. Sign in with your MCU Flasher account (Cloud sketches are shared with the
    desktop app), then create a sketch or open one from **Recent**, **Sketches**
