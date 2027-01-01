@@ -1,6 +1,7 @@
 """C++ sketch layout (src/h, src/cpp) and the + chip's Web Bundle, without a compiler."""
 from __future__ import annotations
 
+import re
 import shutil
 import sys
 import tempfile
@@ -12,7 +13,7 @@ sys.path.insert(0, str(ROOT))
 
 from main.core.file_utils import (get_project_root_source_files, get_sketch_files_fast,  # noqa: E402
                                   organized_destination, project_source_path)
-from main.core.sketch_layout import organize, web_bundle  # noqa: E402
+from main.core.sketch_layout import _WEB_FILES, organize, web_bundle  # noqa: E402
 
 
 class SketchLayout(unittest.TestCase):
@@ -99,6 +100,14 @@ class SketchLayout(unittest.TestCase):
         self.assertEqual(listed, ["LED_WEB.ino", "app.js", "index.html", "style.css"])
         self.assertIsNotNone(project_source_path(self.sketch / "data/style.css", self.sketch))
         self.assertIsNone(project_source_path(self.sketch / "data/LED_WEB.ino", self.sketch))
+        # The welcome page is whole offline: a board in access-point mode and Preview load nothing else.
+        pages = {name: text.replace("{name}", "LED_WEB") for name, text in _WEB_FILES.items()}
+        self.assertNotRegex("".join(pages.values()), r"https?://|@import|url\((?!#)")
+        self.assertLess(sum(len(text.encode()) for text in pages.values()), 24 * 1024, "Small boards store and serve it")
+        # The Android app writes the same three files.
+        kotlin = (ROOT / "MCU_Flasher_APK/app/src/main/kotlin/com/platformio/mcuflasher/sketches/SketchLayout.kt")
+        templates = re.findall(r'const val (WEB_\w+) = """(.*?)"""', kotlin.read_text(encoding="utf-8"), re.DOTALL)
+        self.assertEqual(dict(templates), dict(zip(("WEB_INDEX", "WEB_STYLE", "WEB_SCRIPT"), _WEB_FILES.values())))
         # A build's sources never include web files.
         self.assertEqual([path.name for path in get_sketch_files_fast(self.sketch)], ["LED_WEB.ino"])
 

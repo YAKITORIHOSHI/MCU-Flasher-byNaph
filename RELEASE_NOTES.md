@@ -98,11 +98,14 @@ them, see the [README](README.md).
   sketch's `Serial.begin()`, with timestamps, pause,
   copy and send. Beside it, over USB or Wi-Fi, the Logs list shows the messages a
   sketch puts between two copies of a log's tag, such as
-  `<LOGS#Setup>Wi-Fi up<LOGS#Setup>`, together or one log at a time; a global
+  `<LOGS#Setup>Wi-Fi up<LOGS#Setup>`, together (**ALL**) or one log at a time; a global
   log's (`<LOGS#!Status!>`) show in every log, and clicking Logs explains how. A
   long log name scrolls in the field and shows whole in its tooltip and the list. Firmware can color its output with the full 16-color ANSI
   palette, text and backgrounds, normal and bright. After an upload the boot log
-  appears from its first line, and runs of unreadable bytes are summarized.
+  appears from its first line, and runs of unreadable bytes are summarized. An
+  ESP8266's own startup message, which the chip sends at 74880 baud at every
+  reset, becomes one line that says so instead of bytes such as `\xe0\x00`
+  (Main, MCU Lite and Android); choose 74880 to read it.
   With **Serial on Success** checked in the Build Console, a successful upload
   switches to the Serial Monitor; a failed build stays on the Build Console.
   With **Clear Serial Monitor on Action** checked, an upload clears the Serial
@@ -204,7 +207,10 @@ them, see the [README](README.md).
   Mega) and say so when another board is selected. A root `.s` main asks to
   be renamed to `.S`, and a `.S` main beside a `.ino` or `.c` main is a
   duplicate like any other. Recent sketches and Cloud sketches tag it PLC.
-  **Web Bundle** adds `data/index.html`, `style.css` and `app.js`. On every
+  **Web Bundle** adds `data/index.html`, `style.css` and `app.js`: an animated
+  Welcome to MCU Flasher page in the app's own glass, light or dark like the
+  device that opens it, with the icon's chip and bolt at work and a Toggle LED
+  button for the board. It loads nothing from the internet. On every
   computer, Upload writes an ESP32's firmware and `data/` (its LittleFS) in one
   write; an ESP8266 gets `data/` right after its firmware, and a MicroPython
   board gets it, subfolders included, in `/data` on its own filesystem

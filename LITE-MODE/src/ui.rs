@@ -4415,7 +4415,7 @@ impl LiteApp {
     /// (beside the baud rate on USB); the list ends with the guide to naming logs.
     fn log_selector(&mut self, ui: &mut egui::Ui, width: f32, height: f32) {
         let shown = if self.log_channel.is_empty() {
-            "All logs"
+            "ALL"
         } else {
             self.log_channel.as_str()
         };
@@ -4450,7 +4450,7 @@ impl LiteApp {
                 .show_ui(ui, |ui| {
                     ui.set_min_width(list_width + 24.0);
                     ui.spacing_mut().interact_size.y = 32.0;
-                    ui.selectable_value(&mut choice, String::new(), "All logs");
+                    ui.selectable_value(&mut choice, String::new(), "ALL");
                     for name in names {
                         ui.selectable_value(&mut choice, name.clone(), name);
                     }
@@ -4462,7 +4462,7 @@ impl LiteApp {
                 self.logs_geometry = Some(selector.response.rect);
             }
             selector.response.on_hover_text(format!(
-                "{shown}\nShow all logs, or one: the messages the sketch puts between <LOGS#Name> tags"
+                "{shown}\nShow ALL logs, or one: the messages the sketch puts between <LOGS#Name> tags"
             ));
         });
         self.log_channel = choice;
@@ -6017,8 +6017,8 @@ impl LiteApp {
                     ui.add(egui::Label::new(RichText::new(example).monospace()).selectable(true));
                 });
                 ui.label(
-                    "On a Wi-Fi board's port, the Logs list shows all logs or one log at a time. \
-                     All logs, and every USB port, shows a message after its name: [Setup] Wi-Fi up.",
+                    "On a Wi-Fi board's port, the Logs list shows ALL logs or one log at a time. \
+                     ALL, and every USB port, shows a message after its name: [Setup] Wi-Fi up.",
                 );
                 ui.label(
                     "A name between ! marks, as in <LOGS#!Status!>, makes a global log: every log \
@@ -8516,7 +8516,7 @@ mod verification {
         assert_eq!(
             app.channel_filter(),
             None,
-            "All logs shows every line with its log's name"
+            "ALL shows every line with its log's name"
         );
         frame(&mut app);
         assert_eq!(app.monitor_rows.len(), 7);

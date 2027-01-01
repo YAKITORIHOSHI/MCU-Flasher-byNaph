@@ -79,6 +79,9 @@ def read_command():  # A line from Serial Monitor's Send, or None at once
   latest 256 KB, empties when the monitor is cleared and starts afresh when another sketch opens.
 - Check the current monitor rate in the GUI or read `.mcu_flasher_build_cache/project_state.json` for `hardware.baud_rate`. The Send control
   adds the selected line ending. Handle that ending in the sketch and keep the main loop responsive.
+- An ESP8266 prints a startup message at 74880 baud at every reset, whatever rate the sketch uses. The monitor
+  shows `[ESP8266 startup message skipped: ...]` in its place: no fault, and no reason to change the sketch's
+  rate. The user reads that message, with its reset cause, by choosing 74880 in the monitor.
 - The monitor adds timestamps when enabled. `ESC[2J` clears the display when its ANSI clear option is enabled.
 - Use ANSI SGR for color when requested. End colored output with `ESC[0m` so the next line starts plain.
 
@@ -98,11 +101,11 @@ log: 1-24 letters, digits, `_` or `-`, such as `<LOGS#Setup>` for start-up and s
 
 - The monitor's **Logs** list, beside the baud rate over USB and in its place on a Wi-Fi board's port (an Arduino
   sketch's port 5000, or a MicroPython board's WebREPL; see `wifi-ota`), names each log written in the sketch's
-  root sources and any the board prints. It shows **All logs**, each message marked `[Name]`, or one log without
+  root sources and any the board prints. It shows **ALL**, each message marked `[Name]`, or one log without
   the marks.
 - A message ends at its closing tag and takes its own line; the line break printed right after the closing tag
   belongs to it. Without a closing tag a message ends with its line, so wrap each line of a longer report. Text
-  outside the tags shows only in **All logs**.
+  outside the tags shows only in **ALL**.
 - A global log puts its name between `!` marks, `<LOGS#!Status!>Battery low<LOGS#!Status!>`: every log's view
   shows its messages, marked `[Status]`, so warnings and state changes stay in sight whichever log the user
   watches. Keep global logs few and their messages short, or every view fills with them.

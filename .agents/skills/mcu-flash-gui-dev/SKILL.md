@@ -410,7 +410,9 @@ Verify with `verify_project_file_lifecycle.py`.
 **Layout and web files.** `sketch_layout.organize` moves root `.h`/`.hpp`/`.cpp`/`.c`/`.S` into
 `src/h`/`src/hpp`/`src/cpp`/`src/c`/`src/S` (`file_utils.ORGANIZED_FOLDERS`; suffixes compare lower-case, so
 `.S` is `.s`) and rewrites quoted includes, leaving a root `.c` that defines main and root `.md` notes in
-place; `web_bundle` creates `data/` only from the + menu. After an ESP8266 upload
+place; `web_bundle` creates `data/` only from the + menu, with the animated welcome page in `_WEB_FILES`: three files that
+load nothing else, hold no `$` or backslash (the APK's `SketchLayout.kt` has the same text) and call only `/api/led`.
+After an ESP8266 upload
 `_upload_web_bundle` runs `-t uploadfs`; MicroPython stages `data/` to `/data`.
 `file_utils.get_project_root_source_files` lists `SOURCE_FOLDERS` and `data/`. Verify with
 `verify_sketch_layout.py`.
@@ -604,7 +606,11 @@ closing under a reader, or twice, can shut an unrelated handle and take the app 
 A board returning under another name is reselected only when `usb_identity` matches
 exactly one new port. Never touch Qt widgets or a serial object from a port worker.
 `SerialTextDecoder(collapse=...)` summarizes runs of unreadable bytes; readable text,
-isolated control bytes and the complete copy history stay. Verify
+isolated control bytes and the complete copy history stay. An ESP8266's boot ROM prints at 74880 baud at every
+reset: with `startup=startup_noise(platform, baud)` the decoder holds a burst of that size until text, silence or its
+limits tell, and shows one line for it. Only a reset the app made (`expect_startup`, called by the monitor's `hold`) or
+text right after the burst counts, so a wrong baud rate is still reported. The APK's `StartupNoise.kt` follows the same
+rules. Verify
 `verify_port_replug.py`, `verify_ubuntu_ports.py` and `verify_serial_reader.py`.
 
 **Boards.** `main/core/board_labels.py` shows one row per build target (platform and

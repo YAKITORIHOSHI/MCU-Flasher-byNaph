@@ -276,8 +276,8 @@ ESP8266, Arduino UNO R4 WiFi, Raspberry Pi Pico W) and check it with `mcu-sketch
 
 When the user asks for a web page, web server, dashboard or Wi-Fi control page, build it in the sketch's **Web
 Bundle**: `data/index.html`, `data/style.css` and `data/app.js`. While `data/index.html` does not exist, first
-run `mcu-flasher web-bundle` (`mcu-flasher-buttons`): MCU Flasher creates the three files from its template and
-opens them in the editor. Then write the page in them.
+run `mcu-flasher web-bundle` (`mcu-flasher-buttons`): MCU Flasher creates the three files from its template, an
+animated welcome page, and opens them in the editor. Then write the user's page in them, in its place.
 
 - Never put the page's HTML, CSS or JavaScript in the `.ino`, a header, a `.cpp` or a `.py` file: no `PROGMEM` or
   raw-string pages and no HTML in `server.send(...)`. Sketch code only serves the files in `data/` and answers the
@@ -381,6 +381,9 @@ The tag is `<start-%TYPE%MODE%OPTION#value%-end>`, with any number of options:
 {_MONITORS_ITEM}
 - Check the current monitor rate in the GUI or read `{_STATE}` for `hardware.baud_rate`. The Send control
   adds the selected line ending. Handle that ending in the sketch and keep the main loop responsive.
+- An ESP8266 prints a startup message at 74880 baud at every reset, whatever rate the sketch uses. The monitor
+  shows `[ESP8266 startup message skipped: ...]` in its place: no fault, and no reason to change the sketch's
+  rate. The user reads that message, with its reset cause, by choosing 74880 in the monitor.
 - The monitor adds timestamps when enabled. `ESC[2J` clears the display when its ANSI clear option is enabled.
 - Use ANSI SGR for color when requested. End colored output with `ESC[0m` so the next line starts plain.
 
@@ -400,11 +403,11 @@ log: 1-24 letters, digits, `_` or `-`, such as `<LOGS#Setup>` for start-up and s
 
 - The monitor's **Logs** list, beside the baud rate over USB and in its place on a Wi-Fi board's port (an Arduino
   sketch's port 5000, or a MicroPython board's WebREPL; see `wifi-ota`), names each log written in the sketch's
-  root sources and any the board prints. It shows **All logs**, each message marked `[Name]`, or one log without
+  root sources and any the board prints. It shows **ALL**, each message marked `[Name]`, or one log without
   the marks.
 - A message ends at its closing tag and takes its own line; the line break printed right after the closing tag
   belongs to it. Without a closing tag a message ends with its line, so wrap each line of a longer report. Text
-  outside the tags shows only in **All logs**.
+  outside the tags shows only in **ALL**.
 - A global log puts its name between `!` marks, `<LOGS#!Status!>Battery low<LOGS#!Status!>`: every log's view
   shows its messages, marked `[Status]`, so warnings and state changes stay in sight whichever log the user
   watches. Keep global logs few and their messages short, or every view fills with them.
@@ -787,7 +790,7 @@ void loop() {
 A Wi-Fi monitor has no baud rate, and a serial port has only one. To keep setup and status apart from sensor
 readings, put each message between two copies of its log's tag, as `LOG_SETUP` and `LOG_SENSORS` do above. The
 monitor's **Logs** list, in place of the baud rate on the board's Wi-Fi port and beside it over USB, shows
-**All logs**, each message after its name as `[Sensors] signal -61 dBm`, or one log at a time, named from the
+**ALL**, each message after its name as `[Sensors] signal -61 dBm`, or one log at a time, named from the
 tags written in the sketch. `LOG_STATUS` is a global log, `<LOGS#!Status!>`: whichever log the user watches, its
 Wi-Fi changes show there too. The rules are in `serial-monitor-output`."""
 

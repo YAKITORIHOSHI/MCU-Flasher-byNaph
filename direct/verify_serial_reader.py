@@ -21,7 +21,7 @@ from unittest.mock import Mock, patch
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 from main.core.ota import is_network_port
-from main.core.serial_stream import SerialTextDecoder
+from main.core.serial_stream import SerialTextDecoder, startup_noise
 
 
 def reader_fixture():
@@ -35,7 +35,8 @@ def reader_fixture():
                                  "_queue_serial_notification", "_stop_serial_notifications",
                                  "set_baud_rate", "_release_port_lines", "_reset_on_live_monitor",
                                  "_run_reset_waveform", "_serial_reset_family",
-                                 "_note_board_addresses", "_open_wifi_monitor", "is_micropython")]
+                                 "_note_board_addresses", "_open_wifi_monitor", "is_micropython",
+                                 "_startup_noise")]
     fixture = ast.ClassDef(name="ReaderBackend", bases=[], keywords=[], body=methods,
                           decorator_list=[])
     module = ast.fix_missing_locations(ast.Module(body=[fixture], type_ignores=[]))
@@ -121,6 +122,7 @@ def backend_fixture(port):
     api._serial_conn = api._serial_thread = None
     api.current_port, api.current_baud = "SIMULATED", 115200
     api.current_board = "arduino_uno"
+    api._resolve_board_info = Mock(return_value={"platform": "atmelavr"})
     api.serial_running = False
     api._serial_reconnect_token = 0
     api.is_busy, api.active_operation = False, None
@@ -145,6 +147,152 @@ def wait_notifications(api, timeout=1):
 def device_text(events):
     return "".join(payload["text"] for name, payload in events
                    if name == "serial:log" and payload.get("stream"))
+
+
+# What an ESP8266 prints at 74880 baud at a reset: its boot ROM, then the sketch's loader.
+ESP8266_STARTUP = (b"\n ets Jan  8 2013,rst cause:2, boot mode:(3,6)\n\nload 0x4010f000, len 3424, room 16 \ntail 0\n"
+                   b"chksum 0x2e\nload 0x3fff20b8, len 40, room 8 \ntail 0\nchksum 0x2b\ncsum 0x2b\nv00084c40\n~ld\n")
+
+
+def received(data, sent, rate):
+    """The bytes a serial adapter at ``rate`` baud reads from a line on which ``data`` passes at ``sent`` baud (8N1)."""
+    bits = [bit for byte in data for bit in (0, *(byte >> n & 1 for n in range(8)), 1)]
+    level = lambda seconds: bits[int(seconds * sent)] if int(seconds * sent) < len(bits) else 1
+    result, now, step, end = bytearray(), 0.0, min(1 / rate, 1 / sent) / 16, len(bits) / sent
+    while now < end:
+        if level(now):
+            now += step
+            continue
+        result.append(sum(level(now + (n + 1.5) / rate) << n for n in range(8)))
+        now += 9.5 / rate
+        while not level(now):  # A frame without its stop bit: the next one starts at the next falling edge.
+            now += step
+    return bytes(result)
+
+
+class StartupMessageChecks(unittest.TestCase):
+    RATES = 9600, 19200, 38400, 57600, 115200, 230400, 250000, 460800, 921600, 1500000, 2000000
+    LINE = re.compile(r"(?m)^\[ESP8266 startup message skipped: [\d,]+ bytes? at 74880 baud\]\n")
+
+    def decoder(self, rate):
+        self.now = 0.0
+        return SerialTextDecoder(collapse=True, startup=startup_noise("espressif8266", rate), clock=lambda: self.now)
+
+    def play(self, decoder, *parts):
+        """Feed bytes and let seconds pass, as the monitor's reader does."""
+        text = ""
+        for part in parts:
+            if isinstance(part, bytes):
+                for start in range(0, len(part), 64):
+                    text += decoder.feed(part[start:start + 64])
+                    self.now += 0.002
+            else:
+                for _ in range(round(part / 0.05)):
+                    self.now += 0.05
+                    text += decoder.idle()
+        return text
+
+    def test_only_an_esp8266_read_at_another_rate_has_one(self):
+        self.assertEqual(startup_noise("espressif8266", 74880), 0.0, "At its own rate it is text")
+        self.assertGreater(startup_noise("espressif8266", 460800), 6)
+        for platform in ("espressif32", "atmelavr", "", None):
+            self.assertEqual(startup_noise(platform, 460800), 0.0)
+        # The line model gives the bytes the owner's NodeMCU gave at 460800 baud: 0xE0 and 0x00 only.
+        self.assertEqual(set(received(ESP8266_STARTUP, 74880, 460800)), {0xE0, 0x00})
+
+    def test_every_rate_shows_one_line_and_the_whole_sketch_output(self):
+        for rate in self.RATES:
+            noise = received(ESP8266_STARTUP, 74880, rate)
+            for lines in (b"Serial Print Only\r\nHello! Count: 1\r\n", b"Hi\r\n"):
+                with self.subTest(rate=rate, lines=lines):
+                    decoder = self.decoder(rate)
+                    self.assertEqual(self.play(decoder, b"Hello! Count: 7\r\n"), "Hello! Count: 7\n")
+                    self.assertEqual(decoder.expect_startup(), "")
+                    text = self.play(decoder, b"Hello! Co", 0.05, noise, 0.15, lines, 1.0)
+                    self.assertTrue(text.startswith("Hello! Co\n["), "The old program's last words come first")
+                    text = text.removeprefix("Hello! Co\n")
+                    self.assertRegex(text, self.LINE)
+                    self.assertEqual(self.LINE.sub("", text), lines.decode().replace("\r", ""))
+                    self.assertEqual(decoder.invalid_bytes, 0, "No notice about the baud rate")
+
+    def test_the_boards_own_reset_button_and_a_crash_loop(self):
+        for rate in (115200, 460800):
+            with self.subTest(rate=rate):
+                self.maxDiff = None
+                noise, decoder = received(ESP8266_STARTUP, 74880, rate), self.decoder(rate)
+                log = b"".join(b"Hello! Count: %d\r\n" % n for n in range(1, 9))
+                text = self.play(decoder, noise, 0.15, log, 2.0, noise, 0.15, log, 2.0, noise, 0.15, log)
+                self.assertEqual(len(self.LINE.findall(text)), 3, text)
+                self.assertNotIn("check the baud rate", text)
+                # At 115200 baud the message's first byte reads as a letter, shown before the rest arrives.
+                shown = re.sub("(?m)^l\n", "", self.LINE.sub("", text))
+                self.assertEqual(shown, log.decode().replace("\r", "") * 3)
+
+    def test_a_wrong_baud_rate_is_still_reported(self):
+        line = b"Temperature: 24.1 C, humidity: 61 %, uptime: 1234 s\r\n"
+        for sketch, rate in ((115200, 460800), (9600, 115200), (115200, 9600), (460800, 115200), (115200, 250000)):
+            with self.subTest(sketch=sketch, rate=rate):
+                # A sketch that prints once a second, from the app's own restart on and without one.
+                wrong = received(line, sketch, rate)
+                for restart in (True, False):
+                    decoder = self.decoder(rate)
+                    if restart:
+                        decoder.expect_startup()
+                    text = self.play(decoder, *((received(ESP8266_STARTUP, 74880, rate), 0.2) if restart else ()),
+                                     *(wrong, 1.0) * 12)
+                    shown = self.LINE.sub("", text)
+                    self.assertTrue("check the baud rate" in shown or "\\x" in shown, text[:300])
+                    self.assertLessEqual(len(self.LINE.findall(text)), 1, text[:300])
+
+    def test_a_restart_with_no_text_after_it_says_what_to_check(self):
+        decoder = self.decoder(460800)
+        decoder.expect_startup()
+        noise = received(ESP8266_STARTUP, 74880, 460800)
+        self.assertEqual(self.play(decoder, noise, 1.0), f"[ESP8266 startup message skipped: {len(noise)} bytes at 74880 "
+                         "baud. If no text follows, check the baud rate]\n")
+        # A reader that was held up gets the message and a short first line in one piece: the line stays.
+        decoder = self.decoder(460800)
+        decoder.expect_startup()
+        text = self.play(decoder, noise[:-64]) + decoder.feed(noise[-64:] + b"Hi\n")
+        self.assertTrue((text + self.play(decoder, 0.2, b"Serial Print Only\n")).endswith("]\nHi\nSerial Print Only\n"))
+        # Without a restart the app knows of, silence after noise stays a baud rate to check.
+        self.assertIn("(check the baud rate)", self.play(self.decoder(460800), noise, 2.0))
+
+    def test_raw_bytes_and_binary_data_stay_as_they_were(self):
+        noise = received(ESP8266_STARTUP, 74880, 460800)
+        raw = SerialTextDecoder(startup=startup_noise("espressif8266", 460800))
+        self.assertEqual(raw.expect_startup() + raw.feed(noise, final=True), SerialTextDecoder().feed(noise, final=True))
+        data = b"".join(b"frame %02d \x02payload-%02d\x03 ok\n" % (n, n) for n in range(200))
+        self.assertEqual(self.decoder(460800).feed(data, final=True), SerialTextDecoder().feed(data, final=True))
+
+    def test_the_monitor_tells_a_reset_from_a_wrong_rate(self):
+        noise = received(ESP8266_STARTUP, 74880, 460800)
+        for platform, shown in (("espressif8266", "[ESP8266 startup message skipped"), ("espressif32", "(check the baud rate)")):
+            with self.subTest(platform=platform):
+                port = FakePort(close_when_empty=False)
+                api, events = backend_fixture(port)
+                api._resolve_board_info = Mock(return_value={"platform": platform})
+                api.current_baud, api.current_board = 460800, "NodeMCU 1.0 (ESP-12E Module)"
+                api._start_serial_monitor()
+                try:
+                    self.assertTrue(port.idle_entered.wait(1))
+                    api._serial_log_flush.hold("--- Triggering pin reset ---", "info")
+                    port.chunks.extend((noise, b"Serial Print Only\r\n"))
+                    port.wake.set()
+                    limit = time.monotonic() + 2
+                    while port.chunks and time.monotonic() < limit:
+                        time.sleep(0.005)
+                    time.sleep(0.05)
+                    api._serial_log_flush.release(("--- Pin reset completed successfully ---", "success"))
+                finally:
+                    api._stop_serial_monitor()
+                text = "".join(payload["text"] + ("\n" if payload.get("newline") else "")
+                               for name, payload in events if name == "serial:log")
+                order = [text.index(part) for part in ("Triggering", "completed", shown, "Serial Print Only\n")]
+                self.assertEqual(order, sorted(order), text)
+                self.assertTrue(wait_notifications(api))
+                self.assertEqual(any(name == "notification" for name, _ in events), platform == "espressif32")
+                api._resolve_board_info.assert_called_once()
 
 
 class DecoderChecks(unittest.TestCase):

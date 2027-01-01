@@ -4583,7 +4583,8 @@ class MCUWebBackendAPI:
 
             conn = self._serial_conn
 
-        decoder = SerialTextDecoder(collapse=getattr(self, "serial_collapse_noise", True))
+        decoder = SerialTextDecoder(collapse=getattr(self, "serial_collapse_noise", True),
+                                    startup=0.0 if wifi else self._startup_noise(baud))
         pieces = []
         piece_chars = 0
         next_flush = time.monotonic() + 0.03
@@ -4657,6 +4658,8 @@ class MCUWebBackendAPI:
             """Publish what came before, show one notice, then hold new bytes."""
             nonlocal hold_until
             with log_lock:
+                if not finalized:
+                    retain(decoder.expect_startup())  # Held for the board's restart.
                 publish(force=True)
                 if text:
                     emit_notice(text, tag)
@@ -4711,12 +4714,13 @@ class MCUWebBackendAPI:
                                 return
                             if raw:
                                 decoder.collapse = getattr(self, "serial_collapse_noise", True)
+                                decoder.startup = 0.0 if wifi else self._startup_noise(baud)
                                 text = decoder.feed(raw)
                                 retain(text)
                                 self._note_board_addresses(text)
-                                notice = warning_for_invalid()
                             else:
                                 retain(decoder.idle())
+                            notice = warning_for_invalid()
                             if not raw or piece_chars >= 8192 or time.monotonic() >= next_flush:
                                 # Prompts and newline-free output are delivered
                                 # promptly; per-byte bursts share a bounded event.
@@ -4783,6 +4787,15 @@ class MCUWebBackendAPI:
                     "tag": "error", "newline": True,
                 })
         reader_start.set()
+
+    def _startup_noise(self, baud) -> float:
+        """What an ESP8266's startup message looks like at this rate (serial_stream.startup_noise); 0 for other boards."""
+        from main.core.serial_stream import startup_noise
+        board = getattr(self, "current_board", "") or ""
+        known = getattr(self, "_startup_platform", None)
+        if known is None or known[0] != board:  # The reader asks at every read: one look-up for each board.
+            known = self._startup_platform = (board, str(self._resolve_board_info(board).get("platform") or ""))
+        return startup_noise(known[1], baud)
 
     def _queue_serial_notification(self, generation, notice):
         """Hand off optional UART diagnostics to one bounded storage worker."""

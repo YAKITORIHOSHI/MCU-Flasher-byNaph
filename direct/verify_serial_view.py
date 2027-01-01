@@ -220,7 +220,7 @@ class SerialViewChecks(unittest.TestCase):
         # No baud rate over TCP: only the Logs list, which names the sketch's log channels.
         self.assertFalse(panel.baud_combo.isVisibleTo(panel) or panel._lbl_baud.isVisibleTo(panel))
         self.assertTrue(panel.logs_combo.isVisibleTo(panel))
-        self.assertEqual([panel.logs_combo.itemText(i) for i in range(panel.logs_combo.count())], ["All logs"])
+        self.assertEqual([panel.logs_combo.itemText(i) for i in range(panel.logs_combo.count())], ["ALL"])
         panel.update_status({"generation": 2, "connected": False, "state": "reconnecting", "port": "192.168.1.50"})
         self.assertEqual(panel.lbl_status.toolTip(), "Reconnecting...")
         # A refusal on port 5000: the board is up, only its sketch serves no Serial Monitor.
@@ -282,10 +282,10 @@ class SerialViewChecks(unittest.TestCase):
         panel._output.set_timestamp_enabled(False)
         self.addCleanup(panel.deleteLater)
         self.assertEqual([panel.logs_combo.itemText(i) for i in range(panel.logs_combo.count())],
-                         ["All logs", "Setup", "Sensors", "Status"], "The sketch's logs are listed before any port")
+                         ["ALL", "Setup", "Sensors", "Status"], "The sketch's logs are listed before any port")
         panel.update_status({"generation": 1, "connected": True, "port": "192.168.1.50"})
         self.assertEqual([panel.logs_combo.itemText(i) for i in range(panel.logs_combo.count())],
-                         ["All logs", "Setup", "Sensors", "Status"])
+                         ["ALL", "Setup", "Sensors", "Status"])
         view = panel._output
         # println's line break after a closing tag is the message's own; a chunk may split a tag.
         for chunk in ("boot\n<LOGS#Set", "up>Wi-Fi up<LOGS#Se", "tup>\r\n<LOGS#Sensors>T=24", ".1<LOGS#Sensors>\r\nT=",
@@ -320,11 +320,21 @@ class SerialViewChecks(unittest.TestCase):
         panel.update_status({"generation": 2, "connected": True, "port": "/dev/ttyUSB0", "baud": 9600})
         self.assertEqual(panel.baud_combo.currentText(), "9600")
         self.assertTrue(panel.baud_combo.isVisibleTo(panel) and panel.logs_combo.isVisibleTo(panel))
-        self.assertIn("[Setup] Wi-Fi up", view.toPlainText(), "All logs shows every message with its log's name")
+        self.assertIn("[Setup] Wi-Fi up", view.toPlainText(), "ALL shows every message with its log's name")
         panel.logs_combo.setCurrentText("Setup")
         self.assertIn("Wi-Fi up\n", view.toPlainText(), "USB shows one log too")
         self.assertNotIn("T=24", view.toPlainText())
         self.assertEqual(panel.baud_combo.currentText(), "9600", "Choosing a log never changes the baud rate")
+        # A log that the sketch itself calls ALL is a log like any other, below the row that shows them all.
+        view.append_log({"text": "<LOGS#ALL>mine<LOGS#ALL>\r\n", "newline": False})
+        view._flush_queue()
+        rows = [panel.logs_combo.itemText(i) for i in range(panel.logs_combo.count())]
+        self.assertEqual((rows[0], rows.count("ALL")), ("ALL", 2))
+        panel.logs_combo.setCurrentIndex(rows.index("ALL", 1))
+        panel._refresh_log_channels()
+        self.assertEqual(panel.logs_combo.currentIndex(), rows.index("ALL", 1), "A refresh keeps the chosen log")
+        self.assertIn("mine\n", view.toPlainText())
+        self.assertNotIn("Wi-Fi up", view.toPlainText())
 
     def test_logs_caption_opens_its_guide_on_every_port(self):
         panel = self.panel()

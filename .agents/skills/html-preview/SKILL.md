@@ -13,8 +13,8 @@ ESP8266, Arduino UNO R4 WiFi, Raspberry Pi Pico W) and check it with `mcu-sketch
 
 When the user asks for a web page, web server, dashboard or Wi-Fi control page, build it in the sketch's **Web
 Bundle**: `data/index.html`, `data/style.css` and `data/app.js`. While `data/index.html` does not exist, first
-run `mcu-flasher web-bundle` (`mcu-flasher-buttons`): MCU Flasher creates the three files from its template and
-opens them in the editor. Then write the page in them.
+run `mcu-flasher web-bundle` (`mcu-flasher-buttons`): MCU Flasher creates the three files from its template, an
+animated welcome page, and opens them in the editor. Then write the user's page in them, in its place.
 
 - Never put the page's HTML, CSS or JavaScript in the `.ino`, a header, a `.cpp` or a `.py` file: no `PROGMEM` or
   raw-string pages and no HTML in `server.send(...)`. Sketch code only serves the files in `data/` and answers the

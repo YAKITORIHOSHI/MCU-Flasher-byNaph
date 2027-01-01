@@ -1459,12 +1459,15 @@ internal class FlashController(private val app: FlasherApplication) {
         val batch = StringBuilder()
         var lastPublished = System.nanoTime()
         var tail = ""
+        val startup = StartupNoise().apply { monitor(request.board.isEsp8266, baud) }
+        if (state.value.restart == RestartStatus.WAITING_FOR_OUTPUT) startup.restarted(lastPublished)
+        fun show(text: String) = batch.append(text.filter { !it.isISOControl() || it in "\r\n\t\u001B" })
         fun take(bytes: ByteArray, count: Int) {
             pending.put(bytes, 0, count).flip()
             decoder.decode(pending, chars, false)
             pending.compact()
             chars.flip()
-            batch.append(chars.filter { !it.isISOControl() || it in "\r\n\t\u001B" })
+            show(startup.read(chars.toString(), System.nanoTime()))
             chars.clear()
         }
         take(first, first.size)
@@ -1475,11 +1478,15 @@ internal class FlashController(private val app: FlasherApplication) {
             if (wanted != baud) {
                 port.setParameters(wanted, 8, UsbSerialPort.STOPBITS_1, UsbSerialPort.PARITY_NONE)
                 baud = wanted
+                startup.monitor(request.board.isEsp8266, baud)
             }
             request.outgoing.poll()?.let { port.write(it, 1_000) }
-            request.signals.poll()?.let { pulse(request, port, it) }
+            request.signals.poll()?.let {
+                pulse(request, port, it)
+                if (it == ModemSignal.RESET) startup.restarted(System.nanoTime())
+            }
             val count = port.read(receive, 150)
-            if (count > 0) take(receive, count)
+            if (count > 0) take(receive, count) else show(startup.quiet(System.nanoTime()))
             val now = System.nanoTime()
             val deadline = request.outputDeadline.get()
             if (batch.isNotEmpty() && (count == 0 || now - lastPublished >= 50_000_000L)) {
@@ -1492,6 +1499,7 @@ internal class FlashController(private val app: FlasherApplication) {
                 state.update { it.copy(restart = RestartStatus.NO_OUTPUT) }
             }
         }
+        show(startup.end())
         if (batch.isNotEmpty()) recordSerial(request, batch.toString(), tail)
     }
 

@@ -888,8 +888,8 @@ def open_logs_guide(parent, *, micropython=False):
     layout.setSpacing(10)
     body = add_text_body(layout)
     for text in ("Put each message between two copies of its log's tag:", None,
-                 "The Logs list beside the baud rate shows all logs or one log at a time, over USB and "
-                 "Wi-Fi alike. All logs shows each message after its name: [Setup] Wi-Fi up.",
+                 "The Logs list beside the baud rate shows ALL logs or one log at a time, over USB and "
+                 "Wi-Fi alike. ALL shows each message after its name: [Setup] Wi-Fi up.",
                  "A name between ! marks, as in <LOGS#!Status!>, makes a global log: every log shows "
                  "its messages, after its name.",
                  "A name has 1 to 24 letters, digits, _ or -. The list offers the names in the sketch "
@@ -1139,8 +1139,8 @@ class SerialPanel(QWidget):
         self._logs_guide = None
         # A long log name slides through the field, its tooltip names it, and the list shows it whole.
         self.logs_combo = MarqueeComboBox()
-        self.logs_combo.addItem("All logs")
-        self.logs_combo.setToolTip("Show all logs, or one: the messages the sketch puts between <LOGS#Name> tags")
+        self.logs_combo.addItem("ALL")
+        self.logs_combo.setToolTip("Show ALL logs, or one: the messages the sketch puts between <LOGS#Name> tags")
         self.logs_combo.setFixedWidth(self._get_adaptive_baud_width(combo=self.logs_combo))
         self.logs_combo.currentIndexChanged.connect(self._on_log_channel_changed)
         b_layout.addWidget(self.logs_combo)
@@ -1759,15 +1759,16 @@ class SerialPanel(QWidget):
         shown = self.logs_combo.currentText() if self.logs_combo.currentIndex() > 0 else ""
         with QSignalBlocker(self.logs_combo):
             self.logs_combo.clear()
-            self.logs_combo.addItem("All logs")
+            self.logs_combo.addItem("ALL")
             self.logs_combo.addItems(names)
-            self.logs_combo.setCurrentIndex(max(0, self.logs_combo.findText(shown)) if shown else 0)
+            self.logs_combo.setCurrentIndex(names.index(shown) + 1 if shown in names else 0)
         self.logs_combo.refresh_current_text()
         self._output.set_channel(self.logs_combo.currentText() if self.logs_combo.currentIndex() > 0 else None)
         self._refit_logs()
 
     def _add_log_channel(self, name: str) -> None:
-        if self.logs_combo.findText(name) < 0:
+        # The first row is ALL: a sketch may name a log ALL too.
+        if name not in [self.logs_combo.itemText(row) for row in range(1, self.logs_combo.count())]:
             with QSignalBlocker(self.logs_combo):
                 self.logs_combo.addItem(name)
             self._refit_logs()
