@@ -1,8 +1,9 @@
-"""Lite's Cloud section: the account's Cloud sketches, opened here to compile and upload.
+"""Lite's Cloud section: the account's Cloud sketches, opened here to compile and upload, and Shared Sketch.
 
 The main app's CloudSketchService does the work in the main app's Cloud folder, so a Cloud sketch has one
 copy on this computer whichever window opened it. Lite never edits that copy: it downloads it, brings an
 unedited copy up to the newest revision, and saves the open sketch to Cloud as a new Cloud sketch.
+Shared Sketch makes IDs for Cloud sketches, and saves what someone else's ID opens in the SHARED folder.
 """
 from __future__ import annotations
 
@@ -15,6 +16,8 @@ from isolation import writable_here
 _WORKING = {
     "state": "Checking your Cloud account…", "sign_in": "Signing in…", "sign_out": "Signing out…",
     "list": "Loading your Cloud sketches…", "open": "Opening the Cloud sketch…", "upload": "Saving to Cloud…",
+    "shared_look": "Looking for it…", "shared_open": "Saving the shared sketch…", "shares_of": "Loading its IDs…",
+    "share": "Generating the ID…", "unshare": "Stopping the ID…",
 }
 
 
@@ -59,6 +62,8 @@ class LiteCloud:
         self._service = service
         self._restored = False
         self._sketches = []
+        self._shared = {}  # what the entered ID opens
+        self._shares = {}  # the chosen Cloud sketch and its IDs
         self._running = threading.Lock()
 
     def organize(self):
@@ -119,7 +124,8 @@ class LiteCloud:
         return {"configured": service.configured, "signed_in": signed_in,
                 "email": service.account_info.get("email", "") if signed_in else "",
                 "secure": bool(service.secure_storage_status[0]),
-                "sketches": self._sketches if signed_in else []}
+                "sketches": self._sketches if signed_in else [], "shared": self._shared if signed_in else {},
+                "shares": self._shares if signed_in else {}}
 
     def _list(self, _request=None):
         self._sketches = [_row(row) for row in self.service.list_sketches()[:100]]
@@ -140,7 +146,7 @@ class LiteCloud:
 
     def _sign_out(self, _request):
         self.service.sign_out()
-        self._sketches = []
+        self._sketches, self._shared, self._shares = [], {}, {}
         return {"message": "Signed out. Sketches on this computer are kept."}
 
     def _open(self, request):
@@ -193,3 +199,44 @@ class LiteCloud:
         meta = self.service.upload_project(source, **options)
         self._list()
         return {"message": f"Saved {meta.get('name', Path(source).name)} to Cloud."}
+
+    def _share_id(self, request):
+        """The entered ID; one of a simulator project belongs to MCU Simulator."""
+        from main.core.cloud_sketch_service import CloudError
+        from main.core.shared_sketches import SKETCH, read_share_id, share_kind
+        share = read_share_id(request.get("share"))
+        if share_kind(share) != SKETCH:
+            raise CloudError("This ID opens a project of MCU Simulator. Enter it under Shared Sketch there.")
+        return share
+
+    def _shared_look(self, request):
+        from main.core.shared_sketches import offer_text
+        self._shared = {}
+        row = self.service.shared.look_up(self._share_id(request))
+        self._shared = {"id": row["id"], "detail": offer_text(row)}
+
+    def _shared_open(self, request):
+        folder = self.service.shared.download(self._share_id(request))
+        self._shared = {}
+        self.output.send("cloud:open", {"path": str(folder)})
+        return {"message": f"Saved {folder.name} in your SHARED folder."}
+
+    def _shares_of(self, request):
+        from main.core.shared_sketches import uses_text
+        sketch = str(request.get("sketch", ""))
+        self._shares = {"sketch": sketch, "ids": [
+            {"id": row["id"], "detail": f"{uses_text(row)} · made {_when(row['created_at'])}"}
+            for row in self.service.shared.rows(sketch)]}
+
+    def _share(self, request):
+        uses = request.get("uses")
+        made = self.service.shared.create(str(request.get("sketch", "")), uses if type(uses) is int else -1)["id"]
+        self._shares_of(request)
+        return {"message": f"{made} is ready, and it is copied.", "made": made}
+
+    def _unshare(self, request):
+        from main.core.shared_sketches import read_share_id
+        share = read_share_id(request.get("share"))
+        self.service.shared.stop(share)
+        self._shares_of(request)
+        return {"message": f"{share} no longer works."}

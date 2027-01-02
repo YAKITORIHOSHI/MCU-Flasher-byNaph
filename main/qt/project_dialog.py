@@ -460,6 +460,12 @@ class ProjectDialog(GlassDialog):
         self._btn_ghost_sketch.setToolTip(
             "Start a temporary sketch. Compile and upload now; choose its permanent folder when saving.")
         ghost_actions.addWidget(self._btn_ghost_sketch)
+        self._btn_shared_sketch = self._action("Shared Sketch", "secondary", self._open_shared_sketch, self)
+        self._btn_shared_sketch.setObjectName("btn-shared-sketch")
+        self._btn_shared_sketch.setAutoDefault(False)
+        self._btn_shared_sketch.setDefault(False)
+        self._btn_shared_sketch.setToolTip("Enter the ID that someone gave you and get your own copy of their sketch.")
+        ghost_actions.addWidget(self._btn_shared_sketch)
         ghost_actions.addStretch(1)
         self._btn_close = self._action("Close", "secondary", self.reject, self)
         self._btn_close.setAutoDefault(False)
@@ -1026,6 +1032,23 @@ class ProjectDialog(GlassDialog):
         target = str(Path(tempfile.gettempdir()) / ("ghost-sketch-" + uuid.uuid4().hex))
         title = ghost_sketch_title(micropython=language == MICROPYTHON)
         self._dispatch_project_action(target, title, create, accepted, status)
+
+    _shared_kinds = ("sktch",)  # shared_sketches.SKETCH; MCU Simulator opens its own projects too
+    _shared_refusal = "This ID opens a project of MCU Simulator. Enter it under Shared Sketch there."
+
+    def _open_shared_sketch(self) -> None:
+        """Save the sketch that an ID opens in the SHARED folder, then open it like any existing project."""
+        if self._is_busy():
+            return
+        from main.qt.shared_sketch import SharedSketchDialog
+        dialog = SharedSketchDialog(self._cloud_panel, self, kinds=self._shared_kinds, refusal=self._shared_refusal)
+        dialog.exec()
+        folder = dialog.folder
+        dialog.deleteLater()
+        if folder is not None:
+            self._tabs.setCurrentIndex(0)  # Existing shows the saved copy, also when it cannot open right away
+            self._open_path_edit.setText(str(folder))
+            self._open_validated_project(folder, self._existing_status)
 
     def _current_status_label(self):
         page = self._tabs.currentWidget()

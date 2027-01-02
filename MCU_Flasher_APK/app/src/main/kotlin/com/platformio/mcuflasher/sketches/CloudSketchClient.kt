@@ -38,6 +38,9 @@ internal open class CloudSketchFailure(message: String) : IOException(message)
 /** The Cloud sketch a local copy is linked to was deleted, from this or another device. */
 internal class CloudSketchDeleted : CloudSketchFailure("This Cloud sketch was deleted.")
 
+/** The Database's rules refused a request, or the sign-in ended. */
+internal class CloudAccessDenied : CloudSketchFailure("Cloud access was denied. Sign in again and retry.")
+
 private const val ARDUINO = "Standard Arduino"
 
 internal data class CloudSketchEntry(
@@ -57,10 +60,17 @@ internal interface CloudSketchTransport {
     fun record(path: String): Pair<JsonElement, String>
     /** Writes [sketch] over [path] only while it still has [etag]: a push never overwrites another one. */
     fun replace(path: String, sketch: JsonObject, etag: String): JsonElement
+    /** A value outside the account: [path] starts at the Database's root. */
+    fun shared(path: String): JsonElement
+    /** Writes every one of [changes] or none, each a path below [path], which starts at the Database's root. */
+    fun update(path: String, changes: JsonObject)
 }
 
 /** The desktop's cloud sketch schema, scoped to the authenticated Firebase UID. */
 internal class CloudSketchClient(private val uid: String, private val transport: CloudSketchTransport) {
+    /** IDs of this account's Cloud sketches, and the sketches that other people's IDs open. */
+    fun shares(claims: MutableMap<String, Long>) = SharedSketchClient(uid, transport, this, claims)
+
     private fun ids(): List<String> {
         val keys = transport.get("cloud_sketches", shallow = true)
         if (keys.isJsonNull) return emptyList()
@@ -133,7 +143,13 @@ internal class CloudSketchClient(private val uid: String, private val transport:
         if (!schema.isJsonPrimitive || !schema.asJsonPrimitive.isNumber || schema.asString != "1") {
             throw CloudSketchFailure("This Cloud sketch uses an unsupported format.")
         }
-        val entries = transport.get("$path/versions/r${latest.revision}/files").objectValue().entrySet()
+        return verified(transport.get("$path/versions/r${latest.revision}/files"), latest.name)
+    }
+
+    /** The files of a revision, or of a shared copy of one, checked and named as [download] describes. */
+    fun verified(raw: JsonElement, name: String): List<SketchFile> {
+        val title = name.trim()
+        val entries = raw.objectValue().entrySet()
         if (entries.size !in 1..MAX_SKETCH_FILES) invalid()
         val seen = hashSetOf<String>()
         var total = 0L
@@ -166,7 +182,6 @@ internal class CloudSketchClient(private val uid: String, private val transport:
         if (sketches.isEmpty()) {
             throw CloudSketchFailure("Android opens sketches with a main .ino, .c, .S or main.py file. Open this one on the desktop.")
         }
-        val title = latest.name.trim()
         val primary = sketches.firstOrNull { it.name.substringBeforeLast('.').equals(title, ignoreCase = true) }
             ?: sketches.singleOrNull()
             ?: inos.firstOrNull { mainSketch.containsMatchIn(it.source) }
@@ -175,7 +190,7 @@ internal class CloudSketchClient(private val uid: String, private val transport:
     }
 
     /** The files of a revision, as the desktop writes them: name, content and SHA-256, keyed by the name's Base64. */
-    private fun fileEntries(files: List<SketchFile>): JsonObject {
+    fun fileEntries(files: List<SketchFile>): JsonObject {
         val sizes = files.map { it.source.encodeToByteArray() }
         if (files.isEmpty() || files.size > MAX_SKETCH_FILES || files.first().source.isBlank() ||
             sizes.any { it.size > MAX_SKETCH_FILE_BYTES } || sizes.sumOf { it.size } > MAX_SKETCH_BYTES) {
@@ -242,7 +257,7 @@ internal class CloudSketchClient(private val uid: String, private val transport:
     }
 
     /** The files Cloud keeps: every sketch file but the notes MCU Flasher writes for AI agents, such as AGENTS.md. */
-    private fun cloudFiles(files: List<SketchFile>) = files.filterNot { SketchLayout.isAppNote(it.name) }
+    fun cloudFiles(files: List<SketchFile>) = files.filterNot { SketchLayout.isAppNote(it.name) }
 
     private fun digests(files: JsonObject): Map<String, String> =
         files.entrySet().associate { (_, raw) -> raw.objectValue().let { it.string("name") to it.string("sha256") } }
@@ -322,17 +337,17 @@ internal class CloudSketchClient(private val uid: String, private val transport:
     }
     private fun sha256(bytes: ByteArray): String = MessageDigest.getInstance("SHA-256").digest(bytes)
         .joinToString("") { (it.toInt() and 0xff).toString(16).padStart(2, '0') }
-
-    private fun JsonElement.objectValue(): JsonObject = if (isJsonObject) asJsonObject else invalid()
-
-    private fun JsonObject.string(name: String): String =
-        get(name)?.takeIf { it.isJsonPrimitive && it.asJsonPrimitive.isString }?.asString ?: invalid()
-
-    private fun JsonObject.number(name: String): Long =
-        get(name)?.takeIf { it.isJsonPrimitive && it.asJsonPrimitive.isNumber }?.asString?.toLongOrNull() ?: invalid()
-
-    private fun invalid(): Nothing = throw CloudSketchFailure("The Cloud sketch data is invalid.")
 }
+
+internal fun JsonElement.objectValue(): JsonObject = if (isJsonObject) asJsonObject else invalid()
+
+internal fun JsonObject.string(name: String): String =
+    get(name)?.takeIf { it.isJsonPrimitive && it.asJsonPrimitive.isString }?.asString ?: invalid()
+
+internal fun JsonObject.number(name: String): Long =
+    get(name)?.takeIf { it.isJsonPrimitive && it.asJsonPrimitive.isNumber }?.asString?.toLongOrNull() ?: invalid()
+
+private fun invalid(): Nothing = throw CloudSketchFailure("The Cloud sketch data is invalid.")
 
 /** Sends Firebase ID tokens only to the app's own Database endpoint. */
 internal class FirebaseSketchTransport(private val uid: String, token: String) : CloudSketchTransport {
@@ -342,23 +357,30 @@ internal class FirebaseSketchTransport(private val uid: String, token: String) :
         if (!cloudId.matches(uid) || token.isBlank()) throw CloudSketchFailure("Sign in to access Cloud sketches.")
     }
 
-    override fun get(path: String, shallow: Boolean): JsonElement = request(path, shallow, null, null).first
-    override fun create(path: String, sketch: JsonObject): JsonElement = request(path, false, sketch, "null_etag").first
+    override fun get(path: String, shallow: Boolean): JsonElement = request(mine(path), shallow, null, null).first
+    override fun create(path: String, sketch: JsonObject): JsonElement = request(mine(path), false, sketch, "null_etag").first
+    override fun shared(path: String): JsonElement = request(path, false, null, null).first
+    override fun update(path: String, changes: JsonObject) { request(path, false, changes, null) }
+
+    private fun mine(path: String) = "users/$uid/$path"
 
     override fun record(path: String): Pair<JsonElement, String> {
-        val (value, etag) = request(path, false, null, null, etag = true)
+        val (value, etag) = request(mine(path), false, null, null, etag = true)
         if (etag.isNullOrEmpty()) throw CloudSketchFailure("Cloud did not provide a revision guard. Nothing was changed.")
         return value to etag
     }
 
-    override fun replace(path: String, sketch: JsonObject, etag: String): JsonElement = request(path, false, sketch, etag).first
+    override fun replace(path: String, sketch: JsonObject, etag: String): JsonElement = request(mine(path), false, sketch, etag).first
 
-    /** A Database request; a PUT of [sketch] applies only while the value has [ifMatch] ("null_etag": it is new). */
+    /**
+     * A Database request. With [sketch] it is a PUT that applies only while the value has [ifMatch] ("null_etag": it is
+     * new), or without [ifMatch] a PATCH, which Firebase also takes as a POST with a header.
+     */
     private fun request(
         path: String, shallow: Boolean, sketch: JsonObject?, ifMatch: String?, etag: Boolean = false,
     ): Pair<JsonElement, String?> {
         val query = if (shallow) "shallow=true&auth=$auth" else "auth=$auth"
-        val connection = URL("$CLOUD_DATABASE/users/$uid/$path.json?$query").openConnection() as HttpURLConnection
+        val connection = URL("$CLOUD_DATABASE/$path.json?$query").openConnection() as HttpURLConnection
         connection.instanceFollowRedirects = false
         connection.connectTimeout = 8_000
         connection.readTimeout = 12_000
@@ -367,16 +389,17 @@ internal class FirebaseSketchTransport(private val uid: String, token: String) :
         try {
             if (sketch != null) {
                 val bytes = sketch.toString().encodeToByteArray()
-                connection.requestMethod = "PUT"
+                connection.requestMethod = if (ifMatch == null) "POST" else "PUT"
                 connection.doOutput = true
                 connection.setRequestProperty("Content-Type", "application/json; charset=utf-8")
-                connection.setRequestProperty("If-Match", ifMatch ?: "null_etag")
+                if (ifMatch == null) connection.setRequestProperty("X-HTTP-Method-Override", "PATCH")
+                else connection.setRequestProperty("If-Match", ifMatch)
                 connection.setFixedLengthStreamingMode(bytes.size)
                 connection.outputStream.use { it.write(bytes) }
             }
             when (val status = connection.responseCode) {
                 200 -> Unit
-                401, 403 -> throw CloudSketchFailure("Cloud access was denied. Sign in again and retry.")
+                401, 403 -> throw CloudAccessDenied()
                 412 -> throw CloudSketchFailure(
                     if (ifMatch == "null_etag") "That Cloud sketch already exists. Try saving again."
                     else "This Cloud sketch changed. Pull it before pushing again.",

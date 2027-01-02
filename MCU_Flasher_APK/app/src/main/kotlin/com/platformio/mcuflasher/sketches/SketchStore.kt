@@ -160,9 +160,7 @@ internal class SketchStore(storage: File, accountId: String) {
                 return@synchronized replaceLocal(replacing, localFiles(replacing, primary, others), link)
             }
             val named = if (SketchLayout.isPythonMain(primary.name)) title else primary.name.substringBeforeLast('.')
-            val stem = named.replace(Regex("[^A-Za-z0-9_.-]"), "_")
-                .take(59).trimEnd('.')
-            val preferred = runCatching { SketchName.parse(stem) }.getOrNull() ?: SketchName.parse("CloudSketch")
+            val preferred = nameFrom(named) ?: SketchName.parse("CloudSketch")
             val earlier = Regex("${Regex.escape(preferred.stem)}(?:_(\\d+))?", RegexOption.IGNORE_CASE)
             val copies = sketches().filter { (name, folder) ->
                 earlier.matches(name.stem) && readLink(folder) == null && readFiles(name) == localFiles(name, primary, others)
@@ -173,15 +171,30 @@ internal class SketchStore(storage: File, accountId: String) {
                 writeLink(folder, link.copy(hashes = hashes(readFiles(kept))))
                 return@synchronized open(kept)
             }
-            val occupied = directories().map { it.name }.toSortedSet(String.CASE_INSENSITIVE_ORDER)
-            var name = preferred
-            var index = 2
-            while (name.stem in occupied || others.any { it.name.equals(mainName(name, primary), ignoreCase = true) }) {
-                val suffix = "_${index++}"
-                name = SketchName.parse(preferred.stem.take(59 - suffix.length) + suffix)
-            }
+            val name = freeName(preferred, primary, others)
             createLocal(name, localFiles(name, primary, others), link)
         }
+
+    /** Keeps the [files] of a shared sketch, the main file first, as a new sketch of this phone's own, named after [title]. */
+    fun importShared(files: List<SketchFile>, title: String): StoredSketch = synchronized(fileLock) {
+        val name = freeName(nameFrom(title) ?: SketchName.parse("SharedSketch"), files.first(), files.drop(1))
+        createLocal(name, localFiles(name, files.first(), files.drop(1)), null)
+    }
+
+    private fun nameFrom(title: String): SketchName? =
+        runCatching { SketchName.parse(title.replace(Regex("[^A-Za-z0-9_.-]"), "_").take(59).trimEnd('.')) }.getOrNull()
+
+    /** [preferred], numbered when a sketch has that name, or when a helper file would meet the main file's name. */
+    private fun freeName(preferred: SketchName, primary: SketchFile, others: List<SketchFile>): SketchName {
+        val occupied = directories().map { it.name }.toSortedSet(String.CASE_INSENSITIVE_ORDER)
+        var name = preferred
+        var index = 2
+        while (name.stem in occupied || others.any { it.name.equals(mainName(name, primary), ignoreCase = true) }) {
+            val suffix = "_${index++}"
+            name = SketchName.parse(preferred.stem.take(59 - suffix.length) + suffix)
+        }
+        return name
+    }
 
     /** Records that [name] now holds Cloud sketch [id] at [revision], with these [files]. */
     fun linkCloud(name: SketchName, id: String, revision: Int, files: List<SketchFile>) = synchronized(fileLock) {

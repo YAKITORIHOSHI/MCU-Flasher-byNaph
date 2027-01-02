@@ -43,6 +43,8 @@ class CloudSketchClientTest {
             override fun create(path: String, sketch: JsonObject): JsonElement = error("Not used")
             override fun record(path: String): Pair<JsonElement, String> = error("Not used")
             override fun replace(path: String, sketch: JsonObject, etag: String): JsonElement = error("Not used")
+            override fun shared(path: String): JsonElement = error("Not used")
+            override fun update(path: String, changes: JsonObject) = error("Not used")
         })
 
     private val entry = CloudSketchEntry("s1", "MAIN_EXECUTOR_CODE", 3, 1, 5)
@@ -82,6 +84,8 @@ class CloudSketchClientTest {
         }
 
         override fun create(path: String, sketch: JsonObject): JsonElement = error("Not used")
+        override fun shared(path: String): JsonElement = error("Not used")
+        override fun update(path: String, changes: JsonObject) = error("Not used")
         override fun record(path: String): Pair<JsonElement, String> = record.deepCopy() to "etag${record.hashCode()}"
         override fun replace(path: String, sketch: JsonObject, etag: String): JsonElement {
             if (etag != "etag${record.hashCode()}") throw CloudSketchFailure("This Cloud sketch changed. Pull it before pushing again.")

@@ -193,6 +193,13 @@ support for a combination only after its physical milestones pass.
   before pushing again"), nothing written when the files match, at most 20 revisions and 16 MiB, older
   ones pruned. A deleted Cloud sketch (`CloudSketchDeleted`) unlinks the copy; the next Push makes a new one.
   Confirmations and file names open as nested cards.
+- **Shared Sketch** (`sketches/SharedSketches.kt`, `sketches/SharedSketchDialogs.kt`) is the desktop's
+  `main/core/shared_sketches.py`: IDs `mc-flshr-sktch-` and eight characters. The button sits beside New sketch;
+  **Share** in Files & Cloud makes, copies and stops IDs for the revision that Cloud holds. The published rules count
+  uses and keep the limit, never this app: a use is one PATCH of `used` and the account's claim, and `files` opens for
+  two minutes after it. `SketchSession.sharedClaims` keeps that claim, so a download that broke off takes no second
+  use. The copy is a new local sketch without a `.cloud` link. IDs of MCU Simulator projects (`mc-flshr-simul-`) are
+  sent to the desktop. Verify with `SharedSketchesTest`.
 - The Cloud list shows sketches Android can open (`CloudSketchClient.entries`): Standard Arduino (a root `.ino`
   or `.c`), PLC (a root `.S`) and MicroPython (a root `main.py`), tagged by the desktop's rule (`kindOf`). A new
   sketch's name and the 100-sketch limit count the others too.

@@ -55,6 +55,7 @@ internal fun SketchFilesDialog(
     var renaming by rememberSaveable { mutableStateOf<String?>(null) }
     var deleting by rememberSaveable { mutableStateOf<String?>(null) }
     var confirmPull by rememberSaveable { mutableStateOf(false) }
+    var sharing by rememberSaveable { mutableStateOf(false) }
     var cloudName by rememberSaveable(document.name) { mutableStateOf(document.name.stem) }
     val enabled = !session.busy && !locked
     val link = document.cloudLink
@@ -122,6 +123,7 @@ internal fun SketchFilesDialog(
             }
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End)) {
                 if (link != null) {
+                    GlassButton("Share", { sharing = true }, enabled = enabled, compact = true)
                     GlassButton(
                         "Pull", { if (edited) confirmPull = true else model.pullFromCloud(document) },
                         enabled = enabled, compact = true,
@@ -136,6 +138,9 @@ internal fun SketchFilesDialog(
         }
     }
 
+    if (sharing && link != null) {
+        ShareSketchDialog(model, session, link.id, document.name.stem, edited) { sharing = false }
+    }
     if (adding) {
         AddSketchFileDialog(document, { model.addFiles(document, it) }) { adding = false }
     }

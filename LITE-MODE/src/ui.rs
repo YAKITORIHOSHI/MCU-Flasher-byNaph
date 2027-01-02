@@ -1180,6 +1180,48 @@ struct CloudSketch {
     language: String,
 }
 
+/// What the Open sketch dialog lists under its path field.
+#[derive(Clone, Copy, Default, PartialEq)]
+enum PickerTab {
+    #[default]
+    Recent,
+    Cloud,
+    Shared,
+}
+
+/// An ID of a shared sketch and what it gives. Empty until the worker found one.
+#[derive(Clone, Default, Deserialize)]
+#[serde(default)]
+struct ShareId {
+    id: String,
+    detail: String,
+}
+
+/// The IDs of one Cloud sketch of this account.
+#[derive(Clone, Default, Deserialize)]
+#[serde(default)]
+struct CloudShares {
+    sketch: String,
+    ids: Vec<ShareId>,
+}
+
+/// The whole ID in what a person typed or pasted, as main/core/shared_sketches.py reads it.
+fn share_id(text: &str) -> Option<String> {
+    let lower = text.to_ascii_lowercase();
+    lower.match_indices("mc-flshr-").find_map(|(start, head)| {
+        let end = start + head.len();
+        let kind = ["sktch-", "simul-"]
+            .into_iter()
+            .find(|kind| lower[end..].starts_with(kind))?;
+        let code = text.get(end + kind.len()..end + kind.len() + 8)?;
+        let alone = |found: Option<char>| !found.is_some_and(|c| c.is_ascii_alphanumeric());
+        (code.bytes().all(|byte| byte.is_ascii_alphanumeric())
+            && alone(text[..start].chars().next_back())
+            && alone(text[end + kind.len() + 8..].chars().next()))
+        .then(|| format!("mc-flshr-{kind}{code}"))
+    })
+}
+
 /// Save to Cloud found Cloud sketches with the open sketch's name.
 #[derive(Clone, Default, Deserialize)]
 #[serde(default)]
@@ -1202,6 +1244,10 @@ struct CloudState {
     failed: bool,
     busy: bool,
     conflict: Option<CloudConflict>,
+    shared: ShareId,
+    shares: CloudShares,
+    /// The ID that was just generated.
+    made: String,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -1522,14 +1568,20 @@ pub struct LiteApp {
     project_focus: bool,
     /// Sketch folders open in other Lite windows.
     open_elsewhere: Vec<String>,
-    /// The Open sketch dialog shows the Cloud tab instead of recent sketches.
-    cloud_tab: bool,
+    picker_tab: PickerTab,
     cloud: CloudState,
     /// The worker was asked for the account and its Cloud sketches.
     cloud_asked: bool,
     cloud_email: String,
     cloud_password: String,
     cloud_remember: bool,
+    /// Shared Sketch: the typed ID, and the one that the worker looked up last.
+    shared_input: String,
+    shared_asked: String,
+    share_uses: u32,
+    share_permanent: bool,
+    /// The ID whose Stop sharing waits for a second press.
+    share_stop: String,
     /// The open sketch is a Cloud sketch's own copy.
     source_in_cloud: bool,
     board: String,
@@ -1836,12 +1888,17 @@ impl LiteApp {
             sketch_offered: false,
             project_focus: false,
             open_elsewhere: Vec::new(),
-            cloud_tab: false,
+            picker_tab: PickerTab::Recent,
             cloud: CloudState::default(),
             cloud_asked: false,
             cloud_email: String::new(),
             cloud_password: String::new(),
             cloud_remember: false,
+            shared_input: String::new(),
+            shared_asked: String::new(),
+            share_uses: 1,
+            share_permanent: false,
+            share_stop: String::new(),
             source_in_cloud: false,
             board: String::new(),
             platform: String::new(),
@@ -2706,6 +2763,7 @@ impl LiteApp {
             // A Cloud sketch is on this computer: it opens as a recent sketch would. Busy, it waits in the path field.
             "cloud:open" => {
                 let path = text("path");
+                self.shared_input.clear();
                 self.project_input = path.clone();
                 self.open_project(path);
             }
@@ -2908,9 +2966,17 @@ impl LiteApp {
                         + 26.0
                 };
                 let gap = ui.spacing().item_spacing.x;
-                // Browse, Open sketch and the Recently opened and Cloud tabs share one row when it fits.
-                let one_row = ui.available_width()
-                    >= 116.0 + 144.0 + tab_width("Recently opened") + tab_width("Cloud") + 4.0 * gap;
+                let mut tabs = [
+                    (PickerTab::Recent, "Recently opened"),
+                    (PickerTab::Cloud, "Cloud"),
+                    (PickerTab::Shared, "Shared Sketch"),
+                ];
+                let tabs_width: f32 = tabs.iter().map(|(_, label)| tab_width(label) + gap).sum();
+                // Browse, Open sketch and the tabs share one row when it fits.
+                let one_row = ui.available_width() >= 116.0 + 144.0 + tabs_width + 2.0 * gap;
+                if ui.available_width() < tabs_width {
+                    (tabs[0].1, tabs[2].1) = ("Recent", "Shared");
+                }
                 let actions = action_row(ui, false, 36.0, |ui| {
                     browse = button(
                         ui,
@@ -2932,12 +2998,10 @@ impl LiteApp {
                     });
                     if one_row {
                         ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
-                            // Right to left: Cloud first, so the pair reads Recently opened, Cloud.
-                            if tab(ui, self.cloud_tab, "Cloud").clicked() {
-                                self.cloud_tab = true;
-                            }
-                            if tab(ui, !self.cloud_tab, "Recently opened").clicked() {
-                                self.cloud_tab = false;
+                            for (kind, label) in tabs.into_iter().rev() {
+                                if tab(ui, self.picker_tab == kind, label).clicked() {
+                                    self.picker_tab = kind;
+                                }
                             }
                         });
                     }
@@ -2961,16 +3025,15 @@ impl LiteApp {
                 if ui.available_height() >= footer + 36.0 {
                     if !one_row {
                         ui.horizontal(|ui| {
-                            if tab(ui, !self.cloud_tab, "Recently opened").clicked() {
-                                self.cloud_tab = false;
-                            }
-                            if tab(ui, self.cloud_tab, "Cloud").clicked() {
-                                self.cloud_tab = true;
+                            for (kind, label) in tabs {
+                                if tab(ui, self.picker_tab == kind, label).clicked() {
+                                    self.picker_tab = kind;
+                                }
                             }
                         });
                     }
                     let height = (ui.available_height() - footer - 2.0).max(1.0);
-                    if self.cloud_tab {
+                    if self.picker_tab != PickerTab::Recent {
                         self.cloud_section(ui, height);
                     } else {
                         egui::ScrollArea::vertical()
@@ -3044,6 +3107,7 @@ impl LiteApp {
 
     /// The Open sketch dialog's Cloud tab (python/cloud.py): sign in, open a Cloud sketch to compile and upload,
     /// or save the open sketch to Cloud. Creating accounts and editing sketches stay in the main app.
+    /// Its Shared Sketch tab uses the same account.
     fn cloud_section(&mut self, ui: &mut egui::Ui, height: f32) {
         let palette = Palette::from_context(ui.ctx());
         let ready = self.ready && !self.starting_up();
@@ -3061,11 +3125,16 @@ impl LiteApp {
             "Cloud opens once Lite is ready.".into()
         } else if !self.cloud.configured {
             "The built-in Cloud connection is unavailable.".into()
+        } else if self.picker_tab == PickerTab::Shared {
+            "Sign in to open a shared sketch, or to share one of yours.".into()
         } else {
             "Sign in to open your Cloud sketches here.".into()
         };
         egui::ScrollArea::vertical()
-            .id_salt("cloud-sketches-picker")
+            .id_salt((
+                "cloud-sketches-picker",
+                self.picker_tab == PickerTab::Shared,
+            ))
             .auto_shrink([false, false])
             .min_scrolled_height(height)
             .max_height(height)
@@ -3083,7 +3152,11 @@ impl LiteApp {
                         ui.add(egui::Label::new(RichText::new(&status).color(color)).wrap());
                     });
                 }
-                if self.cloud.signed_in {
+                if self.cloud.signed_in && self.picker_tab == PickerTab::Shared {
+                    self.shared_open(ui, ready);
+                    ui.add_space(6.0);
+                    self.shared_own(ui, ready);
+                } else if self.cloud.signed_in {
                     self.cloud_account(ui);
                     self.cloud_conflict(ui);
                     self.cloud_list(ui, ready);
@@ -3275,6 +3348,150 @@ impl LiteApp {
                 &format!("Opening {name}…"),
             );
         }
+    }
+
+    /// An ID from someone else: what it gives shows first, and opening it saves a copy in the SHARED folder.
+    fn shared_open(&mut self, ui: &mut egui::Ui, ready: bool) {
+        let palette = Palette::from_context(ui.ctx());
+        ui.label(RichText::new("Open a shared sketch").strong());
+        let field = ui.add(
+            egui::TextEdit::singleline(&mut self.shared_input)
+                .hint_text("The ID that you got, such as mc-flshr-sktch-AbCd2345")
+                .margin(egui::vec2(6.0, 6.0))
+                .desired_width(f32::INFINITY),
+        );
+        let id = share_id(&self.shared_input).unwrap_or_default();
+        let found = !id.is_empty() && self.cloud.shared.id == id;
+        if found {
+            ui.label(&self.cloud.shared.detail);
+        } else if id.is_empty() {
+            ui.label(
+                RichText::new("You get your own copy, in your SHARED folder.").color(palette.muted),
+            );
+        }
+        let can_ask = ready && !id.is_empty() && !self.cloud.busy;
+        let mut submit =
+            can_ask && field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+        action_row(ui, false, 36.0, |ui| {
+            ui.add_enabled_ui(can_ask, |ui| {
+                let label = if found {
+                    "Open shared sketch"
+                } else {
+                    "Look it up"
+                };
+                submit |= button(ui, label, "", Tone::Primary, egui::vec2(190.0, 36.0)).clicked();
+            });
+        });
+        if submit && found {
+            self.cloud_request(
+                json!({"action": "shared_open", "share": id}),
+                "Saving the shared sketch…",
+            );
+        } else if submit || (can_ask && self.shared_asked != id) {
+            self.shared_asked = id.clone();
+            self.cloud_request(
+                json!({"action": "shared_look", "share": id}),
+                "Looking for it…",
+            );
+        }
+    }
+
+    /// The account's Cloud sketches; the chosen one shows its IDs and makes new ones.
+    fn shared_own(&mut self, ui: &mut egui::Ui, ready: bool) {
+        ui.label(RichText::new("Share one of your Cloud sketches").strong());
+        if self.cloud.sketches.is_empty() {
+            if !self.cloud.busy {
+                ui.label("No Cloud sketches yet. Save to Cloud in the Cloud tab copies the open sketch there.");
+            }
+            return;
+        }
+        let mut request = None;
+        ui.add_enabled_ui(ready && !self.cloud.busy, |ui| {
+            for sketch in self.cloud.sketches.clone() {
+                let open = self.cloud.shares.sketch == sketch.id;
+                if picker_row(ui, &sketch.name, &sketch.detail, &sketch.language, open).clicked() {
+                    self.share_stop.clear();
+                    if open {
+                        self.cloud.shares = Default::default();
+                    } else {
+                        request = Some((
+                            json!({"action": "shares_of", "sketch": sketch.id}),
+                            "Loading its IDs…",
+                        ));
+                    }
+                } else if open {
+                    request = self.share_ids(ui, &sketch.id).or(request.take());
+                }
+            }
+        });
+        if let Some((request, working)) = request {
+            self.cloud_request(request, working);
+        }
+    }
+
+    fn share_ids(&mut self, ui: &mut egui::Ui, sketch: &str) -> Option<(Value, &'static str)> {
+        let palette = Palette::from_context(ui.ctx());
+        let mut request = None;
+        egui::Frame::new()
+            .fill(palette.surface)
+            .stroke(Stroke::new(2.0_f32, palette.border))
+            .inner_margin(8)
+            .show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                let uses = self.share_uses;
+                ui.horizontal_wrapped(|ui| {
+                    ui.add_enabled(
+                        !self.share_permanent,
+                        egui::DragValue::new(&mut self.share_uses)
+                            .range(1..=100_000)
+                            .prefix("Works ")
+                            .suffix(if uses == 1 { " time" } else { " times" }),
+                    )
+                    .on_hover_text("Click to type a number, or drag.");
+                    ui.checkbox(&mut self.share_permanent, "Permanent")
+                        .on_hover_text("The ID works until you stop sharing it.");
+                });
+                action_row(ui, false, 36.0, |ui| {
+                    if button(ui, "Generate ID", "", Tone::Primary, egui::vec2(130.0, 36.0)).clicked() {
+                        let uses = if self.share_permanent { 0 } else { self.share_uses };
+                        request = Some((
+                            json!({"action": "share", "sketch": sketch, "uses": uses}),
+                            "Generating the ID…",
+                        ));
+                    }
+                });
+                let note = "Your Secret Keys stay with you. Anything typed in the sketch itself goes along.";
+                ui.add(egui::Label::new(RichText::new(note).color(palette.muted)).wrap());
+                for share in self.cloud.shares.ids.clone() {
+                    ui.separator();
+                    ui.add(egui::Label::new(RichText::new(&share.id).strong()).wrap());
+                    ui.add(egui::Label::new(RichText::new(&share.detail).color(palette.muted)).wrap());
+                    let small = egui::vec2(116.0, 32.0);
+                    action_row(ui, false, 32.0, |ui| {
+                        if self.share_stop != share.id {
+                            if button(ui, "Copy", "", Tone::Secondary, egui::vec2(72.0, 32.0)).clicked() {
+                                ui.ctx().copy_text(share.id.clone());
+                                self.cloud.message = format!("Copied {}.", share.id);
+                            }
+                            if button(ui, "Stop sharing", "", Tone::Secondary, small).clicked() {
+                                self.share_stop = share.id.clone();
+                            }
+                            return;
+                        }
+                        ui.label("It opens nothing then.");
+                        if button(ui, "Stop it", "", Tone::Secondary, egui::vec2(84.0, 32.0)).clicked() {
+                            request = Some((
+                                json!({"action": "unshare", "sketch": sketch, "share": share.id}),
+                                "Stopping the ID…",
+                            ));
+                        }
+                        if button(ui, "Keep", "", Tone::Primary, egui::vec2(72.0, 32.0)).clicked() {
+                            self.share_stop.clear();
+                        }
+                    });
+                }
+            });
+        request
     }
 
     fn board_picker(&mut self, ctx: &egui::Context) {
@@ -4950,6 +5167,9 @@ impl LiteApp {
         for event in events {
             self.event(event);
         }
+        if !self.cloud.made.is_empty() {
+            ctx.copy_text(std::mem::take(&mut self.cloud.made));
+        }
         // Catalog refresh and first-upgrade cleanup may still own startup.
         // Keep the requested sketch until the worker can accept it once.
         if self.idle() {
@@ -5699,7 +5919,7 @@ impl LiteApp {
             if sign_in {
                 self.close_keys();
                 self.project_dialog = true;
-                self.cloud_tab = true;
+                self.picker_tab = PickerTab::Cloud;
             }
             return;
         }
@@ -6733,7 +6953,8 @@ mod verification {
     fn pickers_and_resources_fit_short_portrait_and_scaled_desktops() {
         for scale in [1.0, 1.25, 1.5, 1.75, 2.0] {
             // 4 and 5: the Open sketch dialog's Cloud tab, signed in with a name conflict, then signed out.
-            for kind in 0..6 {
+            // 6 and 7: its Shared Sketch tab, the same.
+            for kind in 0..8 {
                 let ctx = egui::Context::default();
                 let mut app = LiteApp::with_context(&ctx, true);
                 ctx.set_pixels_per_point(scale);
@@ -6743,10 +6964,14 @@ mod verification {
                 app.resources_open = true;
                 app.resource_tab = kind == 3;
                 if kind >= 4 {
-                    app.cloud_tab = true;
+                    app.picker_tab = if kind < 6 {
+                        PickerTab::Cloud
+                    } else {
+                        PickerTab::Shared
+                    };
                     app.cloud_asked = true;
                     app.source = "/preview/Sketch".into();
-                    app.event(cloud_fixture(kind == 4));
+                    app.event(cloud_fixture(kind % 2 == 0));
                 }
                 let board = app.boards[0].name.clone();
                 let path = "/preview/Sketch with a long folder name/Sketch.ino";
@@ -6768,7 +6993,7 @@ mod verification {
                             },
                             |ctx| match kind {
                                 0 => app.board_picker(ctx),
-                                1 | 4 | 5 => {
+                                1 | 4..=7 => {
                                     app.project_picker(ctx);
                                 }
                                 _ => app.resources(ctx),
@@ -6777,7 +7002,7 @@ mod verification {
                     }
                     let window = match kind {
                         0 => app.board_geometry,
-                        1 | 4 | 5 => app.project_geometry,
+                        1 | 4..=7 => app.project_geometry,
                         _ => app.resource_geometry,
                     }
                     .unwrap();
@@ -7153,7 +7378,11 @@ mod verification {
             data: if signed_in {
                 json!({"configured": true, "signed_in": true, "email": "maker@example.com", "secure": true,
                        "sketches": [rover.clone()], "message": "A Cloud sketch with this name already exists.",
-                       "failed": true, "busy": false, "conflict": {"name": "Rover", "matches": [rover]}})
+                       "failed": true, "busy": false, "conflict": {"name": "Rover", "matches": [rover]},
+                       "shared": {"id": "mc-flshr-sktch-AbCd2345", "detail": "Blink · 3 files\nThis ID is permanent."},
+                       "shares": {"sketch": "s1", "ids": [
+                           {"id": "mc-flshr-sktch-Xy7kPq2M", "detail": "Used 1 of 5 times · made Jan 02, 2027 10:00"},
+                           {"id": "mc-flshr-sktch-Lm8nRt4W", "detail": "Permanent · not used yet · made Jan 02, 2027 10:00"}]}})
             } else {
                 json!({"configured": true, "signed_in": false, "secure": true, "message": "", "busy": false})
             },
@@ -7165,7 +7394,7 @@ mod verification {
         let ctx = egui::Context::default();
         let mut app = LiteApp::with_context(&ctx, true);
         app.project_dialog = true;
-        app.cloud_tab = true;
+        app.picker_tab = PickerTab::Cloud;
         app.cloud_password = "typed".into();
         app.event(cloud_fixture(true));
         assert!(
@@ -7201,6 +7430,60 @@ mod verification {
             data: json!({"message": "gone"}),
         });
         assert!(!app.cloud.busy);
+    }
+
+    #[test]
+    fn a_shared_id_is_read_out_of_what_was_pasted() {
+        let id = Some("mc-flshr-sktch-AbCd2345".to_owned());
+        for text in [
+            "mc-flshr-sktch-AbCd2345",
+            " Here: MC-FLSHR-sktch-AbCd2345. Enjoy!",
+            "é mc-flshr-mc-flshr-sktch-AbCd2345",
+        ] {
+            assert_eq!(share_id(text), id, "{text}");
+        }
+        assert!(share_id("mc-flshr-simul-AbCd2345").is_some());
+        for text in [
+            "",
+            "mc-flshr-sktch-AbCd234",
+            "mc-flshr-sktch-AbCd23456",
+            "mc-flshr-other-AbCd2345",
+            "mc-flshr-sktch-AbCdé345",
+            "amc-flshr-sktch-AbCd2345",
+        ] {
+            assert_eq!(share_id(text), None, "{text}");
+        }
+    }
+
+    #[test]
+    fn an_entered_id_is_looked_up_once_and_opened_by_a_press() {
+        let ctx = egui::Context::default();
+        let mut app = LiteApp::with_context(&ctx, true);
+        app.project_dialog = true;
+        app.picker_tab = PickerTab::Shared;
+        app.cloud_asked = true;
+        app.ready = true;
+        app.starting = false;
+        app.event(cloud_fixture(true));
+        app.shared_input = "mc-flshr-sktch-".into();
+        let frame = |app: &mut LiteApp| {
+            let _ = ctx.run(egui::RawInput::default(), |ctx| {
+                app.project_picker(ctx);
+            });
+        };
+        frame(&mut app);
+        assert!(
+            app.shared_asked.is_empty(),
+            "Half an ID asks the Cloud nothing"
+        );
+        app.shared_input = "mc-flshr-sktch-AbCd2345".into();
+        frame(&mut app);
+        assert_eq!(app.shared_asked, app.shared_input);
+        app.event(Event {
+            event: "cloud:open".into(),
+            data: json!({"path": "/SHARED/Blink"}),
+        });
+        assert!(app.shared_input.is_empty() && app.project_input == "/SHARED/Blink");
     }
 
     #[test]

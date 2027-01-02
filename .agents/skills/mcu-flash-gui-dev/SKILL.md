@@ -172,6 +172,27 @@ writes `crash.log` beside its `setup.log` (`main.py::_keep_crash_log`): ask for 
 (`src/assets/icons/developer-access-chip.svg`, drawn by `DeveloperArtwork` in `owner_ticket_style.py`, also in `heading()`).
 The phone app's icon: `mcu-flasher-apk`.
 
+## Shared Sketch: cloud sketches that open by an ID
+
+`main/core/shared_sketches.py` (`CloudSketchService.shared`) shares one revision of a cloud sketch at
+`/shared_sketches/<ID>`, outside the account: `mc-flshr-sktch-` and 8 characters for a sketch, `mc-flshr-simul-` for a
+Simulator project. Limit 0 is permanent. `direct/cloud/database.rules.json` counts the uses, hides the list of IDs and
+refuses a use past the limit; never move such a check into the client, and never publish rules without the owner's yes.
+A use is one PATCH of `used` and `claims/<uid>`; `files` opens for two minutes after it, so an interrupted download
+retries without a second use. The snapshot has the Cloud's files only: no Secret Keys, no `AGENTS.md`.
+Deleting the cloud sketch or the account stops its IDs.
+
+`main/qt/shared_sketch.py` has both windows: `ShareDialog` (Cloud's Actions menu, and **Share** beside Push, Pull and
+Versions) and `SharedSketchDialog` (**Shared Sketch** beside Ghost Sketch). The second looks an ID up before it takes a
+use and saves the copy in `SHARED/`, beside `Cloud/`: a new folder each time, numbered when the name is taken, its main
+file named after the folder, without a cloud link. The project window then opens it through the Existing tab. That
+folder is the user's own: no cleanup, update or release build touches it. `_shared_kinds` lets MCU Simulator open both
+kinds; Main and Lite send a project's ID there. Lite has it as a tab of Open sketch (`LITE-MODE/python/cloud.py`
+`_shared_look`, `_shared_open`, `_shares_of`, `_share`, `_unshare`), Android as `SharedSketches.kt`.
+Verify with `verify_shared_sketches.py` (also under the Firebase emulators, against the real rules),
+`verify_cloud_rules.js`, `verify_shared_sketch_ui.py`, Lite's `tools/verify.py`, the Simulator's
+`selftest/test_cloud.py` and Android's `SharedSketchesTest`.
+
 ## December 22: Cloud button, drawing in one frame, Enter, key priority, Lite's editor and terminal
 
 **Cloud button.** `show_cloud_dialog` opens `CloudSketchPanel(this_sketch=True)`: the open sketch only, with Push

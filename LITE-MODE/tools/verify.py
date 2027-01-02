@@ -3,6 +3,7 @@
 from __future__ import annotations
 from contextlib import nullcontext
 import hashlib
+import importlib.util
 import json
 import os
 import queue
@@ -118,6 +119,58 @@ def verify_cloud(check, worker, base):
     saved = ask(action="upload", copy=True)["cloud"]
     check(not saved["failed"] and saved["message"] == "Saved Rover (1) to Cloud." and uploads[-1] == {"duplicate": True},
           "Save a copy keeps both Cloud sketches")
+    verify_shared(check, lite_cloud, base)
+
+
+def verify_shared(check, lite_cloud, base):
+    """Shared Sketch, worker side, with two people on the stand-in database of direct/verify_shared_sketches.py."""
+    place = ROOT.parent / "direct" / "verify_shared_sketches.py"
+    spec = importlib.util.spec_from_file_location("verify_shared_sketches", place)
+    fixture = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(fixture)
+    from main.core.cloud_sketch_service import CloudSketchService
+    database, output, tabs = fixture.MemoryDatabase(), Recorder(), {}
+    for person in ("owner", "friend"):
+        downloads = base / f"shared-{person}"
+        service = CloudSketchService(credential_store=fixture.MemoryStore(), transport=database, data_dir=base / f"data-{person}",
+                                     source_root_provider=lambda downloads=downloads: downloads)
+        service.create_account(f"{person}@example.com", "fixture-password")
+        tabs[person] = lite_cloud.LiteCloud(output, downloads, lambda: None, service=service)
+
+    def ask(person, **request):
+        output.events.clear()
+        tabs[person].request({**request, "id": 41})
+        deadline = time.monotonic() + 10
+        while not any(event == "cloud" for event, _ in output.events) and time.monotonic() < deadline:
+            time.sleep(.01)
+        answer = dict(output.events)
+        return answer["cloud"], answer.get("cloud:open")
+
+    project = base / "shared-local" / "Blink"
+    project.mkdir(parents=True)
+    (project / "Blink.ino").write_text("void setup() {}\nvoid loop() {}\n", encoding="utf-8")
+    sketch = tabs["owner"].service.upload_project(project)["id"]
+    made, _ = ask("owner", action="share", sketch=sketch, uses=1)
+    share = made["made"]
+    check(share.startswith("mc-flshr-sktch-") and share in made["message"] and made["shares"]["sketch"] == sketch
+          and made["shares"]["ids"][0]["detail"].startswith("Used 0 of 1 time"), "an ID for a Cloud sketch is made and listed")
+    check("made" not in ask("owner", action="list")[0], "an ID is copied once, when it is made")
+    seen, opened = ask("friend", action="shared_look", share=share)
+    check(seen["shared"] == {"id": share, "detail": "Blink · 1 file\nThis ID works 1 more time. Opening it takes one."} and not opened,
+          "an entered ID shows its sketch before it takes a use")
+    done, opened = ask("friend", action="shared_open", share=share)
+    folder = base / "shared-friend" / "SHARED" / "Blink"
+    check(opened == {"path": str(folder)} and (folder / "Blink.ino").is_file() and not done["shared"],
+          "the shared sketch is saved in the SHARED folder and opens")
+    used, opened = ask("friend", action="shared_look", share=share)
+    check(used["failed"] and "used" in used["message"] and not opened, "an ID that is used up opens nothing")
+    wrong, _ = ask("friend", action="shared_look", share="mc-flshr-simul-AbCd2345")
+    check(wrong["failed"] and "MCU Simulator" in wrong["message"], "the ID of a simulator project is sent to MCU Simulator")
+    stopped, _ = ask("owner", action="unshare", sketch=sketch, share=share)
+    check(not stopped["shares"]["ids"] and not ask("owner", action="share", sketch=sketch, uses=0)[0]["failed"],
+          "an ID stops, and a permanent one is made")
+    refused, _ = ask("owner", action="share", sketch=sketch, uses="many")
+    check(refused["failed"], "a share without a count of uses is refused")
 
 
 def verify_cloud_keys(check, ask, window, secret_keys, sketch, base):

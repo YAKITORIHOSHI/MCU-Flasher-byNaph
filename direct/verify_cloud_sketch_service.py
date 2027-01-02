@@ -1414,11 +1414,10 @@ class CloudChecks(unittest.TestCase):
         self.http.calls.clear()
         self.service.delete_account(" current literal password ")
         self.assertEqual(json.loads(self.http.calls[0].data)["password"], " current literal password ")
-        self.assertEqual(self.http.calls[1].get_method(), "DELETE")
-        # The Secret Keys vault goes with the account's sketches, before the identity itself.
-        self.assertEqual(self.http.calls[2].get_method(), "DELETE")
-        self.assertTrue(self.http.calls[2].full_url.split("?")[0].endswith("/secret_vault.json"))
-        self.assertTrue(self.http.calls[3].full_url.split("?")[0].endswith(":delete"))
+        # Its shared IDs stop first, then the sketches and the Secret Keys vault go, before the identity itself.
+        self.assertEqual([(call.get_method(), call.full_url.split("?")[0].rsplit("/", 1)[1]) for call in self.http.calls[1:4]],
+                         [("GET", "shared_ids.json"), ("DELETE", "cloud_sketches.json"), ("DELETE", "secret_vault.json")])
+        self.assertTrue(self.http.calls[4].full_url.split("?")[0].endswith(":delete"))
         self.assertFalse(self.service.is_authenticated)
         self.assertTrue((self.local / "Sketch.ino").exists())
 

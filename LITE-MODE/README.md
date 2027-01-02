@@ -54,6 +54,10 @@ native executables.
    the open sketch to your Cloud as a new Cloud sketch: when the name is taken,
    **Replace** adds it as that sketch's newest revision and **Save a copy** keeps
    both. Create accounts, and push or pull Cloud sketches, in the main app.
+   The dialog's **Shared Sketch** tab opens an ID that someone gave you: it shows the
+   sketch first, and **Open shared sketch** saves your own copy in the main app's
+   `SHARED` folder. Below it, choose one of your Cloud sketches to make an ID that
+   works a number of times or always, and to copy or stop the IDs it has.
    **Secret Keys** opens below **Open sketch**. Enter your password if asked.
    The key list expands from the center of the workspace. **Add from Cloud** copies
    the keys you tick. If Local and Global Keys share a name, choose below the list

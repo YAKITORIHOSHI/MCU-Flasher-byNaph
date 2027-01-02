@@ -14,7 +14,7 @@ from gui.circuit_canvas import CircuitScene
 from gui.languages import C, MICROBIT_CPP, language_of, languages
 from gui.sketch_project import CIRCUIT, SKETCHES, BoardSketch, ProjectFolder, Sketch, SketchFolder, find_entry
 from gui.uno_sketch import empty_sketch
-from main.core import config
+from main.core import config, shared_sketches
 from main.core.cloud_sketch_service import SIMULATOR_PROJECT, CloudSketchService, read_project_link
 from main.core.ghost_sketch import sketch_name_problem
 from main.core.simulator_link import find_simulator
@@ -432,6 +432,7 @@ class _ProjectCloudPanel(CloudSketchPanel):
     def _name_actions(self):
         self._rename_sketch_action.setText(f"Rename {self._noun}…")
         self._delete_sketch_action.setText(f"Delete {self._noun}…")
+        self._share_sketch_action.setText(f"Share {self._noun}…")
         self._name_primary(self.width() < 480)
         self._open_btn.setAccessibleName(f"Open cloud {self._noun}")
         self._upload_btn.setToolTip(f"Choose a local {self._noun} to upload to your account")
@@ -586,6 +587,7 @@ class ProjectPicker(project_dialog.ProjectDialog):
             save.setAutoDefault(False)
             footer.addWidget(save)
         self._btn_ghost_sketch.setToolTip("Start with an empty circuit. Choose a folder when you save it.")
+        self._btn_shared_sketch.setToolTip("Enter the ID that someone gave you and get your own copy of their project or sketch.")
 
     def _apply_dialog_theme(self, theme_mode=None):
         super()._apply_dialog_theme(theme_mode or theme.Theme.active_theme)
@@ -646,6 +648,8 @@ class ProjectPicker(project_dialog.ProjectDialog):
             if types.itemData(index) != ARDUINO:
                 types.removeItem(index)
         types.setCurrentIndex(0)  # a project starts without a board, and each board's Sketch page has its languages
+
+    _shared_kinds = (shared_sketches.SKETCH, shared_sketches.SIMULATOR)
 
     def _choose_ghost_language(self):
         return ARDUINO

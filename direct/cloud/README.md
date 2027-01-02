@@ -22,6 +22,9 @@ security comes from authenticated user isolation and deployed rules.
    preserve both `/owner/{uid}/tickets` and all existing children under the
    account's `/users/{uid}` path, including legacy tickets; cloud sketches
    live at `/users/{uid}/cloud_sketches/{sketchId}`.
+   Sketches that an account shares by an ID live apart from it, at
+   `/shared_sketches/{ID}`, with the account's own list at
+   `/users/{uid}/shared_ids`. See [Shared sketches](#shared-sketches).
 3. Publish reviewed rules only to the correct application database. Enabling
    Authentication alone does not enable sketch storage. `Permission denied`
    means the cloud endpoint was reached but this operation was denied by its
@@ -178,6 +181,29 @@ application networking. Cloud and Developer Access each check Firebase directly.
 All authenticated requests validate Firebase HTTPS destinations and reject
 redirects so credentials cannot be forwarded to another host.
 
+## Shared sketches
+
+`main/core/shared_sketches.py` copies one revision of a cloud sketch to
+`/shared_sketches/{ID}`: `owner`, `info` (name, file count, time, `limit`), `used`,
+`claims/{uid}` and `files`. The ID has eight random characters after
+`mc-flshr-sktch-` (a sketch) or `mc-flshr-simul-` (a project of MCU Simulator).
+The rules, not the client, hold what an ID allows:
+
+- Only signed-in accounts read anything, and only below an ID that they know.
+  `/shared_sketches` itself is not readable, so nobody can list the IDs.
+- `info` and `used` tell what an ID opens, before a use.
+- A use adds one to `used` and sets the account's own claim to the server's time,
+  both in one write. It is refused once `used` has reached a `limit` other than 0.
+- `files` are readable for two minutes after the account's claim, or always with
+  `limit` 0, which is a permanent ID.
+- The owner alone creates and removes an ID. Nobody can change its files, its limit
+  or its count afterwards.
+
+Deleting the cloud sketch or the account stops its IDs. Copies that people already
+have stay theirs: they are ordinary local sketches in the source folder's `SHARED/`,
+without a cloud link. An account shares at most 100 IDs, a limit of the client.
+An app that meets rules without these paths says that sharing is not switched on yet.
+
 ## Verification
 
 Run the app's private Python with `-B direct/verify_cloud_sketch_service.py`.
@@ -205,6 +231,8 @@ Run it through Firebase `emulators:exec --only database,auth` using a synthetic
 `demo-mcu-cloud-rules` project and an isolated `temp/` configuration. It requires
 explicit loopback `FIREBASE_DATABASE_EMULATOR_HOST` and
 `FIREBASE_AUTH_EMULATOR_HOST` values and refuses production hosts.
+`direct/verify_shared_sketches.py` runs the sharing client against a database in
+memory, and under the same emulators against the real rules too.
 
 REST behavior follows the official
 [Authentication REST API](https://firebase.google.com/docs/reference/rest/auth),

@@ -54,6 +54,7 @@ import io.github.rosemoe.sora.text.ContentListener
 import java.io.File
 import java.io.IOException
 import java.util.Locale
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.ExecutionException
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.TimeoutException
@@ -223,6 +224,15 @@ internal class SketchSession(val uid: String, val email: String, val store: Sket
     var entries by mutableStateOf(emptyList<SketchEntry>())
     var cloudEntries by mutableStateOf<List<CloudSketchEntry>?>(null)
     var cloudError by mutableStateOf<String?>(null)
+    /** Shared Sketch: what the entered ID opens, and the last result of its card. */
+    var sharedFound by mutableStateOf<SharedSketch?>(null)
+    var sharedStatus by mutableStateOf<CardStatus?>(null)
+    /** The ID that [sharedStatus] is about: another one can be typed meanwhile. */
+    var sharedAsked by mutableStateOf<String?>(null)
+    /** The IDs of the open sketch, once its Share card has read them. */
+    var shares by mutableStateOf<List<SharedSketch>?>(null)
+    var sharesStatus by mutableStateOf<CardStatus?>(null)
+    val sharedClaims = ConcurrentHashMap<String, Long>()
     /** The Files & Cloud card's last result. */
     var filesStatus by mutableStateOf<CardStatus?>(null)
     var document by mutableStateOf<SketchDocument?>(null)
@@ -412,6 +422,63 @@ internal class SketchViewModel(application: Application) : AndroidViewModel(appl
             entries = list
             document = SketchDocument(opened, store.buildFolder(opened.entry.name))
             notice = kept
+        }
+    }
+
+    /** Forgets what the Shared Sketch card showed, as another ID is typed or the card closes. */
+    fun clearShared() {
+        session?.sharedFound = null
+        session?.sharedStatus = null
+        session?.sharedAsked = null
+    }
+
+    /** What the shared sketch [id] is. Takes no use. */
+    fun lookUpShared(id: String) {
+        val active = session ?: return
+        if (active.busy) return
+        clearShared()
+        active.sharedAsked = id
+        cloudWork({ cloud, _ -> cloud.shares(active.sharedClaims).lookUp(id) }, { sharedStatus = CardStatus(it, failed = true) }) {
+            sharedFound = it
+        }
+    }
+
+    /** Takes one use of [shared] and opens it as a new sketch of this phone's own. */
+    fun openShared(shared: SharedSketch) {
+        val active = session ?: return
+        if (active.busy) return
+        active.sharedStatus = null
+        cloudWork({ cloud, local ->
+            local.importShared(cloud.shares(active.sharedClaims).download(shared), shared.name) to local.list()
+        }, { sharedStatus = CardStatus(it, failed = true) }) { (opened, list) ->
+            entries = list
+            sharedFound = null
+            document = SketchDocument(opened, store.buildFolder(opened.entry.name))
+            notice = "Saved ${opened.entry.name.stem} in Sketches. It is your own copy of the shared sketch."
+        }
+    }
+
+    fun loadShares(sketchId: String) = changeShares(sketchId, null) {}
+
+    /** Shares what Cloud holds of sketch [sketchId] now; [made] gets the new ID. */
+    fun share(sketchId: String, limit: Int, made: (String) -> Unit) {
+        var id = ""
+        changeShares(sketchId, { "$id is ready, and it is copied.".also { _ -> made(id) } }) { id = it.create(sketchId, limit).id }
+    }
+
+    fun stopSharing(sketchId: String, id: String) = changeShares(sketchId, { "$id no longer works." }) { it.stop(id) }
+
+    private fun changeShares(sketchId: String, result: (() -> String)?, change: (SharedSketchClient) -> Unit) {
+        val active = session ?: return
+        if (active.busy) return
+        active.sharesStatus = null
+        cloudWork({ cloud, _ ->
+            val client = cloud.shares(active.sharedClaims)
+            change(client)
+            client.list(sketchId)
+        }, { sharesStatus = CardStatus(it, failed = true) }) { rows ->
+            shares = rows
+            sharesStatus = result?.let { CardStatus(it(), failed = false) }
         }
     }
 

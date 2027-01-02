@@ -140,6 +140,7 @@ latest version.
 | Add, rename or delete files | The **+** chip after the last source tab, and the context menu on source tabs |
 | Keep passwords and tokens out of the sketch | Open **SECRET KEY** beside the source tabs. When asked, enter your password to open the key list in place. Add a key (type, name, value) under **Local Keys**, **Global Keys** or **Cloud Keys** (requires sign-in), then use its name in the sketch (C/C++ macro, MicroPython `secret_keys`). If Local and Global Keys share a name, choose below the list which one the sketch uses. |
 | Save the open sketch to your cloud, push it or pull it | **Cloud** in the title bar; **Project** → **Cloud** lists all your cloud sketches |
+| Share a sketch with someone | **Share** in the **Cloud** window makes an ID that works a number of times or always. They enter it under **Shared Sketch**, beside **Ghost Sketch**, and get their own copy in the `SHARED` folder. Both of you need an MCU Flasher account |
 | Add web files for the board | **+** → **Web Bundle** adds `data/`; Upload writes it to the board's LittleFS |
 | Rename the sketch | **Rename sketch…** in a source tab's menu, or **Rename…** on the project window's Recent tab |
 | Watch serial output | The **Serial Monitor** tab; the baud rate follows `Serial.begin()`, and **Logs** shows one `<LOGS#Name>` log at a time |

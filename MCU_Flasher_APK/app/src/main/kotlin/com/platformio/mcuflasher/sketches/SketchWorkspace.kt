@@ -283,6 +283,7 @@ private fun SketchLibraryScreen(
     var adding by rememberSaveable { mutableStateOf(false) }
     var tickets by rememberSaveable { mutableStateOf(false) }
     var searching by rememberSaveable { mutableStateOf(false) }
+    var sharedSketch by rememberSaveable { mutableStateOf(false) }
     var deleting by remember { mutableStateOf<SketchName?>(null) }
     val entries = remember(session.entries, section) {
         when (section) {
@@ -318,6 +319,7 @@ private fun SketchLibraryScreen(
         signOut = model::signOut,
         openTickets = { tickets = true },
         openSearch = { searching = true },
+        openShared = { sharedSketch = true },
     )
     deleting?.let { name ->
         GlassDialog(
@@ -338,6 +340,7 @@ private fun SketchLibraryScreen(
         }
     }
     if (tickets) DeveloperTicketsScreen(session.uid, session.email) { tickets = false }
+    if (sharedSketch) SharedSketchDialog(model, session) { sharedSketch = false }
     if (searching) SketchSearchCard(session.store, model::openAt) { searching = false }
     if (adding) {
         NewSketchDialog(model, session) {
@@ -366,6 +369,7 @@ private fun SketchLibrary(
     signOut: () -> Unit,
     openTickets: () -> Unit,
     openSearch: () -> Unit,
+    openShared: () -> Unit,
 ) {
     val busy = session.busy
     val isCloud = section == SketchSection.CLOUD
@@ -449,10 +453,14 @@ private fun SketchLibrary(
                     }
                 }
                 if (busy && !listed) GlassSpinner(Modifier.align(Alignment.Center), size = 28.dp, description = "Loading sketches")
-                GlassButton(
-                    "New sketch", add, Modifier.align(Alignment.BottomEnd).padding(vertical = 16.dp),
-                    enabled = !busy, primary = true, icon = R.drawable.ic_sketch_add, raised = true,
-                )
+                FlowRow(
+                    Modifier.align(Alignment.BottomEnd).padding(vertical = 16.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    GlassButton("Shared Sketch", openShared, enabled = !busy, raised = true)
+                    GlassButton("New sketch", add, enabled = !busy, primary = true, icon = R.drawable.ic_sketch_add, raised = true)
+                }
             }
         }
     }

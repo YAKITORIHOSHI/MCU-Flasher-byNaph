@@ -66,7 +66,53 @@
           },
           "password": {".validate": "newData.isString() && newData.val().beginsWith('scrypt:') && newData.val().length <= 160"},
           "$other": {".validate": false}
+        },
+        "shared_ids": {
+          "$share": {
+            ".validate": "$share.matches(/^mc-flshr-(sktch|simul)-[A-Za-z0-9]{8}$/) && newData.hasChildren(['sketch_id', 'created_at'])",
+            "sketch_id": {".validate": "newData.isString() && newData.val().matches(/^[A-Za-z0-9_-]{1,128}$/)"},
+            "created_at": {".validate": "newData.isNumber() && newData.val() <= now + 300000"},
+            "$other": {".validate": false}
+          }
         }
+      }
+    },
+    "shared_sketches": {
+      "$share": {
+        ".write": "auth != null && (!data.exists() || data.child('owner').val() == auth.uid) && (!newData.exists() || newData.child('owner').val() == auth.uid)",
+        ".validate": "$share.matches(/^mc-flshr-(sktch|simul)-[A-Za-z0-9]{8}$/) && newData.hasChildren(['owner', 'info', 'used', 'files'])",
+        "owner": {".validate": "newData.isString() && newData.val() == auth.uid"},
+        "info": {
+          ".read": "auth != null",
+          ".validate": "newData.hasChildren(['name', 'file_count', 'created_at', 'limit'])",
+          "name": {".validate": "newData.isString() && newData.val().length > 0 && newData.val().length <= 100"},
+          "file_count": {".validate": "newData.isNumber() && newData.val() % 1 == 0 && newData.val() >= 1 && newData.val() <= 128"},
+          "created_at": {".validate": "newData.isNumber() && newData.val() <= now + 300000"},
+          "limit": {".validate": "newData.isNumber() && newData.val() % 1 == 0 && newData.val() >= 0 && newData.val() <= 100000"},
+          "$other": {".validate": false}
+        },
+        "used": {
+          ".read": "auth != null",
+          ".write": "auth != null && data.exists() && newData.val() == data.val() + 1 && (data.parent().child('info/limit').val() == 0 || newData.val() <= data.parent().child('info/limit').val()) && newData.parent().child('claims').child(auth.uid).val() == now",
+          ".validate": "newData.isNumber() && newData.val() % 1 == 0 && newData.val() >= 0 && (newData.parent().child('info/limit').val() == 0 || newData.val() <= newData.parent().child('info/limit').val())"
+        },
+        "claims": {
+          "$claimer": {
+            ".write": "auth != null && $claimer == auth.uid && newData.val() == now && newData.parent().parent().child('used').val() == data.parent().parent().child('used').val() + 1",
+            ".validate": "newData.isNumber()"
+          }
+        },
+        "files": {
+          ".read": "auth != null && (data.parent().child('info/limit').val() == 0 || data.parent().child('claims').child(auth.uid).val() > now - 120000)",
+          "$file": {
+            ".validate": "newData.hasChildren(['name', 'content', 'sha256']) && $file.matches(/^[A-Za-z0-9_-]{1,320}$/)",
+            "name": {".validate": "newData.isString() && newData.val().length > 0 && newData.val().length <= 240 && !newData.val().beginsWith('.') && !newData.val().contains('/') && !newData.val().contains('\\\\') && !newData.val().contains(':') && newData.val().matches(/^.+\\.(ino|cpp|c|h|hpp|py|txt)$/i)"},
+            "content": {".validate": "newData.isString() && newData.val().length <= 1048576"},
+            "sha256": {".validate": "newData.isString() && newData.val().matches(/^[a-f0-9]{64}$/)"},
+            "$other": {".validate": false}
+          }
+        },
+        "$other": {".validate": false}
       }
     }
   }

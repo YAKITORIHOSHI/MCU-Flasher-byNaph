@@ -18,6 +18,15 @@ them, see the [README](README.md).
 
 ## What it does
 
+- **Shared sketches.** **Share** in Cloud makes an ID for a cloud sketch:
+  `mc-flshr-sktch-` and eight characters for a sketch, `mc-flshr-simul-` for a
+  project of MCU Simulator. You choose how many times an ID works, or make it
+  permanent, and you can stop it at any time. Someone else enters the ID under
+  **Shared Sketch**, beside **Ghost Sketch**, sees what it opens and gets a copy of
+  their own in the `SHARED` folder, next to `Cloud`. It is in MCU Flasher, MCU Lite,
+  MCU Simulator and the Android app, and both people need an MCU Flasher account.
+  The cloud itself counts the uses. An ID opens that one copy and nothing else of
+  the account, and Secret Keys never go along.
 - **Boards from a web address.** Boards of a package index that you add by its
   address are prepared like the built-in ones. Each chip in a package's menu, such
   as ATtiny25, 45 and 85, is a board of its own, and a board that PlatformIO lacks

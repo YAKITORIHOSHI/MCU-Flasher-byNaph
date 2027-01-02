@@ -693,6 +693,7 @@ class CloudSketchPanel(QWidget):
         self._sketch_actions = self._button("Actions", lambda: None, self._sketch_header)
         self._sketch_actions.setAccessibleName("Selected cloud sketch actions")
         self._sketch_menu = GlassMenu(self._sketch_actions)
+        self._share_sketch_action = self._sketch_menu.addAction("Share sketch…", self._share_sketch)
         self._rename_sketch_action = self._sketch_menu.addAction("Rename sketch…", self._rename_sketch)
         self._delete_sketch_action = self._sketch_menu.addAction("Delete sketch…", self._delete_sketch)
         self._sketch_actions.setMenu(self._sketch_menu)
@@ -726,7 +727,8 @@ class CloudSketchPanel(QWidget):
         self._push_btn = self._button("Push changes", self._push_current, self._linked_actions)
         self._pull_btn = self._button("Pull latest", self._pull_current, self._linked_actions)
         self._history_btn = self._button("Versions", self._load_history, self._linked_actions)
-        for button in (self._push_btn, self._pull_btn, self._history_btn):
+        self._share_btn = self._button("Share", self._share_linked, self._linked_actions)
+        for button in (self._push_btn, self._pull_btn, self._history_btn, self._share_btn):
             linked_actions.addWidget(button, 1)
         linked_layout.addWidget(self._linked_actions)
         sketches.addWidget(self._linked_section)
@@ -1375,6 +1377,7 @@ class CloudSketchPanel(QWidget):
         self._upload_btn.setEnabled(idle and authenticated and not self._backend_busy())
         selected = bool(self._selected_sketch())
         self._sketch_actions.setEnabled(idle and authenticated and selected and not self._backend_busy())
+        self._share_sketch_action.setEnabled(self._sketch_actions.isEnabled())
         self._rename_sketch_action.setEnabled(self._sketch_actions.isEnabled())
         self._delete_sketch_action.setEnabled(self._sketch_actions.isEnabled())
         link = self._state.get("link")
@@ -1390,7 +1393,7 @@ class CloudSketchPanel(QWidget):
             self._upload_btn.setVisible(not linked_account)
         if not linked_account:
             self._history_box.hide()
-        for button in (self._push_btn, self._pull_btn, self._history_btn):
+        for button in (self._push_btn, self._pull_btn, self._history_btn, self._share_btn):
             button.setEnabled(idle and authenticated and linked_account and not self._backend_busy())
         self._restore_btn.setEnabled(self._pull_btn.isEnabled() and self._revisions.count() > 0)
         secure = self._state.get("secure", (False, ""))[0]
@@ -1584,6 +1587,29 @@ class CloudSketchPanel(QWidget):
             from main.qt.sketch_rename import rename_closed_sketch
             rename_cloud(rename_closed_sketch(self, self._backend, str(folder), name, cloud=False) or None)
 
+    def _share_sketch(self):
+        """Make and manage the IDs that open the selected cloud sketch."""
+        self._share(dict(self._selected_sketch()))
+
+    def _share_linked(self):
+        link = self._current_link()
+        if link:
+            row = next((row for row in self._state.get("sketches", []) if row.get("id") == link["sketch_id"]), {})
+            self._share({"id": link["sketch_id"], "name": row.get("name") or link.get("name") or f"this {self._noun}"})
+
+    def _share(self, row):
+        if row.get("id") and self._state.get("authenticated") and not (self._busy or self._waiting_for_save or self._closed):
+            from main.qt.shared_sketch import ShareDialog
+            dialog = ShareDialog(self._service, row, self, noun=self._noun)
+            dialog.exec()
+            dialog.deleteLater()
+
+    def refresh_account(self):
+        """A sign-in from another window of this one's account shows here at once, or when this view next opens."""
+        self._initialized = False
+        if self.isVisible() and not self._busy:
+            self._initialize()
+
     def _delete_sketch(self):
         if self._busy or self._waiting_for_save or self._closed or self._backend_busy() or not self._state.get("authenticated"):
             return
@@ -1591,7 +1617,7 @@ class CloudSketchPanel(QWidget):
         if not row:
             return
         prompt = QMessageBox(QMessageBox.Icon.Warning, f"Delete cloud {self._noun}",
-                             f'Permanently delete “{row.get("name", "Cloud sketch")}” and its cloud version history? Local {self._noun} files are kept.',
+                             f'Permanently delete “{row.get("name", "Cloud sketch")}” and its cloud version history? IDs that share it stop working. Local {self._noun} files are kept.',
                              QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No, self)
         prompt.setTextFormat(Qt.TextFormat.PlainText)
         prompt.setDefaultButton(QMessageBox.StandardButton.No)

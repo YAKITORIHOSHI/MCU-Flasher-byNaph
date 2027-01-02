@@ -11,6 +11,7 @@ import binascii
 import concurrent.futures
 import concurrent.futures.thread
 import contextlib
+import functools
 import hashlib
 import json
 import os
@@ -716,6 +717,12 @@ class CloudSketchService:
         """A short, stable name for the signed-in account on this computer (never the uid itself)."""
         return self._account_folder() if self.is_authenticated else ""
 
+    @functools.cached_property
+    def shared(self):
+        """The sketches that this account shares by an ID, and those that others share."""
+        from main.core.shared_sketches import SharedSketches
+        return SharedSketches(self)
+
     def secret_vault(self, method: str, path: str = "", payload=None):
         """The signed-in account's Cloud Keys: its vault key and the values sealed with it."""
         with self._lock:
@@ -1088,6 +1095,12 @@ class CloudSketchService:
                 raise CloudError(str(error)) from None
 
     def _database(self, method: str, path: str, payload=None, *, headers=None, query=None):
+        """A request below the signed-in account's own part of the database."""
+        return self._cloud(method, "users/" + _safe_id(self._uid) + "/" + path if self._uid else "", payload,
+                           headers=headers, query=query)
+
+    def _cloud(self, method: str, path: str, payload=None, *, headers=None, query=None):
+        """A signed-in request at ``path`` from the top of the database, where the published rules decide."""
         if not self.is_authenticated:
             raise CloudError("Sign in to your cloud account first.")
         for attempt in range(2):
@@ -1095,7 +1108,7 @@ class CloudSketchService:
                 self._refresh()
             cfg = self._config()
             params = {"auth": self._id_token, **(query or {})}
-            url = cfg["firebase_database_url"] + "/users/" + _safe_id(self._uid) + "/" + path + ".json?"
+            url = cfg["firebase_database_url"] + "/" + path + ".json?"
             try:
                 return self._request(method, url + urllib.parse.urlencode(params), payload, headers=headers)
             except CloudDenied as denied:
@@ -1112,6 +1125,7 @@ class CloudSketchService:
             self._session(value, expected_uid=uid)
             # Cloud sketches are deleted while the fresh credential still authorizes
             # access. If Auth deletion fails, report the partial outcome accurately.
+            self.shared.stop_sketch()
             self._database("DELETE", "cloud_sketches")
             self._database("DELETE", "secret_vault")
             try:
@@ -1623,6 +1637,7 @@ class CloudSketchService:
             record, etag = self._record(sketch_id)
             if type(expected_revision) is not int or record["meta"]["revision"] != expected_revision:
                 raise CloudConflict("This cloud sketch changed. Refresh before deleting it.")
+            self.shared.stop_sketch(sketch_id)  # Nobody opens by an ID what its owner deleted.
             self._database("DELETE", "cloud_sketches/" + sketch_id, headers={"If-Match": etag})
             # Local working sources, links and recovery copies belong to the user.
 

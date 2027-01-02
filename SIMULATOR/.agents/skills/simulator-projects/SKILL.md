@@ -64,6 +64,10 @@ The Cloud carries the .mcusim byte for byte, as text of at most 1 MiB, with the 
 - **A project has one circuit file.** A pull brings it under a new name when the project was renamed on another computer, and takes the old one away. `gui/sketch_project.py::ProjectFolder.follow` goes on in the new file, and no save writes the old name again. Two circuits in a folder from an earlier version are told to the person when the project opens.
 - **A project that was uploaded from here is this computer's copy**, also outside the Cloud folder: `gui/projects.py::_ProjectCloudPanel._working_folder`. The Cloud tab asks about it when it differs, and never downloads a second one, which would be as old as the last push.
 
+## Shared by an ID
+
+A project in the Cloud gets IDs such as `mc-flshr-simul-AbCd2345` from `../main/core/shared_sketches.py`, and a sketch gets `mc-flshr-sktch-` ones. `gui/projects.py::ProjectPicker` opens both kinds: `_shared_kinds` says so, while MCU Flasher's own window sends a project's ID here. The copy is an ordinary folder in `SHARED`, beside `Cloud`, without a Cloud link, and its .mcusim has the folder's name. It then opens as if it was chosen on the Existing tab, so a sketch asks for its board.
+
 ## Versions
 
 - `gui/schematic.py::PROJECT_VERSION` is the newest. All earlier versions still open.

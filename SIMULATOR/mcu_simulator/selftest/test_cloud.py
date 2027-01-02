@@ -28,10 +28,10 @@ from sim.parts import create_part
 from sim.pinhub import MCU
 
 
-def _stand_in():
+def _stand_in(name="verify_cloud_sketch_service"):
     """The Cloud of MCU Flasher's own checks."""
-    place = Path(theme._PROJECT_ROOT) / "direct" / "verify_cloud_sketch_service.py"
-    spec = importlib.util.spec_from_file_location("verify_cloud_sketch_service", place)
+    place = Path(theme._PROJECT_ROOT) / "direct" / f"{name}.py"
+    spec = importlib.util.spec_from_file_location(name, place)
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module
@@ -307,8 +307,50 @@ def check_sketch_with_circuit(app, home, office, root) -> None:
     close(here, there, kept)
 
 
+def check_shared_ids(app, home, office, root) -> None:
+    """Someone else enters the ID of a project, or of a sketch for a board, and gets a copy of their own that opens."""
+    from main.core import shared_sketches
+    from main.qt.shared_sketch import SharedSketchDialog
+    fixture = _stand_in("verify_shared_sketches")
+    cloud, services = fixture.MemoryDatabase(), {}
+    for name in ("owner", "friend"):
+        services[name] = CloudSketchService(credential_store=fixture.MemoryStore(), transport=cloud, data_dir=root / name / "data",
+                                            source_root_provider=lambda name=name: root / name / "src")
+        services[name].create_account(f"{name}@example.com", "fixture-password")
+    owner, friend = services.values()
+    here = small(root / "Documents")
+    project = owner.shared.create(owner.upload_project(here._folder.root)["id"], 1)["id"]
+    sketch = owner.shared.create(owner.upload_project(here.sketch_panel.files.folder.root)["id"], shared_sketches.PERMANENT)["id"]
+    assert project.startswith("mc-flshr-simul-") and sketch.startswith("mc-flshr-sktch-"), (project, sketch)
+
+    def opened(share_id):
+        def enter(dialog):
+            dialog.show()
+            dialog._id.setText(share_id)
+            wait(lambda: dialog._found is not None)
+            dialog._open.click()
+            wait(lambda: dialog.folder is not None)
+        with patch("gui.projects.cloud_service", return_value=friend), patch.object(SharedSketchDialog, "exec", enter):
+            picker = ProjectPicker()
+            picker.show()
+            wait(lambda: not picker._is_busy())
+            picker._btn_shared_sketch.click()
+            assert picker.project is not None, picker._existing_status.text()
+            picker.deleteLater()
+        return picker.project
+
+    shared = root / "friend" / "src" / "SHARED"
+    there = show(opened(project))
+    same(here, there, "A shared project")
+    assert there._folder.circuit == shared / "Robot" / "Robot.mcusim" and read_project_link(there._folder.root) is None
+    mine = opened(sketch)
+    assert mine.folder is None and mine.label == here.sketch_panel.files.folder.root.name, "A shared sketch opens as a new project"
+    assert (shared / mine.label).is_dir()
+    close(here, there)
+
+
 CHECKS = (check_round_trip, check_resized_parts, check_large_circuit, check_renamed_project, check_copy_in_documents,
-          check_sketch_with_circuit)
+          check_sketch_with_circuit, check_shared_ids)
 
 if __name__ == "__main__":
     fixture = _stand_in()
