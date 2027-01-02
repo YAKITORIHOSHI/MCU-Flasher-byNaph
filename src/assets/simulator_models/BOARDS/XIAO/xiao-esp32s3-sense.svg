@@ -1,0 +1,90 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" viewBox="32 40 186 241" width="372" height="482" font-family="Arial, Helvetica, sans-serif" font-weight="bold">
+<defs>
+  <linearGradient id="pcb" x1="0" y1="0" x2="1" y2="1">
+    <stop offset="0" stop-color="#2b2e31"/><stop offset=".5" stop-color="#1d1f22"/><stop offset="1" stop-color="#121315"/>
+  </linearGradient>
+  <linearGradient id="gold" x1="0" y1="0" x2="1" y2="1">
+    <stop offset="0" stop-color="#ffe58a"/><stop offset=".5" stop-color="#e3aa20"/><stop offset="1" stop-color="#9c6c00"/>
+  </linearGradient>
+  <linearGradient id="metal" x1="0" y1="0" x2="1" y2="1">
+    <stop offset="0" stop-color="#eef0f2"/><stop offset=".45" stop-color="#9da1a6"/><stop offset=".65" stop-color="#cfd2d6"/><stop offset="1" stop-color="#74787d"/>
+  </linearGradient>
+  <linearGradient id="flex" x1="0" x2="1">
+    <stop offset="0" stop-color="#8f4f0c"/><stop offset=".5" stop-color="#e09a2c"/><stop offset="1" stop-color="#8f4f0c"/>
+  </linearGradient>
+  <radialGradient id="lens" cx=".4" cy=".35" r=".7">
+    <stop offset="0" stop-color="#2f5a4c"/><stop offset=".45" stop-color="#0b1714"/><stop offset="1" stop-color="#000"/>
+  </radialGradient>
+  <g id="pad">
+    <path d="M-12.3 -7.5H1a7.5 7.5 0 0 1 0 15H-12.3Z" fill="url(#gold)"/>
+    <circle r="3.5" fill="#f7e9b8"/><circle r="2.2" fill="#0d0e0f"/>
+  </g>
+  <g id="res">
+    <rect width="9" height="4.5" rx=".8" fill="#0a0a0b"/>
+    <rect width="2" height="4.5" fill="url(#metal)"/><rect x="7" width="2" height="4.5" fill="url(#metal)"/>
+  </g>
+</defs>
+
+<!-- Board: 17.8 x 21 mm at 10 units per mm -->
+<rect x="36" y="60" width="178" height="210" rx="15" fill="url(#pcb)" stroke="#50555a"/>
+<path d="M62 100l18 18v62l14 14M188 100l-18 18v62l-14 14M62 176h8l12 12v30M188 176h-8l-10 10" fill="none" stroke="#3d5a4a" stroke-width=".8"/>
+
+<!-- Castellated pads, 2.54 mm pitch -->
+<g>
+  <use xlink:href="#pad" x="48.8" y="95"/><use xlink:href="#pad" x="48.8" y="120.4"/><use xlink:href="#pad" x="48.8" y="145.8"/><use xlink:href="#pad" x="48.8" y="171.2"/><use xlink:href="#pad" x="48.8" y="196.6"/><use xlink:href="#pad" x="48.8" y="222"/><use xlink:href="#pad" x="48.8" y="247.4"/>
+  <use xlink:href="#pad" transform="translate(201.2 95) scale(-1 1)"/><use xlink:href="#pad" transform="translate(201.2 120.4) scale(-1 1)"/><use xlink:href="#pad" transform="translate(201.2 145.8) scale(-1 1)"/><use xlink:href="#pad" transform="translate(201.2 171.2) scale(-1 1)"/><use xlink:href="#pad" transform="translate(201.2 196.6) scale(-1 1)"/><use xlink:href="#pad" transform="translate(201.2 222) scale(-1 1)"/><use xlink:href="#pad" transform="translate(201.2 247.4) scale(-1 1)"/>
+</g>
+
+<!-- Board pin names -->
+<g font-size="9" fill="#fff">
+  <text x="59.5" y="98">D0</text><text x="59.5" y="123.4">D1</text><text x="59.5" y="148.8">D2</text><text x="59.5" y="174.2">D3</text><text x="59.5" y="199.6">D4</text><text x="59.5" y="225">D5</text><text x="59.5" y="250.4">D6</text>
+  <g text-anchor="end">
+    <text x="190.5" y="98" fill="#ff8a80">5V</text><text x="190.5" y="123.4" fill="#b8bec5">GND</text><text x="190.5" y="148.8" fill="#ffb74d">3V3</text><text x="190.5" y="174.2">D10</text><text x="190.5" y="199.6">D9</text><text x="190.5" y="225">D8</text><text x="190.5" y="250.4">D7</text>
+  </g>
+</g>
+
+<!-- USB-C -->
+<rect x="82" y="44" width="86" height="64" rx="9" fill="url(#metal)" stroke="#5f6368"/>
+<rect x="92" y="48" width="66" height="9" rx="4.5" fill="#26282b"/>
+<path d="M92 70h12M146 70h12M92 92h12M146 92h12" stroke="#55595e" stroke-width="4" stroke-linecap="round"/>
+<text x="125" y="80" text-anchor="middle" font-size="8" fill="#3c4045">USB-C</text>
+
+<!-- Reset and boot buttons -->
+<g fill="url(#metal)" stroke="#55595e"><rect x="56" y="66" width="18" height="15" rx="2"/><rect x="176" y="66" width="18" height="15" rx="2"/></g>
+<g fill="#151618"><circle cx="65" cy="73.5" r="4.2"/><circle cx="185" cy="73.5" r="4.2"/></g>
+<g font-size="6" fill="#fff" text-anchor="middle"><text x="65" y="87">R</text><text x="185" y="87">B</text></g>
+
+<!-- Camera ribbon -->
+<rect x="106" y="165" width="38" height="44" fill="url(#flex)"/>
+<path d="M111 170v38M116 170v38M121 170v38M129 170v38M134 170v38M139 170v38" stroke="#ffd68a" stroke-width=".8" opacity=".7"/>
+
+<!-- Camera connector -->
+<rect x="88" y="206" width="74" height="22" rx="2" fill="#ece8dc" stroke="#a9a594"/>
+<rect x="93" y="206" width="64" height="8" fill="#17181a"/>
+<path d="M97 228v5M102 228v5M107 228v5M112 228v5M117 228v5M122 228v5M127 228v5M132 228v5M137 228v5M142 228v5M147 228v5M152 228v5" stroke="#cfd2d6" stroke-width="2"/>
+
+<!-- Camera module -->
+<rect x="91" y="104" width="68" height="68" rx="4" fill="#0c0c0d" stroke="#43474c" stroke-width="1.2"/>
+<circle cx="125" cy="138" r="29" fill="#191a1c" stroke="#55595f" stroke-width="1.5"/>
+<circle cx="125" cy="138" r="23" fill="#0a0a0b" stroke="#35383c" stroke-width="3" stroke-dasharray="1.5 1.2"/>
+<circle cx="125" cy="138" r="15" fill="#050506" stroke="#4b4f54"/>
+<circle cx="125" cy="138" r="8" fill="url(#lens)" stroke="#1f3a32"/>
+<circle cx="121.5" cy="134.5" r="2" fill="#fff" opacity=".75"/>
+
+<!-- Antenna socket, microphone, small parts -->
+<circle cx="79" cy="212" r="8" fill="url(#gold)"/><circle cx="79" cy="212" r="5" fill="#ecebe5"/><circle cx="79" cy="212" r="2" fill="url(#gold)"/>
+<text x="79" y="229" text-anchor="middle" font-size="6" fill="#d7dade">ANT</text>
+<rect x="164.5" y="203" width="13" height="17" rx="2" fill="url(#metal)" stroke="#55595e"/><circle cx="171" cy="211.5" r="2.5" fill="#111"/>
+<text x="171" y="229" text-anchor="middle" font-size="6" fill="#d7dade">MIC</text>
+<use xlink:href="#res" x="70" y="104"/><use xlink:href="#res" x="171" y="104"/><use xlink:href="#res" x="73" y="157"/><use xlink:href="#res" x="168" y="157"/><use xlink:href="#res" x="76" y="182"/><use xlink:href="#res" x="165" y="182"/>
+
+<!-- microSD slot -->
+<rect x="97" y="260" width="56" height="17" rx="2" fill="url(#metal)" stroke="#5f6368"/>
+<text x="125" y="271" text-anchor="middle" font-size="6.5" fill="#3c4045">microSD</text>
+
+<!-- LEDs: the simulator lights them -->
+<g fill="#33363a" stroke="#c9ccd0"><rect x="74" y="237" width="12" height="7" rx="1" fill="#23402c"/><rect x="119" y="237" width="12" height="7" rx="1" fill="#4a2020"/><rect x="164" y="237" width="12" height="7" rx="1" fill="#4d3c16"/></g>
+<g font-size="6.5" fill="#d7dade" text-anchor="middle"><text x="80" y="254">PWR</text><text x="125" y="254">CHG</text><text x="170" y="254">IO21</text></g>
+
+<g id="sim-pins" fill="none" stroke="none"><circle cx="48.8" cy="95.0" r="2.2" data-pin="1"/><circle cx="48.8" cy="120.4" r="2.2" data-pin="2"/><circle cx="48.8" cy="145.8" r="2.2" data-pin="3"/><circle cx="48.8" cy="171.2" r="2.2" data-pin="4"/><circle cx="48.8" cy="196.6" r="2.2" data-pin="5"/><circle cx="48.8" cy="222.0" r="2.2" data-pin="6"/><circle cx="48.8" cy="247.4" r="2.2" data-pin="43"/><circle cx="201.2" cy="95.0" r="2.2" data-pin="5V"/><circle cx="201.2" cy="120.4" r="2.2" data-pin="GND"/><circle cx="201.2" cy="145.8" r="2.2" data-pin="3V3"/><circle cx="201.2" cy="171.2" r="2.2" data-pin="9"/><circle cx="201.2" cy="196.6" r="2.2" data-pin="8"/><circle cx="201.2" cy="222.0" r="2.2" data-pin="7"/><circle cx="201.2" cy="247.4" r="2.2" data-pin="44"/></g>
+</svg>

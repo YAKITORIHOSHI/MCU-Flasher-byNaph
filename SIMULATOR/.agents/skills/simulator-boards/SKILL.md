@@ -31,7 +31,7 @@ The terminals must sit on the drawn holes, for every board. This is an owner's r
 - Drawings are in `../src/assets/simulator_models/BOARDS`, one folder for each board.
 - An ESP32 drawing has a group with the id sim-pins, with one marker on the centre of each hole. `gui/canvas_items.py::_marked_pins` reads it. Without the group, the x and y values of the header rows are used.
 - `gui/canvas_items.py::BoardItem._load_esp_pads` stretches the drawing so that both pin columns land on the wiring grid. The drawing follows the terminals, so they cannot drift apart.
-- The USB socket is placed by `gui/canvas_items.py::BoardItem.ESP_USB_SOCKETS`, measured in pin steps from the first pin.
+- The USB socket is placed by `gui/canvas_items.py::BoardItem.ESP_USB_SOCKETS`, measured in pin steps from the first pin. One above the first pin gets its plug from above, as on the XIAO.
 - An ATtiny is only the chip. `gui/canvas_items.py::BoardItem._load_chip_pads` puts its eight legs in two rows, 15 apart in a row and 45 between the rows, so it stands over the middle of a breadboard like the other ICs. Its drawing uses their measures, `gui/canvas_items.py::ICItem.DIP`. It has no lights, no button and no USB: `gui/canvas_items.py::BoardItem.chip` is True for it.
 - A micro:bit's drawings are in `../src/assets/simulator_models/BOARDS/micro-bit`, with 20 units for one pin pitch. `gui/canvas_items.py::BoardItem.MICROBIT_PINS` has the places of its pads and header pins, which the sim-pins group repeats. Its USB plug comes from above, so it has a drawing of its own.
 - The Uno has its own drawing and layout, which the owner likes as they are. Leave them alone.
@@ -41,6 +41,17 @@ If you replace a drawing, keep or redraw the sim-pins group, then run the guard 
 ## Lights
 
 `gui/canvas_items.py::BOARD_LAMPS` holds each board's lights, measured in the drawing's own units after any group transform, with the colour each one shows when lit. The names say what drives them: "on" is power, "tx" and "rx" are the serial lines, "data" is both of them on a board with one light for it, and "l" is the Uno's D13. A drawing shows its lights unlit. `gui/canvas_items.py::BoardItem.set_lamps` gives the levels, and names a board lacks are skipped. On the DevKitC V4 the two unnamed parts above the USB socket serve as the red and the blue light. "rgb" is the RGB LED of the ESP32-S3 (GPIO48) and the ESP32-C3 (GPIO8), `sim/esp32.py::EspBoard.rgb_pin`; the emulator reads its colour from the RMT transmitter. The ESP32-C3 has no light for data, so `gui/canvas_items.py::DATA_RGB` blinks there until the sketch lights that LED itself. "tx", "rx" and "data" follow every serial port of the board. The Uno's TX and RX are red, as the owner asked. An upload blinks both, for as long as it would take at 115200 baud, and `sim/light.py::DataLight` shows even one short line in at least one picture. The power light dims with an overloaded USB supply. The micro:bit's 25 lights are led0 to led24, row by row. `sim/arm/nrf51.py::Gpio.lights` works out how long the sketch lit each one, because it lights one third of them at a time.
+
+The camera boards have "l" and "flash" from `sim/esp32.py::EspBoard.lamps`: lights on a GPIO that may have no pin on the header, each with the level that lights it. `gui/esp_session.py::EspSession.lamps` reads them from the emulator's last sample.
+
+## Camera boards
+
+- A row in `sim/esp32.py::ESP_BOARDS` with a `camera` has one. `sim/camera.py::CameraPins` holds its lines in the names of Arduino's `camera_pins.h`, and `selftest/test_camera.py::check_pins` compares them.
+- `sim/esp_link.py::sources` puts `esp32_link/camera.c` behind link.c for such a board. Espressif's esp32-camera runs as it is. Only its registers (SCCB) and its picture buffers end in camera.c, which asks `sim/camera.py::Camera` over I2C's messages, at an address that no part can have. So link.c, its messages and the MicroPython firmware did not change.
+- `sim/camera.py::Camera.transfer` runs on the network's thread and must never wait. `gui/pc_camera.py::PcCamera.take` makes a picture on a thread of its own, and the sketch asks until it is there.
+- `gui/main_window.py::MainWindow._refresh_live` tells `gui/pc_camera.py::PcCamera.sync` which running sketches have their camera on. Nothing else opens it. MCU_SIM_CAMERA set to `test` gives the test picture.
+- `sim/esp32.py::EspBoard.psram` adds the memory that pictures need, in the emulator and through `sim/esp32.py::EspBoard.target` in the compiler. The XIAO's Serial is UART0, because the emulator has no USB of its own.
+- `sim/esp32.py::EspBoard.names` are the names on the board's print, such as D4, for the tooltip of a pin.
 
 ## USB plug
 
@@ -71,6 +82,7 @@ The board runs from a good supply on another pin also while USB is plugged in. S
 - `selftest/test_lamps.py`: every light sits on its drawn LED, in its colour, and follows power and serial data.
 - `selftest/test_wiring.py::check_board_controls`: the USB plug and the reset button of every board take a click.
 - `selftest/test_parts.py::test_board_power`: accepted voltages.
+- `selftest/test_camera.py`: the camera boards.
 - `selftest/test_esp32.py`: flash images, and the real emulator with `--qemu`.
 
 To add a board, follow `simulator-add-board`.

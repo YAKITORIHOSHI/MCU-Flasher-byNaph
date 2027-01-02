@@ -635,7 +635,7 @@ def test_supply_behind_parts():
 
     # A little less voltage is enough too: a real board's regulator still makes 3 V or more from it.
     for key in ("uno", *ESP_BOARDS):
-        low = rectified(33, 5, key)
+        low = rectified(22 if key == "esp32-cam" else 33, 5, key)  # its camera and PSRAM need more current
         settle(low, .5)
         for _ in range(100):
             pump(low, .02, .004)

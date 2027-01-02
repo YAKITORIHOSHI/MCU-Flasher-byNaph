@@ -14,6 +14,13 @@ This is a part of `simulator-user-rules`. The same goes here: only the owner can
 - **Guard:** `selftest/test_components.py::test_sketch` and `selftest/test_components.py::test_display_pins`.
 - **Ours:** the I2C board is a PCF8574 with the addresses 0x20 to 0x27 and 0x38 to 0x3F, with a backlight.
 
+### The camera boards see with this computer's camera
+
+- **Asked:** 2027-01-02, "I want to add new two components: - Xiao ESP32-S3 Sense (This comes with a camera) - ESP32 Camera Module", and "Use the actual desktop pc camera and compressed it if needed for the ESP32 Camera/s to work and render it. Rework the model so it can work on the Simulator."
+- **Where:** `gui/pc_camera.py::PcCamera` has the camera, `sim/camera.py::Camera` the sensor, `esp32_link/camera.c` the sketch's end, and `gui/inspector.py::BoardPanel.show_camera` the choice and the last picture.
+- **Guard:** `selftest/test_camera.py::check_pictures`, `selftest/test_camera.py::check_one_camera` and, with the compiler, `selftest/test_camera.py::check_sketch` and `selftest/test_camera.py::check_server`.
+- **Ours:** the camera is on only while a running sketch uses it. A test picture takes its place when there is none, when it is in use, or when somebody chooses it. The ESP32-CAM stands on its USB base, because the module has no USB. No test may open a real camera.
+
 ### There is a DHT11 beside the DHT22, and each has its own limits
 
 - **Asked:** 2026-12-25, "add DHT11 - well for some reason I really don't know how they perform differently but I think it is good have both 11 and 22 for different specifications of components so user can compare."

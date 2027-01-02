@@ -25,6 +25,7 @@ Paths are written from `mcu_simulator`.
 | micro:bit | `sim/arm/` | Processor, the units of its chip, its display, buttons and own sensors |
 | Both | `sim/boards.py`, `sim/native.py` | Every board with a processor in here, and the fast build of a processor |
 | ESP32 | `sim/esp32.py`, `gui/esp_session.py` | Board data and flash images, and the emulator process |
+| Camera | `esp32_link/camera.c`, `sim/camera.py`, `gui/pc_camera.py` | The sensor of the camera boards, and this computer's camera behind it. See `simulator-boards` |
 | MicroPython | `sim/micropython.py`, `sim/esp_python.py`, `sim/arm/python_files.py`, `micropython/` | The firmware with a sketch's files in it, and what our ESP32 firmware is built from |
 | Radio | `esp32_link/link.c`, `esp32_link/micropython.c`, `sim/esp_link.py`, `sim/network.py`, `sim/lan.py`, `sim/lan_helper.py`, `sim/bluetooth.py` | WiFi, Bluetooth, I2C and SPI of the ESP32 boards, and their place in the network of this computer |
 | Window | `gui/main_window.py`, `gui/trigger_keys.py`, `gui/web_page.py`, `gui/about.py` | Joins the engine, canvas, panels, builds and projects. The keys that work buttons and switches. The Web page of a board, and the About window |

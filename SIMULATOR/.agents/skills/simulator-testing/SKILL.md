@@ -56,6 +56,7 @@ On Windows the Python is `python.exe` in the local runtime named by `sim/host.py
 | `selftest/test_uno_sketch.py` | Board and part pictures, editor, Properties | PySide6. `--compile`, `--pwm`, `--fade`, `--servo` and `--servo-360` also need Arduino CLI |
 | `selftest/test_editor.py` | Sketch editor: typing, brackets, indents, suggestions, undo, saving, several boards, font and width | PySide6. Monaco is skipped where Qt WebEngine is missing, and `--monaco` makes that a failure |
 | `selftest/test_esp32.py` | Flash images | `--qemu` needs the emulator, `--sketches`, `--radio`, `--card`, `--pixels`, `--keypad` and `--web` also the ESP32 compiler. `--web` is the Web page with its Web Bundle. `--card` is the touch TFT with its SD card, `--pixels` are NeoPixels, and `--keypad` presses the keys of a keypad, with `--library` through the library Keypad. `--radio=esp32`, `--card=esp32` and `--pixels=esp32` run one chip |
+| `selftest/test_camera.py` | The camera boards: pins, messages, every picture format and setting, and that the camera is on only while a sketch uses it. It never opens a real camera. `--sketch` compiles a sketch that takes pictures, and `--server` runs Espressif's CameraWebServer in the Web page. Add `=esp32-cam` for one board | PySide6. The options need the ESP32 compiler and the emulator |
 | `selftest/screenshot.py` | Makes pictures of the window to look at | PySide6 |
 
 ## What to run

@@ -167,7 +167,7 @@ QEMU = SIMULATOR / "prebuilt" / f"qemu-{host.TAG}.zip"
 NATIVE_CORES = SIMULATOR / "prebuilt"
 MICROBIT_RUNTIME = SIMULATOR / "prebuilt" / "microbit.zip"
 # Everything the simulator imports from its Python packages.
-PROBE = ("from PySide6 import QtNetwork, QtSvg, QtSvgWidgets, QtWebChannel, QtWebEngineCore, QtWebEngineWidgets, QtWidgets; "
+PROBE = ("from PySide6 import QtMultimedia, QtNetwork, QtSvg, QtSvgWidgets, QtWebChannel, QtWebEngineCore, QtWebEngineWidgets, QtWidgets; "
          "import psutil, requests, serial, PySide6; "  # serial and AESGCM: MCU Flasher's code for projects and Secret Keys
          + ("from cryptography.hazmat.primitives.ciphers.aead import AESGCM; " if _CFFI else "")
          + "print(PySide6.__version__)")

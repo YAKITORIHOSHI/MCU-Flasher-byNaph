@@ -757,11 +757,7 @@ class ArduinoSketchPanel(QWidget):
                     collections.append(folder.parent / "user" / "libraries")
             collections = [folder for folder in collections if folder.is_dir()]
             if self.board:
-                fqbn = "esp32:esp32:" + self.board.machine
-                if self.board.machine != "esp32":
-                    fqbn += ":CDCOnBoot=default"
-                else:  # with four data lines, the emulator loses the first byte of everything that a sketch reads from flash
-                    fqbn += ":FlashMode=dio"
+                fqbn = self.board.fqbn
                 core_source = env.value("ARDUINO_DIRECTORIES_DATA")
                 platforms = Path(core_source).glob("packages/esp32/hardware/esp32/*")
             elif tiny:
@@ -781,7 +777,7 @@ class ArduinoSketchPanel(QWidget):
             # Recoloring can advance the document revision, so compare the actual build input.
             self._compile_source = source
             if self.board:  # the simulated radio is a part of the program
-                source = replace(source, files={**source.files, RADIO_FILE: esp_link.SOURCE.read_text(encoding="utf-8")})
+                source = replace(source, files={**source.files, RADIO_FILE: esp_link.sources(self.board.camera is not None)})
             elif language is C:  # Arduino CLI wants a .ino, and the main() of the .c takes the place of Arduino's own
                 source = replace(source, name=f"{source.label}.ino", text=f"// {source.name} has the main() of this sketch.\n",
                                  files={**source.files, source.name: source.text})
@@ -802,7 +798,7 @@ class ArduinoSketchPanel(QWidget):
 
             # Compiler options in build_opt.h also change the board core, so such a sketch builds from scratch.
             if self.board and "build_opt.h" not in source.files:
-                self._workspace = Workspace.claim(self.board.machine)
+                self._workspace = Workspace.claim(self.board.target.partition(":")[0] or self.board.machine)
             if self._workspace is not None:
                 root = self._workspace.path
                 sketch = self._workspace.stage(source)
@@ -845,7 +841,9 @@ class ArduinoSketchPanel(QWidget):
             for language in ("cpp", "c"):
                 arguments.extend(("--build-property", f"compiler.{language}.extra_flags={secret_flags}"))
         if self.board:
-            arguments.extend(("--build-property", f"build.extra_libs={esp_link.linker_options()}"))
+            arguments.extend(("--build-property", f"build.extra_libs={esp_link.linker_options(has_camera=self.board.camera is not None)}"))
+            if self.board.target and self.board.machine == "esp32s3":  # Serial is the port that the emulator has, not the chip's own USB
+                arguments.extend(("--build-property", "build.cdc_on_boot=0"))
         if nordic:
             arguments.extend(("--build-property", f"compiler.path={host.arm_gcc().parent.as_posix()}/"))
             if language is not MICROBIT_CPP:

@@ -199,6 +199,12 @@ built, tell them first.
 - `board:esp32s3`: avoid 0, 3, 45 and 46, which decide how the chip starts, 19 and 20 (USB), 35 to 37 (memory), 43 and 44 (serial) and 48 (the RGB LED, a NeoPixel that `rgbLedWrite(RGB_BUILTIN, r, g, b)` lights).
   With WiFi, `analogRead` works on 1 to 10 only.
 - `board:esp32c3`: avoid 2, 8 and 9, which decide how the chip starts, 18 and 19 (USB), and 20 and 21 (serial). `analogRead` works on 0 to 4.
+- `board:esp32-cam`: a camera board on its USB base. Free are 12 to 15 and 2, which the card slot of a real one shares. Avoid 0 (the camera's clock), 16 (memory), 1 and 3 (serial)
+  and 4, which lights the flash. GPIO 33 lights the small red LED when it is LOW. `analogRead` does not work beside WiFi.
+- `board:esp32s3-xiao-sense`: a camera board with the pins D0 to D10, which are GPIO 1, 2, 3, 4, 5, 6, 43, 44, 7, 8 and 9. Wire them by their GPIO numbers. Avoid 43 and 44 (serial) and 3.
+  GPIO 21 lights the LED when it is LOW. I2C is on 5 (SDA) and 6 (SCL), SPI on 7 (SCK), 8 (MISO) and 9 (MOSI).
+- Both camera boards use `esp_camera.h` with the pins of `CAMERA_MODEL_AI_THINKER` and `CAMERA_MODEL_XIAO_ESP32S3`, and see this computer's camera while their sketch runs.
+  They have no free pins for it: it is on the board. Show the pictures on a web page, or as RGB565 on a display.
 - `board:microbit-breakout`: a micro:bit (version 1) with every pin on a header, at 3.3 V. Free are 0, 1, 2, 8, 12 and 16, and 13 (SCK), 14 (MISO) and 15 (MOSI)
   when no SPI part needs them. Avoid 3, 4, 6, 7, 9 and 10, which light the display, and 5 and 11, the buttons A and B. I2C is on 20 (SDA) and 19 (SCL), which have
   pull-ups and hold the motion sensor (0x1D) and the compass (0x0E). `analogRead` works on 0 to 4 and 10, `analogWrite` on any three pins at once. The 3V pin (`3V3`)

@@ -1,6 +1,6 @@
 # MCU Simulator
 
-Draw a circuit, write the sketch for each board in it, and press **Play**. The simulator runs it on an emulated **Arduino Uno**, **ESP32 DevKit V1**, **ESP32 DevKitC V4**, **ESP32-S3**, **ESP32-C3** or **micro:bit**, or on a bare **ATtiny85**, **ATtiny45** or **ATtiny25**, and the parts behave as they would on a bench: they dim, stall or burn out when they are wired or powered wrongly.
+Draw a circuit, write the sketch for each board in it, and press **Play**. The simulator runs it on an emulated **Arduino Uno**, **ESP32 DevKit V1**, **ESP32 DevKitC V4**, **ESP32-S3**, **ESP32-C3**, **ESP32-CAM**, **XIAO ESP32-S3 Sense** or **micro:bit**, or on a bare **ATtiny85**, **ATtiny45** or **ATtiny25**, and the parts behave as they would on a bench: they dim, stall or burn out when they are wired or powered wrongly.
 
 Each board takes the languages that it takes on a real bench: Arduino C++ everywhere, **MicroPython** on the ESP32 boards and the micro:bit, plain **C** on the Uno and the ATtiny, and the **micro:bit's own C++**.
 
@@ -250,7 +250,7 @@ On an ESP32 board use any two pins for `Wire` and `SPI`, as on a real one.
 | --- | --- | --- |
 | Arduino Uno | 5 V at 0.5 A | **VIN** at 7–12 V, or **5V** at 4.0–5.25 V |
 | ESP32 DevKit V1, ESP32-S3 | 5 V at 2 A | **VIN** at 4.0–5.25 V, or **3V3** at 3.0–3.6 V |
-| ESP32 DevKitC V4, ESP32-C3 | 5 V at 2 A | **5V** at 4.0–5.25 V, or **3V3** at 3.0–3.6 V |
+| ESP32 DevKitC V4, ESP32-C3, ESP32-CAM on its USB base, XIAO ESP32-S3 Sense | 5 V at 2 A | **5V** at 4.0–5.25 V, or **3V3** at 3.0–3.6 V |
 | micro:bit | 3.3 V at 0.12 A on its 3V pin | **3V** at 1.8–3.6 V |
 | ATtiny85, 45, 25 | It has no USB | **VCC** at 2.7–5.5 V, from a supply or from another board's 5V or 3V3 pin |
 
@@ -267,7 +267,7 @@ On an ESP32 board use any two pins for `Wire` and `SPI`, as on a real one.
   | LCD with I²C | 80 mA for 20×4 with its backlight, 32 mA for 16×2 |
   | LED | (volts across the LED and its resistor − its forward voltage) / the resistor |
   | Arduino Uno | 50 mA |
-  | ESP32 DevKit V1 and V4, ESP32-S3 | 55 mA, and an ESP32-C3 35 mA |
+  | ESP32 DevKit V1 and V4, ESP32-S3, XIAO ESP32-S3 Sense | 55 mA, an ESP32-CAM 80 mA and an ESP32-C3 35 mA |
   | micro:bit | 20 mA |
   | ATtiny85, 45, 25 | 5 mA |
 
@@ -278,7 +278,7 @@ On an ESP32 board use any two pins for `Wire` and `SPI`, as on a real one.
 - The **AC supply** gives 0 to 250 V RMS at 1 to 400 Hz. The + and − on its wires change sides with it.
 - A board also runs from a supply that you build, such as a bridge of diodes with a capacitor, a resistor and a Zener diode. It loads that supply as a real one does.
 - While the circuit is stopped, the paler displays of the supplies show what they are set to. Scroll over a knob to change it by 0.1.
-- A board with power lights its red LED. **TX** and **RX** flicker while it sends and receives serial data: red on the Uno, green and blue on the ESP32-S3, one blue LED for both on the DevKit boards. The ESP32-C3 uses its RGB LED for that until your sketch lights it.
+- A board with power lights its red LED, or its green one on the camera boards. **TX** and **RX** flicker while it sends and receives serial data: red on the Uno, green and blue on the ESP32-S3, one blue LED for both on the DevKit boards. The ESP32-C3 uses its RGB LED for that until your sketch lights it.
 
 ## WiFi, Firebase and Bluetooth
 
@@ -296,9 +296,26 @@ For Bluetooth Low Energy use the BLE library of the ESP32 core, or NimBLE. A **B
 
 A sketch with WiFi and Bluetooth together is often larger than the usual 1.25 MB. The simulator then compiles it with the partitions **Huge APP** and says so. Choose the same for the real board.
 
+## Camera boards
+
+The **ESP32-CAM** and the **XIAO ESP32-S3 Sense** see what the camera of your computer sees. Espressif's own camera library runs on them, so its example **CameraWebServer** works as it is:
+
+1. Place the board and a **WiFi router**, and open the example's files as the board's sketch.
+2. Take away the `//` before `CAMERA_MODEL_AI_THINKER` for the ESP32-CAM or `CAMERA_MODEL_XIAO_ESP32S3` for the XIAO, put `//` before the other model, and write the router's name and password.
+3. Press **Play**. The blue **Web** tab shows the board's page with its pictures, its stream and its settings.
+
+A sketch gets each picture in the size and the format that it asks for: JPEG, RGB565, YUV422 or grey, from 96×96 to 1600×1200. A JPEG is compressed in the sketch's own quality, and more when it does not fit the memory that the sketch has for it. **Inspector** shows the last picture, and you choose there which camera the boards see. Choose **Test picture** to keep yours off. Without a camera, or while another app uses it, the boards see the test picture too.
+
+The camera is on only while a running sketch uses it, and off again after **Stop**. Its pictures go to the simulated board and nowhere else, unless the sketch sends them on.
+
+- Both boards have an OV2640. With other pins in the sketch, `esp_camera_init` fails with `0x105`, as on a real board.
+- The ESP32-CAM sits on its USB base (ESP32-CAM-MB), because the module alone has no USB. Unplug it to run the board from its **5V** or **3V3** pin. GPIO 4 lights the flash, and GPIO 33 the small red LED when it is LOW. GPIO 0 is also the camera's clock, and GPIO 16 belongs to the memory of the real board, so leave both free.
+- On the XIAO, GPIO 21 lights the LED when it is LOW. `Serial` is the port on D6 and D7 here. On a real one it goes over USB, and those two pins are free.
+- Manual exposure, gain, more saturation and the sensor's own registers are kept but change nothing. The card slots and the XIAO's microphone do not work, and MicroPython has no camera here.
+
 ## ESP32 and ATtiny
 
-The ESP32 boards run in Espressif's QEMU emulator. DevKit V1, DevKitC V4 and ESP32-S3 have digital pins, PWM and single ADC readings. So does the ESP32-C3, on every pin of its header; its analog pins are GPIO 0 to 4. A sketch lights NeoPixels on any of their pins, and the RGB LED on the ESP32-S3 and ESP32-C3 boards, with Adafruit NeoPixel, FastLED or the core's `rgbLedWrite`. WiFi, Bluetooth, I²C and SPI work in sketches that the simulator compiles, and not in a finished image. There are no pin interrupts, no classic Bluetooth and no ESP-NOW. Parts with fast signals on single pins, such as the DHT22, the HC-SR04, shift registers and the LCD without I²C, need an Uno; Inspector says so.
+The ESP32 boards run in Espressif's QEMU emulator. DevKit V1, DevKitC V4, ESP32-S3 and the camera boards have digital pins, PWM and single ADC readings. So does the ESP32-C3, on every pin of its header; its analog pins are GPIO 0 to 4. A sketch lights NeoPixels on any of their pins, and the RGB LED on the ESP32-S3 and ESP32-C3 boards, with Adafruit NeoPixel, FastLED or the core's `rgbLedWrite`. WiFi, Bluetooth, I²C and SPI work in sketches that the simulator compiles, and not in a finished image. There are no pin interrupts, no classic Bluetooth and no ESP-NOW. Parts with fast signals on single pins, such as the DHT22, the HC-SR04, shift registers and the LCD without I²C, need an Uno; Inspector says so.
 
 To let two boards talk, join their GND pins and connect each TX to the other's RX: D1 and D0 on the Uno, GPIO 1 and 3 on the ESP32, GPIO 43 and 44 on the ESP32-S3, GPIO 21 and 20 on the ESP32-C3. `Serial1` and `Serial2` work on the pins that the sketch gives them. Both sketches need the same baud rate; the **Serial** page says when they differ, when GND is missing, or when TX meets TX. On the Uno, `SoftwareSerial` works on other pins up to 57600 baud, with another Uno or an ESP32. A board can also hear itself, with its TX wired to its RX. On an ESP32-S3 or ESP32-C3, compile with **USB CDC On Boot** disabled.
 

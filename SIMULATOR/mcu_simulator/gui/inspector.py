@@ -1,11 +1,14 @@
 """The Inspector pages: what the selected board and the parts wired to it are doing."""
 
-from PySide6.QtCore import Qt, Signal
-from PySide6.QtWidgets import QDoubleSpinBox, QFormLayout, QGroupBox, QLabel, QPushButton, QVBoxLayout, QWidget
+from PySide6.QtCore import QSignalBlocker, Qt, Signal
+from PySide6.QtGui import QPixmap
+from PySide6.QtWidgets import QComboBox, QDoubleSpinBox, QFormLayout, QGroupBox, QLabel, QPushButton, QVBoxLayout, QWidget
 
 from gui import theme
+from gui.pc_camera import TEST
 from gui.panels import SteadyLabel, number_field
 from gui.schematic import MOST_BOARD_MA
+from main.qt.combo_popup import install_combo_popup
 from sim.parts.basic import BreadboardPart
 from sim.pinhub import MCU, native_pin
 
@@ -101,6 +104,29 @@ class BoardPanel(QWidget):
         label.setProperty("simRole", "muted")
         form.insertRow(self.ROWS.index("Receives"), label, self.own)
         self._form = form
+        self.camera = QWidget(self._box)
+        theme.no_background(self.camera)
+        column = QVBoxLayout(self.camera)
+        column.setContentsMargins(0, 0, 0, 0)
+        column.setSpacing(6)
+        self.camera_choice = QComboBox(self.camera)
+        self.camera_choice.setToolTip("Which camera of this computer the boards see. It is on only while a sketch uses it.")
+        self.camera_choice.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
+        self.camera_choice.setMinimumContentsLength(12)
+        self.camera_choice.activated.connect(lambda: self._eye.choose(self.camera_choice.currentData()))
+        install_combo_popup(self.camera_choice)
+        self.camera_state = SteadyLabel(parent=self.camera)
+        self.camera_state.setTextFormat(Qt.TextFormat.PlainText)
+        self.camera_state.hide()
+        self.camera_picture = QLabel(self.camera)
+        self.camera_picture.setAccessibleName("What the sketch got from the camera")
+        for widget in (self.camera_choice, self.camera_state, self.camera_picture):
+            column.addWidget(widget)
+        label = QLabel("Camera", self._box)
+        label.setProperty("simRole", "muted")
+        form.addRow(label, self.camera)
+        form.setRowVisible(self.camera, False)
+        self._eye = self._picture = None
         self.page = QPushButton("Open the board's web page", self._box)
         self.page.setProperty("look", "quiet")
         self.page.setToolTip("Open what its web server shows in your browser")
@@ -119,6 +145,43 @@ class BoardPanel(QWidget):
                 self._form.insertRow(self._form.getWidgetPosition(self.page)[0], self._keys)
         elif self._keys is not None:
             self._keys.refresh()
+
+    def show_camera(self, eye, uid) -> None:
+        """Which camera a camera board sees, and the last picture that its sketch got. ``eye`` is None for other boards."""
+        if (eye is not None) != self._form.isRowVisible(self.camera):
+            self._form.setRowVisible(self.camera, eye is not None)
+        if eye is None:
+            return
+        if eye is not self._eye:
+            self._eye = eye
+            eye.changed.connect(self._list_cameras)
+            self._list_cameras()
+        if self.camera_state.text() != (text := "" if eye.choice == TEST else eye.reading()):
+            self.camera_state.setText(text)
+            self.camera_state.setVisible(bool(text))
+        if (picture := eye.shown.get(uid)) is not self._picture:
+            self._picture = picture
+            shown = QPixmap()
+            if picture is not None:
+                ratio, side = self.devicePixelRatioF(), min(self.camera.width(), 240)
+                shown = QPixmap.fromImage(picture.scaled(round(side * ratio), round(side * ratio), Qt.AspectRatioMode.KeepAspectRatio,
+                                                         Qt.TransformationMode.SmoothTransformation))
+                shown.setDevicePixelRatio(ratio)
+            self.camera_picture.setPixmap(shown)
+            self.camera_picture.setVisible(picture is not None)
+
+    def _list_cameras(self) -> None:
+        names, choice = [device.description() for device in self._eye.devices()], self._eye.choice
+        rows = [("The usual camera" if names else "No camera found", ""), *((name, name) for name in names), ("Test picture", TEST)]
+        if choice not in [data for _, data in rows]:
+            rows.append((f"{choice} (not connected)", choice))
+        if rows != [(self.camera_choice.itemText(row), self.camera_choice.itemData(row)) for row in range(self.camera_choice.count())]:
+            with QSignalBlocker(self.camera_choice):
+                self.camera_choice.clear()
+                for name, data in rows:
+                    self.camera_choice.addItem(name, data)
+        with QSignalBlocker(self.camera_choice):
+            self.camera_choice.setCurrentIndex(self.camera_choice.findData(choice))
 
     def refresh(self, title, values) -> None:
         fresh = self._box.title() != title or self.values["Status"].text() != values.get("Status", "")

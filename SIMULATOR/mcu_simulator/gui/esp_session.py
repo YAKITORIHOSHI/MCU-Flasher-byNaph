@@ -74,6 +74,7 @@ class EspSession(QObject):
         self._gpio_deadline = 0.0
         self._drive_pending = False
         self._last_drive = None
+        self._levels = 0, 0, {}  # which pins are outputs, which of them are HIGH, and their PWM
         self.pixels = {}  # what the sketch sent to the NeoPixels on each pin since the last look
         self.rgb = {}  # the first colour of that, for each pin that the sketch ever sent one on, as 0xGGRRBB
 
@@ -177,6 +178,14 @@ class EspSession(QObject):
             self._serial.append((number, self.rates.get(number), bytes(data[-65536:])))
             del self._serial[:-64]
 
+    def lamps(self) -> dict:
+        """How brightly the sketch lights the board's own LEDs, 0 to 1 for each."""
+        if self._board is None:
+            return {}
+        output, high, pwm = self._levels
+        levels = {name: pwm[pin][0] if pin in pwm else float(high >> pin & 1) for name, pin, _ in self._board.lamps if output >> pin & 1}
+        return {name: levels[name] if lit else 1 - levels[name] for name, _, lit in self._board.lamps if name in levels}
+
     def _gpio_request(self, command, prop, identifier, **arguments) -> None:
         self._send_qmp(command, identifier, {"path": "gpio", "property": prop, **arguments})
 
@@ -230,6 +239,7 @@ class EspSession(QObject):
         self._gpio_version = version
         self.pixels |= pixels
         self.rgb |= {pin: int.from_bytes(data[:3], "big") for pin, data in pixels.items() if len(data) >= 3}
+        self._levels = output, high, pwm
         if probing or (self.state == "running" and not self._command):
             self.gpio_sample.emit((clock, output, high, up, down, pwm))
         if probing:
@@ -259,6 +269,10 @@ class EspSession(QObject):
             args += ["-icount", "3"]
         if self._board.machine == "esp32s3":
             args += ["-m", "8M"]
+            if self._board.psram:  # eight data lines, as on the modules with 8 MB
+                args += ["-global", "driver=ssi_psram,property=is_octal,value=true"]
+        elif self._board.psram:
+            args += ["-m", f"{self._board.psram}M"]
         roms = executable.parents[1] / "share" / "qemu"
         if roms.is_dir():
             args += ["-L", str(roms)]  # QEMU for Windows looks only in the folder of its program
@@ -380,7 +394,7 @@ class EspSession(QObject):
                     if self._stopping:
                         self._execute("system_reset")
                 elif command == "system_reset":
-                    self.pixels, self.rgb = {}, {}
+                    self.pixels, self.rgb, self._levels = {}, {}, (0, 0, {})
                     if self._radio is not None:
                         self._radio.reset()
                     if self._stopping:
@@ -437,7 +451,7 @@ class EspSession(QObject):
         self._gpio_version = 0
         self._drive_pending = False
         self._last_drive = None
-        self.pixels, self.rgb = {}, {}
+        self.pixels, self.rgb, self._levels = {}, {}, (0, 0, {})
         with QSignalBlocker(self._process):
             if self._process.state() != QProcess.ProcessState.NotRunning:
                 if self._negotiated:

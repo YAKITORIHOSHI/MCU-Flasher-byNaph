@@ -46,6 +46,7 @@ SYSTEM_LIBRARIES = (
     ("usb-1.0", "libusb-1.0-0"), ("udev", "libudev1"),
     ("wayland-client", "libwayland-client0"), ("wayland-cursor", "libwayland-cursor0"),  # Qt's window on a Wayland desktop
     ("wayland-egl", "libwayland-egl1"),
+    ("pulse", "libpulse0"),  # Qt Multimedia links it, which has the camera of the Simulator's camera boards
 )
 # Qt's ARM64 wheels link these against Ubuntu instead of bundling them. This
 # list comes from the PySide6 6.12.0 / WebEngine 6.12.0.140 ELF dependency closure

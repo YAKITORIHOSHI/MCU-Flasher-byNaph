@@ -27,7 +27,7 @@ SYSTEM_LIBRARIES = (
     ("xcb-render", "libxcb"), ("xcb-util", "xcb-util"),
     ("usb-1.0", "libusb1"), ("udev", "systemd-libs"),
     ("wayland-client", "libwayland-client"), ("wayland-cursor", "libwayland-cursor"),
-    ("wayland-egl", "libwayland-egl"),
+    ("wayland-egl", "libwayland-egl"), ("pulse", "pulseaudio-libs"),
 )
 # The same ARM64 Qt wheel closure that Ubuntu's preflight lists.
 ARM_SYSTEM_LIBRARIES = (

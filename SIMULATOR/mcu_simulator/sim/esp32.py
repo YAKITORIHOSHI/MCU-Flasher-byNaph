@@ -10,6 +10,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from . import host
+from .camera import AI_THINKER, XIAO_SENSE, CameraPins
 from .firmware import FirmwareError
 
 MIB = 1024 * 1024
@@ -29,6 +30,11 @@ class EspBoard:
     # Each row is the SVG x, first/last y, and physical header labels in order.
     # A drawing's own `sim-pins` markers take precedence over these positions.
     headers: tuple = ()
+    target: str = ""  # Arduino's name for the board and its options, when it is not the chip's own
+    psram: int = 0  # MB of memory beside the chip, which a sketch for this board can use
+    camera: CameraPins | None = None
+    lamps: tuple = ()  # lights that a pin drives: (name, GPIO, the level that lights it)
+    names: tuple = ()  # what the board's print calls its pins: (GPIO, name)
 
     @property
     def gpio_pins(self) -> tuple[int, ...]:
@@ -43,7 +49,13 @@ class EspBoard:
     @property
     def rgb_pin(self) -> int | None:
         """The GPIO of the RGB LED on the board, Arduino's LED_BUILTIN."""
-        return {"esp32s3": 48, "esp32c3": 8}.get(self.machine)
+        return None if self.camera else {"esp32s3": 48, "esp32c3": 8}.get(self.machine)
+
+    @property
+    def fqbn(self) -> str:
+        """The board as Arduino CLI knows it. With four data lines, the emulator of the ESP32 loses the first byte of
+        everything that a sketch reads from flash."""
+        return "esp32:esp32:" + (self.target or self.machine + (":FlashMode=dio" if self.machine == "esp32" else ":CDCOnBoot=default"))
 
     @property
     def contacts_pin(self) -> int:
@@ -72,9 +84,19 @@ ESP_BOARDS = {
         (13.79, 62, 447.98, ("GND", "3V3", "3V3", 2, 3, "GND", None, "GND", 0, 1, 10, "GND", "5V", "5V", "GND")),
         (261.92, 62, 447.98, ("GND", 21, 20, "GND", 9, 8, "GND", 7, 6, 5, 4, "GND", 18, 19, "GND")),
     )),
+    # On its USB base (ESP32-CAM-MB), because the module alone has no USB. GPIO33 lights the small red LED when it is LOW.
+    "esp32-cam": EspBoard("esp32", "ESP32-CAM", "xtensa", 0, 0x1000, "ESP32-CAM/esp32-cam.svg", (
+        (35, 75, 215, ("5V", "GND", 12, 13, 15, 14, 2, 4)),
+        (215, 75, 215, ("3V3", 16, 0, "GND", "3V3", 3, 1, "GND")),
+    ), target="esp32cam:FlashMode=dio", psram=4, camera=AI_THINKER, lamps=(("l", 33, 0), ("flash", 4, 1))),
+    "esp32s3-xiao-sense": EspBoard("esp32s3", "XIAO ESP32-S3 Sense", "xtensa", 9, 0, "XIAO/xiao-esp32s3-sense.svg", (
+        (48.8, 95, 247.4, (1, 2, 3, 4, 5, 6, 43)),
+        (201.2, 95, 247.4, ("5V", "GND", "3V3", 9, 8, 7, 44)),
+    ), target="XIAO_ESP32S3:PSRAM=opi", psram=8, camera=XIAO_SENSE, lamps=(("l", 21, 0),),
+        names=((1, "D0"), (2, "D1"), (3, "D2"), (4, "D3"), (5, "D4"), (6, "D5"), (43, "D6"), (44, "D7"), (7, "D8"), (8, "D9"), (9, "D10"))),
 }
 ESP_BOARD_ALIASES = {"esp32-devkit-v1": "esp32", "esp32-devkitc-v4": "esp32-devkit-v4",
-                     "esp32-s3": "esp32s3"}
+                     "esp32-s3": "esp32s3", "esp32cam": "esp32-cam", "xiao-esp32s3-sense": "esp32s3-xiao-sense"}
 _EXAMPLE_DIR = Path(__file__).resolve().parents[2] / "examples" / "Esp32Uart"
 UART_EXAMPLES = {machine: _EXAMPLE_DIR / f"{machine}-uart-echo.bin" for machine in ("esp32", "esp32s3", "esp32c3")}
 EXAMPLE_GPIO = {"esp32": (13, 32), "esp32s3": (47, 42), "esp32c3": (5, 6)}

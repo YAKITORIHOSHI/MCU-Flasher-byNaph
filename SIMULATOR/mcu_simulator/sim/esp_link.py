@@ -17,6 +17,7 @@ from dataclasses import dataclass
 from functools import cache
 from pathlib import Path
 
+from sim import camera
 from sim.bluetooth import Ether, Phone
 from sim.lan import OPEN, Gate, Lan
 from sim.network import Host, Loop
@@ -28,13 +29,19 @@ NOT_FOUND, REFUSED, LOST, LEFT = 201, 202, 200, 8  # the reasons of ESP-IDF for 
 
 
 @cache
-def linker_options(micropython: bool = False) -> str:
+def sources(has_camera: bool = False) -> str:
+    """What goes into each sketch: link.c, and behind it camera.c for a board with a camera."""
+    return "".join(path.read_text(encoding="utf-8") for path in (SOURCE, SOURCE.with_name("camera.c"))[:1 + has_camera])
+
+
+@cache
+def linker_options(micropython: bool = False, has_camera: bool = False) -> str:
     """The linker options that send each radio function to its __wrap_ version in link.c, and those that MicroPython's
     firmware calls to the ones in micropython.c."""
-    text = SOURCE.read_text(encoding="utf-8")
+    text = sources(has_camera)
     if micropython:
         text += SOURCE.with_name("micropython.c").read_text(encoding="utf-8")
-    names = set(re.findall(r"\b__wrap_([a-z]\w*)\s*\(", text)) - {"esp_wifi_get_", "esp_wifi_set_", "esp_wifi_"}
+    names = set(re.findall(r"\b__wrap_([a-zA-Z]\w*)\s*\(", text)) - {"esp_wifi_get_", "esp_wifi_set_", "esp_wifi_"}
     names |= {f"esp_wifi_{name}" for name in re.findall(r"^ACCEPT\((\w+)", text, re.M)}
     names |= {name for pair in re.findall(r"^SPI_NUMBER\((\w+), (\w+)", text, re.M) for name in pair}
     names |= {f"esp_wifi_{verb}_{name}" for name in re.findall(r"^KEEP\((\w+)", text, re.M) for verb in ("get", "set")}
@@ -75,6 +82,7 @@ class Status:
     page: int = 0  # the port at which a web server answers there
     peers: tuple = ()  # the boards and phones that it is connected to by Bluetooth
     searching: bool = False  # for a Bluetooth device
+    camera: bool = False  # whether its sketch has the camera on
 
 
 class Network:
@@ -164,6 +172,7 @@ class Radio:
         self.queue, self.flying, self.buffers, self.sent, self._start = deque(), 0, 0, 0, 0
         self._text = b""  # the start of a long text for an I2C part
         self.joined = b""  # which pins of the board a key joins
+        self.camera = camera.Camera(uid, air.camera_pins(uid), air.take)
         self._arrived, self._leaving, self._sock = bytearray(), bytearray(), None
         self._server = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
         self._server.bind(("127.0.0.1", 0))
@@ -203,6 +212,7 @@ class Radio:
         self.flying = self.buffers = self.sent = 0
         self._text = b""
         self._joining += 1
+        self.camera.off()
         if self.network:
             self.network.leave(self)
         self._stop_access_point()
@@ -275,7 +285,12 @@ class Radio:
         elif kind == I2C:
             sda, scl, address, wanted = struct.unpack("<bbHH", data[:6])
             text, self._text = self._text + data[6:], b""
-            answer = self.air.i2c(self.uid, sda, scl, address, text, wanted)
+            if address == camera.ADDRESS:
+                was, answer = self.camera.on, self.camera.transfer(text, wanted)
+                if self.camera.on != was:
+                    self.air.publish()
+            else:
+                answer = self.air.i2c(self.uid, sda, scl, address, text, wanted)
             self.send(I2C, answer is None, answer or b"")
         elif kind == SPI:
             miso, runs, at = None, [], 0
@@ -362,9 +377,11 @@ class Air:
     LOOK_SECONDS = 2  # between two looks for the servers of the sketches
     PORTS = 80, 81, 443, 8080  # where one looks, beside the ports that a sketch names
 
-    def __init__(self, i2c=lambda *transfer: None, spi=lambda *transfer: None, spi_readers=lambda uid: (0, False)):
+    def __init__(self, i2c=lambda *transfer: None, spi=lambda *transfer: None, spi_readers=lambda uid: (0, False),
+                 camera_pins=lambda uid: None, take=None):
         self.i2c, self.spi = i2c, spi  # the buses of the boards, which the engine carries to the parts
         self.spi_readers = spi_readers  # tells which pins of a board select a chip with an answer
+        self.camera_pins, self.take = camera_pins, take  # where a board has its camera, and what takes its pictures
         self.loop = Loop()
         self.radios, self.networks = {}, []
         self.ether = Ether(self.loop, self.publish)
@@ -447,7 +464,7 @@ class Air:
                                    self._address(radio) or "",
                                    radio.access_point.router.ssid if radio.access_point else "",
                                    radio.device is not None, self._page_of(uid, radio),
-                                   *radio.around())
+                                   *radio.around(), camera=radio.camera.on)
                        for uid, radio in self.radios.items() if radio.buffers}
         self._open_ports()
 

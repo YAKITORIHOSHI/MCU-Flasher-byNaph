@@ -1758,7 +1758,7 @@ def _marked_pins(artwork, headers):
     return found
 
 
-RED, GREEN, BLUE = "#ff3b30", "#2fd566", "#3d8bff"
+RED, GREEN, BLUE, AMBER, WHITE = "#ff3b30", "#2fd566", "#3d8bff", "#ffb02e", "#fff6c8"
 DATA_RGB = 0x8b3dff  # BLUE as an RGB LED takes it, 0xGGRRBB
 # Each board's lamps: the lens (x, y, width, height) in the drawing's own units, and its colour when lit.
 # The RGB LED shows the colour that the sketch sends it.
@@ -1770,6 +1770,8 @@ BOARD_LAMPS = {
     "esp32s3": {"on": (194.5, 473.2, 10.8, 19.7, RED), "tx": (223.2, 473.2, 10.8, 19.7, GREEN),
                 "rx": (251, 473.2, 10.8, 19.7, BLUE), "rgb": (92.3, 500, 16, 16, None)},
     "esp32c3": {"on": (190, 290, 9, 8, RED), "rgb": (189.5, 207.5, 20, 20, None)},
+    "esp32-cam": {"on": (37, 251, 14, 8, GREEN), "l": (199, 251, 14, 8, RED), "flash": (199.6, 279.6, 10.8, 10.8, WHITE)},
+    "esp32s3-xiao-sense": {"on": (74, 237, 12, 7, GREEN), "l": (164, 237, 12, 7, AMBER)},
     **dict.fromkeys(ATTINYS, {}),
     **{key: {f"led{5 * y + x}": (left + 133.5 + 31 * x, 85 + 34 * y, 9, 14, RED) for y in range(5) for x in range(5)}
        for key, left in zip(MICROBITS, (0, 50))},
@@ -1778,7 +1780,8 @@ BOARD_LAMPS = {
 BOARD_BUTTONS = {key: {"A": (left + 21, 141, 50, 50), "B": (left + 329, 141, 50, 50)} for key, left in zip(MICROBITS, (0, 50))}
 # Each board's reset button, named RESET, RST or EN on it: its body in the drawing's own units.
 RESET_BUTTONS = {"uno": (96, 78, 238, 190), "esp32": (90, 782, 48, 64), "esp32-devkit-v4": (49.1, 537.4, 28.9, 52),
-                 "esp32s3": (191.8, 325.3, 48.4, 31.4), "esp32c3": (178, 380, 32, 50)}
+                 "esp32s3": (191.8, 325.3, 48.4, 31.4), "esp32c3": (178, 380, 32, 50),
+                 "esp32-cam": (42, 275, 22, 20), "esp32s3-xiao-sense": (56, 66, 18, 15)}
 
 
 class BoardItem(Repainted, Keyed, StressMarks, QGraphicsObject):
@@ -1803,7 +1806,8 @@ class BoardItem(Repainted, Keyed, StressMarks, QGraphicsObject):
                      "microbit-breakout": ((UNO_GROUND, UNO_GROUND, UNO_3V3, *range(17), 19, 20), 40, 20, 480)}
     # Left, top, width and height of the USB socket in pin pitches from the first pin of the left header.
     ESP_USB_SOCKETS = {"esp32": (3.536, 16.088, 2.919, 2.444), "esp32-devkit-v4": (3.432, 16.795, 3.118, 2.672),
-                       "esp32s3": (5.36, 19.06, 2.87, 3.06), "esp32c3": (3.158, 12.984, 2.684, 2.249)}
+                       "esp32s3": (5.36, 19.06, 2.87, 3.06), "esp32c3": (3.158, 12.984, 2.684, 2.249),
+                       "esp32-cam": (3.2, 13.35, 2.6, 1.25), "esp32s3-xiao-sense": (1.307, -2.008, 3.386, 2.52)}
 
     def __init__(self, parent=None, *, board_key="uno", uid=MCU):
         super().__init__(parent)
@@ -1903,16 +1907,20 @@ class BoardItem(Repainted, Keyed, StressMarks, QGraphicsObject):
         x, y, w, h = (PITCH * value for value in self.ESP_USB_SOCKETS[self.board_key])
         origin = across.map(QPointF(left, first))
         self._usb_socket = QRectF(origin.x() + x, origin.y() + y, w, h)
-        self._usb_art = self._load_usb_art(BOARD_ART / "usb-small-plug.svg")
+        above = y < 0  # the socket is at the upper edge of the board
+        self._usb_art = self._load_usb_art(BOARD_ART / ("micro-bit/usb-micro-plug.svg" if above else "usb-small-plug.svg"))
         self._usb_rect = QRectF()
         self._usb_shift = QPointF()
         if self._usb_art:
             size = self._usb_art.defaultSize()
             plug_scale = self._usb_socket.width() * 1.15 / size.width()
             self._usb_rect = QRectF(0, 0, size.width() * plug_scale, size.height() * plug_scale)
-            self._usb_rect.moveTop(self._usb_socket.bottom() + 6)
+            if above:
+                self._usb_rect.moveBottom(self._usb_socket.top() - 6)
+            else:
+                self._usb_rect.moveTop(self._usb_socket.bottom() + 6)
             self._usb_rect.moveLeft(self._usb_socket.center().x() - self._usb_rect.width() / 2)
-            self._usb_shift = QPointF(0, -6 - 20 * plug_scale)
+            self._usb_shift = QPointF(0, (1 if above else -1) * (6 + 20 * plug_scale))
         for (x, first, last), (*_, pins) in zip(columns, headers):
             for row, pin in enumerate(pins):
                 if pin is None:
@@ -1924,6 +1932,8 @@ class BoardItem(Repainted, Keyed, StressMarks, QGraphicsObject):
                 tx, rx = self.esp.uart_pins
                 label = (f"GPIO {pin} · TX0" if pin == tx else f"GPIO {pin} · RX0" if pin == rx else
                          f"GPIO {pin}" if isinstance(pin, int) else pin.replace("3V3", "3.3V"))
+                if printed := dict(self.esp.names).get(pin):
+                    label = f"{printed} · {label}"
                 pos = across.map(QPointF(x, first + (last - first) * row / (len(pins) - 1)))
                 pos = QPointF(snap(pos.x()), snap(pos.y()))
                 self._pads[name] = Pad(name, pos, label, terminal=terminal)
@@ -2349,7 +2359,7 @@ class BoardItem(Repainted, Keyed, StressMarks, QGraphicsObject):
                 color = color.lighter(120)
                 color.setAlphaF(brightness)
                 painter.setBrush(color)
-                radius = lens.width() / 2 if name == "rgb" else 1.2
+                radius = lens.width() / 2 if name in ("rgb", "flash") else 1.2
                 painter.drawRoundedRect(lens, radius, radius)
 
     def itemChange(self, change, value):

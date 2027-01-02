@@ -38,6 +38,7 @@ from gui.note_items import ImageItem, copied_picture, picture_text
 from gui.panels import EmptyNote, PartsPanel, PropertyDialog, SerialPanel
 from gui.part_card import PartCard
 from gui.parts_table import PartsTable
+from gui.pc_camera import PcCamera
 from gui.pins_panel import PinsPanel, pin_connections
 from gui.printout import PrintDialog, exports_folder, free_name, save_pdf
 from gui.projects import GHOST, CloudDialog, Project, ProjectPicker, SaveProject, cloud_service, new_project, open_project
@@ -169,7 +170,9 @@ class MainWindow(FramedWindow, QMainWindow):
         self.setMinimumSize(1120, 660)
 
         self.engine = OwnCoreEngine(usb_power=False)
-        self.engine.air = Air(self._locked(self.engine.esp_i2c), self._locked(self.engine.esp_spi), self._locked(self.engine.esp_spi_readers))
+        self.pc_camera = PcCamera(self)
+        self.engine.air = Air(self._locked(self.engine.esp_i2c), self._locked(self.engine.esp_spi), self._locked(self.engine.esp_spi_readers),
+                              camera_pins=self._camera_pins, take=self.pc_camera.take)
         self.engine.files = PartFiles(lambda: self._saved_folder.root if self._saved_folder is not None else None)
         self.engine.set_live(False)  # nothing has power until Play
         self.bridge = EngineBridge(self.engine, self)
@@ -2570,8 +2573,9 @@ class MainWindow(FramedWindow, QMainWindow):
             rgb = program.esp.rgb.get(board.esp.rgb_pin) if fed and program and program.esp else 0
             if rgb is None:  # until the sketch lights it, the RGB LED is the data lamp of a board without another
                 rgb = DATA_RGB if max(tx, rx) and not board.lamps.keys() & {"tx", "data"} else 0
+            lamps = program.esp.lamps() if fed and program and program.esp else {}
             board.set_lamps(on=rail.get("strength", 1.0) if fed else 0.0, tx=tx, rx=rx, data=max(tx, rx), rgb=rgb,
-                            l=uno.light.brightness_at(uno.machine.cpu.cycles) if uno and uno.machine else 0.0,
+                            l=uno.light.brightness_at(uno.machine.cpu.cycles) if uno and uno.machine else lamps.get("l", 0.0), flash=lamps.get("flash", 0.0),
                             **{f"led{number}": level if fed else 0.0 for number, level in enumerate(self.engine.board_lights(uid))})
         self.scene.refresh_animation(None if self.engine.away else cycles)
 
@@ -2620,6 +2624,8 @@ class MainWindow(FramedWindow, QMainWindow):
             if program.web is not None:
                 program.web.refresh(program.web.isVisibleTo(self) and self.isVisible(), self.engine.air.status.get(uid))
 
+        self.pc_camera.sync([uid for uid, program in self._programs.items() if program.esp and program.esp.state == "running"
+                             and (status := self.engine.air.status.get(uid)) and status.camera])
         now = time.monotonic()
         elapsed = now - self._perf["t"]
         if elapsed >= 0.75:
@@ -2668,6 +2674,7 @@ class MainWindow(FramedWindow, QMainWindow):
         if uid in self._programs and uid in self.scene.boards:
             board = self.scene.boards[uid]
             self._board_panel.show_keys(board, self.trigger_keys.fields)
+            self._board_panel.show_camera(self.pc_camera if board.esp and board.esp.camera else None, uid)
             self._board_panel.refresh(board.title, self._board_reading(uid) | {"own_ma": board.own_ma})
 
     def _board_reading(self, uid) -> dict:
@@ -2711,6 +2718,11 @@ class MainWindow(FramedWindow, QMainWindow):
             with nullcontext() if self.engine.away else self.engine_thread.lock:  # its own process takes one question after the other
                 return function(*arguments)
         return call
+
+    def _camera_pins(self, uid):
+        """Where a board has its camera, for the radio as the board starts."""
+        board = self.scene.boards.get(uid)
+        return board.esp.camera if board is not None and board.esp else None
 
     def _radio_reading(self, uid) -> dict:
         """What the board does by radio, once its sketch uses it."""
@@ -2776,6 +2788,7 @@ class MainWindow(FramedWindow, QMainWindow):
         self.engine_thread.stop()
         self.engine.close()
         self.engine.air.close()
+        self.pc_camera.close()
         self._power_timer.stop()
         self.diagnostics.checker.close()
         settings = theme.saved_settings()

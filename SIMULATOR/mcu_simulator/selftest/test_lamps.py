@@ -19,7 +19,7 @@ from PySide6.QtGui import QColor, QImage, QPainter
 from PySide6.QtWidgets import QApplication
 
 from gui import theme
-from gui.canvas_items import BLUE, BOARD_LAMPS, GREEN, RED, BoardItem
+from gui.canvas_items import AMBER, BLUE, BOARD_LAMPS, GREEN, RED, WHITE, BoardItem
 from gui.main_window import MainWindow
 from gui.projects import new_project
 from sim.light import DataLight
@@ -71,6 +71,7 @@ def check_drawings() -> None:
         "uno": {"on": RED, "l": RED, "tx": RED, "rx": RED},
         "esp32": {"on": RED, "data": BLUE}, "esp32-devkit-v4": {"on": RED, "data": BLUE},
         "esp32s3": {"on": RED, "tx": GREEN, "rx": BLUE, "rgb": None}, "esp32c3": {"on": RED, "rgb": None},
+        "esp32-cam": {"on": GREEN, "l": RED, "flash": WHITE}, "esp32s3-xiao-sense": {"on": GREEN, "l": AMBER},
         **{key: {f"led{number}": RED for number in range(25)} for key in MICROBITS},
         **dict.fromkeys(ATTINYS, {})}  # a bare chip has none
     for key, lamps in BOARD_LAMPS.items():

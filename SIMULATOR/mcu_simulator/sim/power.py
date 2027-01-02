@@ -19,7 +19,7 @@ MICROBITS = ("microbit", "microbit-breakout")
 MICROBIT_3V = (1.8, 3.6)
 # What a board's USB plug can deliver for as long as it takes. The micro:bit's USB chip makes its 3.3 V and gives no more.
 USB_AMPS = {"uno": .5, **dict.fromkeys(ATTINYS, 0.0), **dict.fromkeys(MICROBITS, .120)}
-BOARD_AMPS = {"uno": .050, "esp32": .055, "esp32-devkit-v4": .055, "esp32s3": .055, "esp32c3": .035,
+BOARD_AMPS = {"uno": .050, "esp32": .055, "esp32-devkit-v4": .055, "esp32s3": .055, "esp32c3": .035, "esp32-cam": .080, "esp32s3-xiao-sense": .055,
               **dict.fromkeys(ATTINYS, .005), **dict.fromkeys(MICROBITS, .020)}  # typical estimates. The Inspector can change them
 SERVO_KINDS = ("servo", "servo-360")
 KEEPS_RUNNING = .9  # estimate
