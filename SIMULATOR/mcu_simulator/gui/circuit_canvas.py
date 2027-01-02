@@ -1730,8 +1730,14 @@ class CircuitScene(QGraphicsScene):
     def pins_changed(self, item) -> None:
         """A part has other pins now, such as a relay board with fewer channels. Its lost pins lose their wires."""
         names = {pad.name for pad in item.pads()}
-        self._delete_wires([uid for uid, ends in self.wire_signatures.items()
-                            if any(end[0] == item.part.id and end[1] not in names for end in ends)])
+        lost = [uid for uid, ends in self.wire_signatures.items()
+                if any(end[0] == item.part.id and end[1] not in names for end in ends)]
+        for uid in lost:  # before any wire is laid again: these have no end to reach
+            self._remove_wire(uid)
+        if lost:
+            self._cancel_wire()
+            self._route_wires(prune_junctions=True)
+            self.changed.emit()
         self.schedule_wire_layout(item)
 
     def finish_supply_drag(self, *, linger=False) -> None:

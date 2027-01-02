@@ -46,6 +46,7 @@ On Windows the Python is `python.exe` in the local runtime named by `sim/host.py
 | `selftest/test_bootstrap.py` | Setup: updates, checksums, repair, refused systems, shipped files | Python only |
 | `selftest/test_assistant.py` | The AI tab: the commands of an assistant, its instructions, and what it may not do | PySide6 and Arduino CLI |
 | `selftest/test_projects.py` | Project and sketch folders, the project window with a stand-in Cloud, file tabs, Resources | PySide6 |
+| `selftest/test_cloud.py` | Projects through the stand-in Cloud of `../direct/verify_cloud_sketch_service.py` to a second computer and back: every part, wire and joint, a circuit with 450 wires, a project that is renamed while it is open elsewhere, and which copy opens. Give it names, such as `large_circuit`, for a part of it | PySide6 |
 | `selftest/test_autosave.py` | The save every ten seconds: beside an assistant, a drag, a writer from outside and closing, the copy of an unsaved project after a crash, and that the window does not wait | PySide6 |
 | `selftest/test_gui.py` | The whole window: Play, damage, reset, themes, saving | PySide6 |
 | `selftest/test_lamps.py` | The boards' power, TX, RX and L lights | PySide6 |
@@ -75,7 +76,7 @@ On Windows the Python is `python.exe` in the local runtime named by `sim/host.py
 | `gui/code_editor.py`, `gui/code_editor.html`, `gui/arduino_syntax.py` | `selftest/test_editor.py --monaco`, `selftest/test_uno_sketch.py` |
 | Drawings and canvas | `selftest/test_graphics_card.py`, `selftest/test_wiring.py`, `selftest/test_uno_sketch.py`, `selftest/test_lamps.py`, and look at a screenshot |
 | Launchers and setup | `selftest/test_bootstrap.py`, then start the app on that system, once with nothing installed |
-| Files and projects | `selftest/test_projects.py`, `selftest/test_autosave.py` |
+| Files and projects | `selftest/test_projects.py`, `selftest/test_autosave.py`, `selftest/test_cloud.py` |
 | `gui/assistant.py`, `gui/assistant_commands.py`, `assistant/` | `selftest/test_assistant.py` |
 
 ## Do not disturb the owner

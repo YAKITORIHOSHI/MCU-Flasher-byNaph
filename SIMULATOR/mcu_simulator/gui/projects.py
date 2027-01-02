@@ -118,16 +118,32 @@ def _open_folder(folder: ProjectFolder) -> Project:
             missing.append(f"{sketch}: {exc}")
             boards[uid] = BoardSketch(empty_sketch(scene.boards[uid].board_key, {
                 *folder.names(), *(other.sketch.label for other in boards.values())}))
-    note = ("These sketches of the project could not be read, so their boards have an empty sketch now:\n\n"
-            + "\n".join(missing) if missing else "")
-    return Project(scene, boards, folder.root.name, folder, note=note)
+    notes = ["These sketches of the project could not be read, so their boards have an empty sketch now:\n\n"
+             + "\n".join(missing)] if missing else []
+    if read_project_link(folder.root) is not None and (others := [
+            place.name for place in sorted(folder.root.glob(f"*{CIRCUIT}")) if place != folder.circuit and project_circuit(place) == place]):
+        notes.append(f"The folder of this project holds another circuit too: {', '.join(others)}. That happened in an "
+                     f"earlier version when the project was renamed on another computer. {folder.circuit.name} is open now. To see "
+                     "the other one, choose its file under Project, Existing. Then delete the one that you do not need.")
+    return Project(scene, boards, folder.root.name, folder, note="\n\n".join(notes))
+
+
+def _brought_another_circuit(origin: SketchFolder, project: Path, seen: str | None) -> bool:
+    """Whether a sketch came back from the Cloud with another circuit than ``project`` has, which copied it once."""
+    if seen is None or origin.circuit_digest() in ("", seen):
+        return False
+    try:
+        return schematic.drawn(schematic.read(origin.circuit)) != schematic.drawn(schematic.read(project))
+    except (OSError, ValueError, KeyError, RecursionError):
+        return False  # the project opens, as it does without a circuit beside the sketch
 
 
 def open_project(path: Path) -> Project:
     """Read a simulator project, a .mcusim that holds its own sketch, or a sketch folder.
 
     A sketch folder is copied into a new project, which stays unsaved until the person saves it. When a saved project
-    has a copy of it already, that project opens. Nothing is written here."""
+    has a copy of it already, that project opens, unless the sketch came back from the Cloud with another circuit.
+    Nothing is written here."""
     path = path.resolve(strict=True)
     if (circuit := project_circuit(path)) is not None:
         return _open_folder(ProjectFolder(circuit))
@@ -139,13 +155,17 @@ def open_project(path: Path) -> Project:
             raise ValueError(f"This circuit belongs to the sketch {path.stem}. Open it from that sketch's folder, "
                              f"which must be named {path.stem}.")
         return Project(scene, {uid: BoardSketch(sketch) for uid, sketch in sketches.items()}, path.stem)
-    origin = SketchFolder.open(path)
-    if (known := copy_of(origin.root)) is not None:
+    origin, note = SketchFolder.open(path), ""
+    known = copy_of(origin.root)
+    if known is not None and _brought_another_circuit(origin, known[0], known[3]):
+        note = (f"{origin.root.name} came from the Cloud with another circuit than your project {known[0].parent.name} has. "
+                f"It is open as a new project, and {known[0].parent.name} stays as it is.")
+    elif known is not None:
         project = _open_folder(ProjectFolder(known[0]))
         board = next((board for board in project.sketches.values()
                       if board.folder is not None and board.folder.root.name == known[1]), None)
         if board is not None:
-            board.origin, origin.seen = origin, known[2]
+            board.origin, origin.seen, origin.seen_circuit = origin, known[2], origin.circuit_digest()
             return project
     mine = copied(origin)
     if not origin.circuit.is_file():
@@ -158,7 +178,7 @@ def open_project(path: Path) -> Project:
         own = next((uid for uid, other in sketches.items() if other.text == mine.sketch.text), next(iter(sketches)))
         sketches[own] = None
     return Project(scene, {uid: mine if sketch is None else BoardSketch(sketch) for uid, sketch in sketches.items()},
-                   origin.root.name)
+                   origin.root.name, note=note)
 
 
 def _fitting_board(root: Path, sketch: Sketch) -> str:
@@ -388,6 +408,7 @@ class _ProjectCloudPanel(CloudSketchPanel):
     _upload_note = "The circuit and the sketch of each board are included."
     _board = ""  # the board that takes the sketch which is being opened
     _linking = ""  # the name of what was uploaded and now gets its link
+    _saved_here = ()  # the projects that were open lately, the last one first
 
     def _setup_ui(self):
         super()._setup_ui()
@@ -510,7 +531,15 @@ class _ProjectCloudPanel(CloudSketchPanel):
             if board is None:
                 return
             self._board = board
+        self._saved_here = recent_projects() if self._noun == "project" else ()
         super()._open_cloud(row)
+
+    def _working_folder(self, row, **options):
+        """A project that was uploaded from here is this computer's copy, wherever it was saved. A second copy in the Cloud
+        folder would open as it was at the last push."""
+        uid = self._service.account_info.get("uid")
+        return next((Path(path) for path in self._saved_here if (link := read_project_link(path)) is not None
+                     and (link["uid"], link["sketch_id"]) == (uid, row["id"])), None) or super()._working_folder(row, **options)
 
     def _open_sketch(self, path):
         checked = self._backend.validate_existing_project_folder(path) if self._board else {}

@@ -46,7 +46,7 @@ from gui.panels import IDLE, FolderField, PropertyDialog, property_editor
 from gui.readouts import READOUTS
 from gui.schematic_view import _symbol_svg
 from gui.trigger_keys import KeyField, key_from
-from gui.wire_routes import GRID, PITCH, move_segment, route_wire, segment_at, wire_paths
+from gui.wire_routes import GRID, PITCH, move_segment, route_wire, segment_at, snap, wire_paths
 from main.core import config
 from main.core.constants import MONITOR_BAUD_RATES
 from main.qt.combo_popup import GlassMenu
@@ -5563,6 +5563,72 @@ def check_serial_lines(app) -> None:
         close_fixture(window)
 
 
+def check_resized_parts() -> None:
+    """A part that took another size stands where a new one of that size would, so a project opens as it was left."""
+    sizes = {"lcd": {"cols": "20", "rows": "4"}, "lcd-i2c": {"cols": "20", "rows": "4"}, "inductor": {"inductance": 1.0, "unit": "H"},
+             "battery-aa": {"cells": 4}, "battery-aaa": {"cells": 3}, "battery-cr2032": {"chemistry": "CR2450"}, "relay-board": {"channels": 9}}
+    pins = lambda scene: {pad.name: scene._terminal_point(("p", pad.name)) for pad in scene.part_items["p"].pads()}
+    for (kind, props), angle, mirrored in product(sizes.items(), range(0, 360, 45), (False, True)):
+        scene = CircuitScene()
+        part = create_part(kind, "p")
+        scene.add_part(part, QPointF(900, 300), angle, mirrored)
+        first, *_ = scene.part_items["p"].pads()
+        scene.wire((MCU, "GND"), ("p", first.name))
+        start = pins(scene)[first.name]
+        for name, value in props.items():
+            part.set_prop(name, value)
+        scene.refresh_parts()
+        assert max(abs(a - b) for a, b in zip(start, pins(scene)[first.name])) <= (5 if angle % 90 else 0), (kind, angle, mirrored)
+        state = json.loads(json.dumps(schematic.circuit_snapshot(scene)))
+        again = schematic.restore_circuit(state)
+        assert pins(again) == pins(scene) and schematic.circuit_snapshot(again) == schematic.circuit_snapshot(scene), (kind, angle, mirrored)
+
+    # A relay board that is turned and gets fewer channels loses the wires of the others, and nothing else.
+    scene = CircuitScene()
+    part = create_part("relay-board", "p", {"channels": 8})
+    scene.add_part(part, QPointF(900, 300), 90)
+    for pin, end in (("2", "IN1"), ("3", "IN8"), ("4", "COM8")):
+        scene.wire((MCU, pin), ("p", end))
+    part.set_prop("channels", 2)
+    scene.refresh_parts()
+    assert list(scene.wire_signatures.values()) == [((MCU, "2"), ("p", "IN1"))]
+
+    # Until drawing 6 such a part was written down with a place that moved it when the project was opened again. These are
+    # from that version: where the part was, where one of its pins stood, and how it is connected.
+    wire = lambda pin, route: {"ends": [[MCU, "2"], ["p", pin]], "route": [[435, 75], [435, 50], *route], "manual": False, "color": None}
+    large = {"cols": "20", "rows": "4"}
+    for kind, angle, mirrored, props, pin, spot, wires in (
+            ("lcd", 90, False, large, "GND", (1230, 205), [wire("RS", [[1245, 50], [1245, 250], [1230, 250]])]),
+            ("lcd", 0, True, large, "GND", (1340, 315), [wire("RS", [[1295, 50], [1295, 315]])]),
+            ("inductor", 180, False, {"inductance": 1.0, "unit": "pH", "rating": 5.0}, "2", (885, 300), [wire("1", [[960, 50], [960, 300]])]),
+            ("battery-aa", 0, True, {"cells": 2}, "GND", (965, 305), [wire("V+", [[935, 50], [935, 305]])])):
+        data = schematic.circuit_snapshot(CircuitScene())
+        place = [945, 300] if kind == "battery-aa" else [900, 300]
+        data.update(drawings=5, wires=wires, parts=[{"id": "p", "kind": kind, "props": props, "position": place, "rotation": angle, "mirrored": mirrored}])
+        scene = schematic.restore_circuit(data)
+        assert scene._terminal_point(("p", pin)) == spot, (kind, angle, mirrored, scene._terminal_point(("p", pin)))
+        assert schematic.circuit_snapshot(scene)["wires"][0]["route"] == wires[0]["route"], "The wire keeps its way"
+        same = schematic.restore_circuit(schematic.circuit_snapshot(scene))
+        assert same._terminal_point(("p", pin)) == spot, "From then on the place is right"
+    # Without a wire of its own, the holes tell it.
+    bare = CircuitScene(board_key=None)
+    bare.add_part(create_part("breadboard-small", "bb"), QPointF(0, 0))
+    bare.add_part(create_part("lcd-i2c", "p"), QPointF(400, 400), 270)
+    item, hole = bare.part_items["p"], bare.part_items["bb"].pad_named("C10").pos
+    for name, value in large.items():
+        item.part.set_prop(name, value)
+    bare.refresh_parts()
+    item.setPos(item.pos() + hole - item.mapToScene(item.pad_named("GND").pos))
+    assert len(stood := bare._find_joints()) == 4
+    data = schematic.circuit_snapshot(bare)
+    now, old = QPointF(290, snap(item.part.SIZE[1] / 2)), QPointF(240, snap(create_part("lcd-i2c", "").SIZE[1] / 2))
+    turned = lambda point: point - QTransform().rotate(270).map(point)
+    data["parts"][1]["position"] = list((item.pos() + turned(now) - turned(old)).toTuple())
+    data["drawings"] = 5
+    assert sorted(schematic.restore_circuit(data)._find_joints()) == sorted(stood)
+    assert not schematic.restore_circuit({**data, "drawings": 6})._find_joints(), "Without that it stands beside them"
+
+
 def check_older_sizes() -> None:
     """A project from before parts had one scale opens with room between them, every wire, and nothing plugged in."""
     row = lambda kind, uid, x, y, **props: {"id": uid, "kind": kind, "position": [x, y], "rotation": 0, "props": props}
@@ -5641,7 +5707,7 @@ CHECKS = (
     check_terminal_hover,
     check_bare_map,
     check_whole_wires,
-    check_every_part_is_kept, check_schematic_file,
+    check_every_part_is_kept, check_resized_parts, check_schematic_file,
     check_schematic_view, check_schematic_landscape,
     check_schematic_editing,
     check_title_bar, check_empty_places, check_schematic_drawn_when_needed, check_schematic_stays_neat, check_draining_battery, check_pause,

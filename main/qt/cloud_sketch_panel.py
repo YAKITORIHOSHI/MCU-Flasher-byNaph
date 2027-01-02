@@ -1640,8 +1640,7 @@ class CloudSketchPanel(QWidget):
         sketch_id = row["id"]
         def download():
             from main.core.config import find_project_window
-            working = self._service.working_directory(sketch_id, sketch_name=row.get("name"), simulator=self._noun == "project",
-                is_project_open=lambda path: bool(find_project_window(str(path))))
+            working = self._working_folder(row, is_project_open=lambda path: bool(find_project_window(str(path))))
             if find_project_window(str(working)):
                 return working
             if read_project_link(working):
@@ -1652,6 +1651,11 @@ class CloudSketchPanel(QWidget):
                 return working
             return self._service.pull_project(sketch_id)
         self._request("open", f"Opening the cloud {self._noun}…", download)
+
+    def _working_folder(self, row, **options):
+        """Where this computer keeps its copy of a cloud sketch."""
+        return self._service.working_directory(row["id"], sketch_name=row.get("name"), simulator=self._noun == "project",
+                                               **options)
 
     def _resolve_local_conflict(self, conflict):
         if self._closed or self._busy or not self._state.get("authenticated") or not self._can_change_project():

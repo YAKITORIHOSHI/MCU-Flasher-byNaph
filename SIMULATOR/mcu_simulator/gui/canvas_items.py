@@ -437,8 +437,7 @@ class PartItem(Repainted, Keyed, StressMarks, QGraphicsObject):
         self._hit = None  # its look, and the area it covers with it
         self._layout_pads()
         self._straight = [pad.pos for pad in self._pads]  # where the drawing has its pins
-        center = self.wire_body().center()
-        self.setTransformOriginPoint(snap(center.x()), snap(center.y()))
+        self._turn_around_middle()
         self.setZValue(5)
 
     # ── interface used by the canvas ─────────────────────────────────────────
@@ -591,8 +590,39 @@ class PartItem(Repainted, Keyed, StressMarks, QGraphicsObject):
     def set_mirrored(self, mirrored: bool) -> None:
         if mirrored != self.mirrored:
             self.mirrored = mirrored
-            x = 2 * self.transformOriginPoint().x()
-            self.setTransform(QTransform(-1, 0, 0, 1, x, 0) if mirrored else QTransform())
+            self._turn_around_middle()
+
+    def _turn_around_middle(self) -> None:
+        """Turn and flip around the middle of what the part is now. A project only keeps its place, its turn and its
+        properties, so a part that took another size has to stand as it would after opening the project again."""
+        center = self.wire_body().center()
+        middle = QPointF(snap(center.x()), snap(center.y()))
+        self._turn_around(middle, middle)
+
+    def _turn_around(self, middle: QPointF, flipped: QPointF) -> None:
+        self.setTransformOriginPoint(middle)
+        self.setTransform(QTransform(-1, 0, 0, 1, 2 * flipped.x(), 0) if self.mirrored else QTransform())
+
+    def pins_around(self, middle: QPointF, flipped: QPointF, pins):
+        """What ``pins`` finds while the part turns around one place and flips around another."""
+        self._turn_around(middle, flipped)
+        self._bend_legs()
+        found = pins()
+        self._turn_around_middle()
+        self._bend_legs()
+        return found
+
+    def _take_shape(self) -> None:
+        """Take the size and the pins that the properties ask for now. The first pin stays where it is, with its wires."""
+        pin = self.mapToScene(self._pads[0].pos)
+        self.prepareGeometryChange()
+        self._layout_pads()
+        self._straight = [pad.pos for pad in self._pads]
+        self._turn_around_middle()
+        self._bend_legs()
+        self.moveBy(*(pin - self.mapToScene(self._pads[0].pos)).toTuple())
+        if self.scene() is not None:
+            self.scene().pins_changed(self)
 
     def paint(self, painter: QPainter, option, widget=None) -> None:
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
@@ -1148,12 +1178,7 @@ class LcdItem(PartItem):
 
     def refresh(self) -> None:
         if self._pin_layout != self.part.SIZE:
-            self.prepareGeometryChange()
-            self._layout_pads()
-            self._straight = [pad.pos for pad in self._pads]
-            self._bend_legs()
-            if self.scene() is not None:
-                self.scene().schedule_wire_layout(self)
+            self._take_shape()
         super().refresh()
 
     def draw_body(self, painter, rect):

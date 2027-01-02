@@ -54,12 +54,7 @@ class InductorItem(PrintedItem):
 
     def refresh(self) -> None:
         if self.part.style != self._style:
-            self.prepareGeometryChange()
-            self._layout_pads()
-            self._straight = [pad.pos for pad in self._pads]
-            self._bend_legs()
-            if self.scene() is not None:
-                self.scene().pins_changed(self)
+            self._take_shape()
         super().refresh()
 
 

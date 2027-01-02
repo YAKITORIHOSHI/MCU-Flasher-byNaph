@@ -112,6 +112,12 @@ Here are the rules about building, running and projects. The others have their o
 - **Guard:** `selftest/test_projects.py::check_cloud_button` and `selftest/test_projects.py::check_cloud_picker`.
 - **Ours:** it is about the open project, like MCU Flasher's button: Upload, then Push, Pull and Versions. **All cloud projects…** leads to the Cloud tab. No list chooses a row by itself, here or in MCU Flasher.
 
+### A project comes back from the Cloud as it was saved
+
+- **Asked:** 2027-01-01, "When the Simulator was pushed on the cloud, the placement and wiring becomes messed up when it was called again sometimes."
+- **Where:** `gui/canvas_items.py::PartItem._take_shape`, `gui/sketch_project.py::ProjectFolder.follow` and `gui/projects.py::_ProjectCloudPanel`. `simulator-projects` says what went wrong.
+- **Guard:** `selftest/test_cloud.py` and `selftest/test_wiring.py::check_resized_parts`.
+
 ### The Cloud folder has MCU and SIMULATOR
 
 - **Asked:** 2026-12-27, "Reorganize the Cloud folder with two types now: - SKETCH - SIMULATOR". On 2026-12-29: "On the src folder for cloud, please separate the Simulator Project Sketch to the MCU Project Sketch: - MCU - OS - OS.ino - SIMULATOR > SOMETHING LIKE THAT", and "I mean by default, for all - for the old versions that will download the new one, just add a function that will organize them all."

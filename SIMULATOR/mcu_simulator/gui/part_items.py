@@ -14,7 +14,7 @@ from PySide6.QtGui import QColor, QFont, QFontMetricsF, QLinearGradient, QPainte
 
 from gui import component_art
 from gui.canvas_items import (LCD_CELL, LED_COLORS, PART_ITEM_CLASSES, DialItem, LcdItem, ModuleItem, Pad, PartItem, PrintedItem,
-                              _component_svg, _draw_svg, _light_glow, paint_setting, row, snap, stretched)
+                              _component_svg, _draw_svg, _light_glow, paint_setting, row, stretched)
 from sim.parts.analog import REGULATORS
 from sim.parts.basic import RESISTIVE_SENSORS
 from sim.parts.infrared import KEYS
@@ -480,18 +480,10 @@ class Resizing:
         self._shape = part.SIZE, len(self._pads)
 
     def refresh(self):
-        shape = (wide, high), _ = self.part.SIZE, len(self.part.terminals())
+        shape = self.part.SIZE, len(self.part.terminals())
         if shape != self._shape:
-            pin = self.mapToScene(self._pads[0].pos)
-            self.prepareGeometryChange()
             self._shape = shape
-            self._layout_pads()
-            self._straight = [pad.pos for pad in self._pads]
-            self.setTransformOriginPoint(snap(wide / 2), snap(high / 2))
-            self.moveBy(*(pin - self.mapToScene(self._pads[0].pos)).toTuple())
-            self._bend_legs()
-            if self.scene() is not None:
-                self.scene().pins_changed(self)
+            self._take_shape()
         super().refresh()
 
 

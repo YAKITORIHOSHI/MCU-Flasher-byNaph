@@ -1359,6 +1359,7 @@ class MainWindow(FramedWindow, QMainWindow):
 
     def _take_circuit(self) -> None:
         """Open the circuit that replaced this one on the disk, for example from a file sync."""
+        self._folder.follow()
         if self._unsaved() and not self._ask_version(
                 "Circuit changed", f"{self._folder.circuit.name} was replaced outside the Simulator, and this project "
                 "has changes that are not saved."):

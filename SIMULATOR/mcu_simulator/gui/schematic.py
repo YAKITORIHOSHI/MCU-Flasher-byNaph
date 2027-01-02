@@ -22,7 +22,7 @@ from sim.parts.base import DATA_LIMIT, NOTE_LIMIT, TEXT_LIMIT
 from sim.pinhub import JUNCTION, MCU, net_roots
 
 FILE_LIMIT = 64 * 1024 * 1024  # with the pictures that somebody pasted
-TRACE_POINT_LIMIT = 2048
+TRACE_POINT_LIMIT = 16384  # about 3000 wires
 # 1 and 2 hold one board and its sketch, 3 holds several of each. 4 sits beside a sketch in its own folder:
 # the board marked "folder" runs that sketch, which stays in its own files. 5 is a simulator project: "folder" names
 # the sketch folder of each board, under the project's sketches.
@@ -30,7 +30,7 @@ BOARDS_VERSION = 3
 SKETCH_VERSION = 4
 PROJECT_VERSION = 5
 MOST_BOARD_MA = 5000
-DRAWINGS = 5  # counts how often a part that existed got its pins in other places
+DRAWINGS = 6  # counts how often a part that existed got its pins in other places
 
 
 def snapshot(scene: CircuitScene, sketches, chips=None) -> dict:
@@ -76,6 +76,11 @@ def _boards(data: dict) -> dict:
         data.pop("version")
         data = {"version": SKETCH_VERSION, "boards": [board], **data, "sketches": {MCU: sketch}}
     return data
+
+
+def drawn(data: dict) -> dict:
+    """What a file says about the map alone, whatever its version and its sketches are."""
+    return {name: value for name, value in _boards(data).items() if name not in ("version", "drawings", "sketches")}
 
 
 def circuit_snapshot(scene: CircuitScene) -> dict:
@@ -515,6 +520,53 @@ def _replace_old_pins(scene: CircuitScene, drawings: int) -> None:
                 scene._insert_wire((uid, name), hole)
 
 
+# The parts whose size follows from a property, with values for each size.
+_RESIZED = {
+    **dict.fromkeys(("lcd", "lcd-i2c"), [{"cols": cols, "rows": rows} for cols in ("16", "20") for rows in ("2", "4")]),
+    **dict.fromkeys(("battery-aa", "battery-aaa"), [{"cells": cells} for cells in range(1, 5)]),
+    "battery-cr2032": [{"chemistry": cell} for cell in ("CR2032", "CR2450", "LR44")],
+    "relay-board": [{"channels": channels} for channels in range(2, 17)],
+    "inductor": [{"inductance": value, "unit": unit, "rating": amps} for value, unit, amps in (
+        (1.0, "nH", .5), (1.0, "uH", .5), (1.0, "mH", .5), (1.0, "mH", 2.0), (1.0, "H", .5))],
+}
+
+
+def _stand_as_saved(scene: CircuitScene, wires) -> None:
+    """Until drawing 6 a part that took another size went on turning or flipping around the middle of its old one, and the
+    file did not say so. Such a part came back beside its place, out of its holes and with other ways for its wires. The
+    ends of its wires still tell where it stood, and without a wire the holes do."""
+    ends = {}
+    for row in wires if isinstance(wires, list) else ():
+        try:
+            (a, b), route = row["ends"], row["route"]
+            for (uid, pin), spot in ((a, route[0]), (b, route[-1])):
+                ends.setdefault(uid, {})[pin] = _point(spot)
+        except (KeyError, IndexError, TypeError, ValueError):
+            return  # reading the wires says what is wrong
+    breadboards = scene.breadboards()
+    for uid, item in scene.part_items.items():
+        if item.part.KIND not in _RESIZED or not item.rotation() and not item.mirrored:
+            continue
+        pins = lambda: {pad.name: scene._terminal_point((uid, pad.name)) for pad in item.pads()}
+        now, known = pins(), ends.get(uid)
+
+        def fit(spots) -> int:
+            if known:
+                return known.items() <= spots.items()
+            return item.fits_holes() and sum(scene.hole_under(QPointF(*spot), breadboards) is not None for spot in spots.values())
+
+        if fit(now):
+            continue
+        own = item.transformOriginPoint()
+        sizes = dict.fromkeys(create_part(item.part.KIND, "", props).SIZE for props in _RESIZED[item.part.KIND])
+        middles = [QPointF(snap(wide / 2), snap(high / 2)) for wide, high in sizes]
+        before = max((item.pins_around(turned, flipped, pins) for turned, flipped in (
+            *((middle, middle) for middle in middles), *((own, middle) for middle in middles))), key=fit)
+        if fit(before):
+            first = next(iter(now))
+            item.moveBy(before[first][0] - now[first][0], before[first][1] - now[first][1])
+
+
 def restore_circuit(data: dict, *, limit=False, kept=None) -> CircuitScene:
     """The circuit of a file or of the history. ``kept`` are the parts of the one that is on now, which go on in it."""
     legacy = data.get("version", 1) == 1
@@ -558,6 +610,8 @@ def restore_circuit(data: dict, *, limit=False, kept=None) -> CircuitScene:
             (scene.part_items.get(uid) or scene.boards[uid]).moveBy(5, 5)
     else:
         _replace_old_pins(scene, drawings)
+        if drawings < 6:
+            _stand_as_saved(scene, data.get("wires"))
     for key, point in junctions.items():
         if not key.isascii() or not key.isdecimal() or len(key) > 9:
             raise ValueError("Invalid wire junction.")

@@ -13,7 +13,7 @@ import time
 
 from main.core.file_utils import WEB_EXTENSIONS, WEB_FOLDER, is_app_instruction_note, write_source_text
 from main.core import secret_keys
-from main.core.cloud_sketch_service import LINK_NAME
+from main.core.cloud_sketch_service import LINK_NAME, folder_entry, read_project_link
 from main.core.constants import PROJECT_BUILD_CACHE_DIR, is_application_codebase_dir
 from main.core.ghost_sketch import sketch_name_problem
 from main.core.simulator_link import find_simulator, note_saves
@@ -148,6 +148,7 @@ class SketchFolder:
         self.root, self.entry = root, entry
         self.disk: dict[str, bytes] = {}
         self.seen = ""  # digest of the code that a board copied from here, when it did
+        self.seen_circuit = None  # digest of the circuit that was beside it then
         self._stamp = None
 
     @classmethod
@@ -179,6 +180,13 @@ class SketchFolder:
     def circuit(self) -> Path:
         """A circuit beside the sketch, as the cloud keeps it and older versions saved it."""
         return self.root / f"{self.title or Path(self.entry).stem}{CIRCUIT}"
+
+    def circuit_digest(self) -> str:
+        """The same until the Cloud brings another circuit beside the sketch. Nothing when there is none."""
+        try:
+            return sha256(self.circuit.read_bytes()).hexdigest()
+        except OSError:
+            return ""
 
     def _paths(self) -> dict[str, Path]:
         src, web = self.root / "src", self.root / WEB_FOLDER
@@ -437,13 +445,29 @@ class ProjectFolder:
         """The open circuit and the file are the same now, or the person chose to keep the open one."""
         self._stamp = self._read_stamp()
 
+    def _renamed(self) -> Path | None:
+        """The circuit under its new name, after a pull brought the project back from a computer where it was renamed."""
+        if self.circuit.is_file() or (link := read_project_link(self.root)) is None:
+            return None
+        names = [entry[0] for entry in map(folder_entry, link["files"]) if entry is not None]
+        return next((self.root / name for name in names if "/" not in name and name.lower().endswith(CIRCUIT)
+                     and (self.root / name).is_file()), None)
+
+    def follow(self) -> None:
+        """Go on in the circuit's new file. One that is written under the old name would be a second circuit, and nobody
+        could tell which of them opens next."""
+        self.circuit = self._renamed() or self.circuit
+
+    def _replaced(self) -> bool:
+        stamp = self._read_stamp()
+        return stamp != self._stamp if stamp is not None else self._renamed() is not None
+
     def changed(self) -> bool:
-        """Whether something else, such as a file sync, replaced the circuit."""
+        """Whether something else, such as a file sync or a pull, replaced the circuit."""
         if not self._stamping.acquire(blocking=False):
             return False  # the project saves itself at this moment, and nobody has to wait for that
         try:
-            stamp = self._read_stamp()
-            return stamp is not None and stamp != self._stamp
+            return self._replaced()
         finally:
             self._stamping.release()
 
@@ -451,8 +475,7 @@ class ProjectFolder:
     def replacing(self):
         """Around the moment in which another thread puts a new circuit in its place. What came from outside stays."""
         with self._stamping:
-            stamp = self._read_stamp()
-            if stamp is not None and stamp != self._stamp:
+            if self._replaced():
                 raise Replaced(f"{self.circuit.name} was replaced outside the Simulator.")
             yield
             self.mark()

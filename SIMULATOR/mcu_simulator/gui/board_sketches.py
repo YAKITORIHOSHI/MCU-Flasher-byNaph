@@ -51,26 +51,28 @@ def remember_project(folder: ProjectFolder, sketches) -> None:
     copies = _stored(COPIES, dict) or {}
     for files in sketches:
         if files.origin is not None and files.folder is not None:
-            copies[str(files.origin.root)] = [str(folder.circuit), files.folder.root.name, files.origin.seen]
+            copies[str(files.origin.root)] = [str(folder.circuit), files.folder.root.name, files.origin.seen,
+                                              files.origin.seen_circuit or ""]
     theme.saved_settings().setValue(COPIES, json.dumps(copies))
 
 
-def copy_of(sketch: Path) -> tuple[Path, str, str] | None:
-    """The project that holds a copy of the sketch folder, the copy's name, and the digest of what was copied."""
+def copy_of(sketch: Path) -> tuple[Path, str, str, str | None] | None:
+    """The project that holds a copy of the sketch folder, the copy's name, and the digests of the code that was copied and
+    of the circuit that was beside it. That one is None from before it was noted."""
     rows = _stored(COPIES, dict) or {}
     # What was copied from a sketch in the Cloud folder is still noted under its place from before that folder had kinds.
     row = rows.get(str(sketch)) or next((row for path, row in rows.items() if path != current(path) == str(sketch)), None)
     if isinstance(row, list) and row and isinstance(row[0], str):
         row = [current(row[0]), *row[1:]]
-    if isinstance(row, list) and len(row) == 3 and all(isinstance(item, str) for item in row) and Path(row[0]).is_file():
-        return Path(row[0]), row[1], row[2]
+    if isinstance(row, list) and len(row) in (3, 4) and all(isinstance(item, str) for item in row) and Path(row[0]).is_file():
+        return Path(row[0]), row[1], row[2], row[3] if len(row) == 4 else None
     return None
 
 
 def copied(origin: SketchFolder) -> BoardSketch:
     """A board's own copy of a sketch folder from outside the project."""
     sketch = origin.sketch()
-    origin.seen = sketch.digest()
+    origin.seen, origin.seen_circuit = sketch.digest(), origin.circuit_digest()
     return BoardSketch(sketch, origin=origin)
 
 

@@ -38,7 +38,7 @@ A new board starts with an empty Arduino C++ sketch that has the board's name, f
 - A project without a folder has one file with everything in the app's cache, held by a lock. `gui/autosave.py::recover` finds those whose window ended without a word.
 - `gui/board_sketches.py::settle_left` runs with each save. It gives a folder to the sketches that were kept from deleted boards, and moves the unwanted ones to the project's bak folder. `gui/board_sketches.py::came_back` undoes both when undo brings the board back.
 - Projects downloaded from the Cloud are in Cloud/SIMULATOR. A path from before December 2026 may lack that folder, so saved paths go through `current` of `../main/core/cloud_folders.py`.
-- `gui/projects.py::open_project` opens a project folder, a .mcusim file, or a sketch in any language of `gui/languages.py`. A sketch is copied into a new project with a board that takes it, from `gui/projects.py::ProjectPicker.board_for`, which is unsaved until the person saves it. When a saved project has a copy of that sketch already, that project opens instead.
+- `gui/projects.py::open_project` opens a project folder, a .mcusim file, or a sketch in any language of `gui/languages.py`. A sketch is copied into a new project with a board that takes it, from `gui/projects.py::ProjectPicker.board_for`, which is unsaved until the person saves it. When a saved project has a copy of that sketch already, that project opens instead. Only when the sketch came back from the Cloud with another circuit than that project has, seen by the digest that `gui/board_sketches.py::remember_project` notes, it opens as a new project, with a word about it.
 - `gui/projects.py::new_project` is an empty map. This is an owner's rule.
 - `gui/sketch_project.py::ProjectFolder` is the folder. `gui/sketch_project.py::ProjectFolder.add` copies a sketch in with its other files and its sealed Secret Keys.
 - `gui/board_sketches.py::fill_menu` is the menu above a board's code: choose a sketch of the project, start a new one, or include one from outside. `gui/board_sketches.py::copy_of` remembers which copy came from which original.
@@ -56,12 +56,21 @@ MCU Flasher can have an original open, or a sketch inside the project. `../main/
 - One project opens in one simulator window. Opening it again shows that window.
 - `main.py` takes a sketch folder, a main file or a .mcusim file as its argument. The executables pass it on.
 
+## Through the Cloud and back
+
+The Cloud carries the .mcusim byte for byte, as text of at most 1 MiB, with the code and the web files of each sketch. So whatever changes on the way changes when the file is written or read, or because another file opens. Three things did, until January 2027:
+
+- **The place of a part is where its picture starts, before it is turned or flipped around its middle.** So a part that takes another size has to turn around its new middle at once, which `gui/canvas_items.py::PartItem._take_shape` does. An item that lays out its pins anew in `refresh` without it stands in another place when the project opens again, out of its holes and with other ways for its wires. `gui/schematic.py::_stand_as_saved` puts the parts of files from before that back, as far as their wires or the holes tell where they stood.
+- **A project has one circuit file.** A pull brings it under a new name when the project was renamed on another computer, and takes the old one away. `gui/sketch_project.py::ProjectFolder.follow` goes on in the new file, and no save writes the old name again. Two circuits in a folder from an earlier version are told to the person when the project opens.
+- **A project that was uploaded from here is this computer's copy**, also outside the Cloud folder: `gui/projects.py::_ProjectCloudPanel._working_folder`. The Cloud tab asks about it when it differs, and never downloads a second one, which would be as old as the last push.
+
 ## Versions
 
 - `gui/schematic.py::PROJECT_VERSION` is the newest. All earlier versions still open.
 - Version 5 names the sketch folder of each board. Version 4 left the first board's sketch to the folder around it, and versions 1 to 3 have all sketches inside the file. Those three still open, and saving them makes a project folder.
 - A circuit without `pitch` is from before all parts had one scale. `gui/schematic.py::_make_room` spreads it out, so that the larger parts do not cover each other, and moves a part that would slip into a breadboard's holes.
 - Version 1 positions are moved to the grid when the file opens.
+- `drawings` counts how often parts got their pins in other places, see `gui/schematic.py::DRAWINGS`. Raise it with each such change, and bring older files along.
 
 ## What may change
 
@@ -90,4 +99,4 @@ A project can come from anyone. Every value is checked for type, range and size 
 
 ## Checks
 
-`selftest/test_wiring.py::check_schematic_file` for saving and older versions, `selftest/test_wiring.py::check_circuit_history` for undo, `selftest/test_wiring.py::check_project_choices` for unsaved work, and `selftest/test_projects.py` for project folders, older files, saves from MCU Flasher, the project window, file tabs and Resources. When you change the format, add a small older project to the first one.
+`selftest/test_wiring.py::check_schematic_file` for saving and older versions, `selftest/test_wiring.py::check_circuit_history` for undo, `selftest/test_wiring.py::check_project_choices` for unsaved work, `selftest/test_wiring.py::check_resized_parts` for parts that take another size, `selftest/test_cloud.py` for the way through the Cloud to another computer and back, and `selftest/test_projects.py` for project folders, older files, saves from MCU Flasher, the project window, file tabs and Resources. When you change the format, add a small older project to the first one.
