@@ -35,6 +35,7 @@ uses the same build tools, boards and libraries. To open and use it, see the
   Windows, with colors, scrollback, copy, paste and links that open with a click. Several
   terminals run side by side in a list at the right, which **>** hides and **<** shows. They
   keep running while hidden, and closing Lite asks while a program runs in one.
+  An `opencode` typed there starts at once, also after its background server ended.
 - **Works without a graphics driver.** On a Windows without OpenGL 2.0, such as a virtual
   machine, Lite draws with the processor instead.
 - **Cloud sketches.** The Open sketch dialog's Cloud tab signs in to your MCU

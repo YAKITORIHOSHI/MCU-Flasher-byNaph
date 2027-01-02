@@ -165,6 +165,8 @@ class WindowsToolSession:
             finally:
                 self.job.close()
                 self.process = self.job = None
+            from src.modules.opencode_repair import forget_dead_server
+            forget_dead_server()  # The server of an `opencode` that ran in this session ended with it.
 
         from main.platforms.windows_terminal import release_owned_cmd_directories
         try:

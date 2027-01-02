@@ -45,8 +45,9 @@ The terminal (`src/terminal.rs`) stays outside it: `alacritty_terminal` runs eac
 from the Rust window, in the open sketch's folder. It is not the main app's xterm.js: Lite draws the cells itself.
 Cells are whole pixels, and `src/glyphs.rs` draws box lines, blocks and Braille into them; a font leaves gaps. Tell a
 shell its new size only once the pane rests (`Session::fit`), or ConPTY doubles lines. Load the computer's fonts only
-when a letter is missing. Animate with `ui::spinner`, never `egui::Spinner`: that one redraws without a pause, which
-costs several cores where the processor draws.
+when a letter is missing. Before a shell starts, `forget_dead_server` removes OpenCode's note of a server that is
+gone, as Main does, or an `opencode` typed there waits 5 seconds. Animate with `ui::spinner`, never
+`egui::Spinner`: that one redraws without a pause, which costs several cores where the processor draws.
 Reuse the main backend from a private source snapshot. Changes to the original
 backend should be adopted on the next worker start; do not fork its build logic.
 The snapshot is not the app folder: a main module that finds the app from its own file sees the state

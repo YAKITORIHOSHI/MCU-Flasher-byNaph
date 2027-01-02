@@ -126,6 +126,7 @@ class UbuntuOpenCodeChecks(unittest.TestCase):
         executable = str(self.home / "bin $(echo secret)/opencode")
         project = self.home / "project '雪'; `touch stolen` $HOME"
         self.assertEqual(helper.opencode_argv(executable, project), [executable, str(project)])
+        self.assertEqual(helper.opencode_argv(executable, project, ("--standalone",)), [executable, "--standalone", str(project)])
         self.assertEqual(helper.opencode_argv(executable, "relative sketch"),
                          [executable, os.path.abspath("relative sketch")])
         for exe, target in (("", project), (executable, "")):

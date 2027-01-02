@@ -29,7 +29,7 @@ from main.platforms.session_retirement import pending_retirements, start_session
 from main.platforms.ubuntu_opencode import find_opencode_cli, opencode_argv, OpenCodeRestartPolicy
 from main.platforms.ubuntu_assistant import prepare_context
 from src.modules.ai_prompt_context import PromptInputTracker
-from src.modules.opencode_npm import prepare_plugin_packages
+from src.modules.opencode_npm import prepare_plugin_packages, private_server
 from src.modules.opencode_repair import DATABASE_ERROR, set_aside_refused_database, set_aside_unusable_databases
 from src.modules.runtime_resources import performance_profile
 
@@ -55,9 +55,9 @@ class OpenCodeSession(TerminalInteractionBridge):
     interface_ready = Signal(int, str)
     left = Signal()  # the person ended the assistant, with /exit or any other way it offers
 
-    def __init__(self, cwd, executable, parent=None, agent_id=DEFAULT_AGENT):
+    def __init__(self, cwd, executable, parent=None, agent_id=DEFAULT_AGENT, options=()):
         super().__init__(parent)
-        self.cwd, self.executable = cwd, executable
+        self.cwd, self.executable, self.options = cwd, executable, tuple(options)
         self.agent = agent_spec(agent_id)
         self._exit_commands = {"/exit"} if self.agent.id == DEFAULT_AGENT else {"/exit", "/quit"}
         self._child = None
@@ -108,7 +108,7 @@ class OpenCodeSession(TerminalInteractionBridge):
         if self.agent.id == DEFAULT_AGENT:
             if set_aside_unusable_databases():  # OpenCode would stop on it at once.
                 self.status.emit("loading", "OpenCode could not open its session database; it was set aside and a fresh one starts.")
-        argv = (opencode_argv(self.executable, self.cwd) if self.agent.id == DEFAULT_AGENT
+        argv = (opencode_argv(self.executable, self.cwd, self.options) if self.agent.id == DEFAULT_AGENT
                 else agent_argv(self.agent.id, self.executable, self.cwd))
         if self.agent.id == "codex" and self._codex_no_daemon:
             argv.append("--no-daemon")
@@ -395,6 +395,7 @@ class PosixAIPanel(QWidget):
         self._set_state("loading", f"Finding {spec.name} for this project…")
 
         def discover():
+            options = ()
             try:
                 cwd = str(Path(project).resolve())
                 executable = None
@@ -410,11 +411,12 @@ class PosixAIPanel(QWidget):
                         cancelled=lambda: self._closing or generation != self._launch_generation):
                     return
                 if executable and spec.id == DEFAULT_AGENT:
+                    options = private_server(executable)
                     prepare_plugin_packages(executable)
             except Exception as exc:
                 cwd, executable, message = project, None, f"{spec.name} discovery failed: {exc}"
             try:
-                self._discovered.emit(generation, executable or "", json.dumps([cwd, message]))
+                self._discovered.emit(generation, executable or "", json.dumps([cwd, message, options]))
             except RuntimeError:
                 pass  # Parent window was destroyed while discovery completed.
 
@@ -424,7 +426,7 @@ class PosixAIPanel(QWidget):
     def _discovery_finished(self, generation, executable, details):
         if self._closing or generation != self._launch_generation:
             return
-        cwd, message = json.loads(details)
+        cwd, message, options = json.loads(details)
         if not executable:
             self._set_state("error", message)
             return
@@ -437,7 +439,7 @@ class PosixAIPanel(QWidget):
         view.setContextMenuPolicy(Qt.ContextMenuPolicy.NoContextMenu)
         from main.qt.file_drop import PathDrop
         PathDrop(view)  # A dropped file reaches the assistant as its path.
-        session = OpenCodeSession(cwd, executable, view, self._agent.id)
+        session = OpenCodeSession(cwd, executable, view, self._agent.id, options)
         channel = QWebChannel(view.page())
         channel.registerObject("assistantBridge", session)
         view.page().setWebChannel(channel)

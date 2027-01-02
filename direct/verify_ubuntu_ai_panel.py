@@ -118,6 +118,7 @@ class DedicatedAssistantChecks(unittest.TestCase):
         for name, value in (("PtySession", FakePty), ("QWebEngineView", FakeView),
                             ("QWebChannel", lambda *_: SimpleNamespace(registerObject=Mock())),
                             ("prepare_context", Mock(return_value=True)), ("prepare_plugin_packages", Mock()),
+                            ("private_server", Mock(return_value=("--standalone",))),
                             ("find_opencode_cli", Mock(return_value="/fixture/opencode")),
                             ("find_agent", Mock(side_effect=lambda agent_id: f"/fixture/{agent_id}")),
                             ("last_agent", Mock(return_value="opencode")), ("remember_agent", Mock())):
@@ -183,6 +184,7 @@ class DedicatedAssistantChecks(unittest.TestCase):
         QTest.mouseClick(panel._chooser.row("opencode"), Qt.MouseButton.LeftButton, pos=QPoint(30, 20))
         self.wait_for(lambda: panel._session is not None)
         ai.prepare_plugin_packages.assert_called_once_with("/fixture/opencode")
+        self.assertEqual(panel._session.options, ("--standalone",))
         session, view = panel._session, panel._view
         session.start()
         child = session._child
@@ -584,6 +586,7 @@ while True:
         patches.enter_context(patch("main.core.ai_agents.internet_available", return_value=True))
         patches.enter_context(patch.object(ai, "prepare_context", return_value=True))
         patches.enter_context(patch.object(ai, "prepare_plugin_packages"))
+        patches.enter_context(patch.object(ai, "private_server", return_value=()))
         patches.enter_context(patch("main.core.config.get_ai_assistant_scale", return_value=110))
         patches.enter_context(patch("src.modules.ai_prompt_context.PromptInputTracker._publish"))
         patches.enter_context(patch("src.modules.ai_prompt_context.assistant_process_active", return_value=False))

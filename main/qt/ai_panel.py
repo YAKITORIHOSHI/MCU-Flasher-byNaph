@@ -57,7 +57,10 @@ _READY_POLLS_BEFORE_PAGE = 120
 # creating its profile) can pass 15 s; a process that exits still fails at once.
 _WINDOW_POLLS = 1000
 _READY_POLLS_AFTER_PAGE = 300
-_NATIVE_VIEW_RETRIES = 20
+# 30 s at the 100 ms poll: the assistant's program shows its window itself, and is busy on a first start.
+_NATIVE_VIEW_RETRIES = 300
+# Two minutes of a page in view that starts no terminal. OpenCode 1's first start fetches its plugin package then.
+_PAGE_POLLS = 1200
 
 
 from main.qt.icons import IconLabel as QLabel
@@ -97,11 +100,12 @@ class AIPanel(QWidget):
         self._is_ready = False
         self._view_phase = None
         self._view_failures = 0
+        self._page_polls = 0
         self._ai_hwnd: Optional[int] = None
         self._agent = agent_spec(DEFAULT_AGENT)
         self._codex_no_daemon = False
         self._session_project = None
-        self._restart_when_shown = False  # its project changed while the panel was hidden
+        self._restart_when_shown = False  # its project changed, or its start failed, while the panel was hidden
         self._update_restarts = RestartLimit()
         self._badge = ("info", "Ready", "TEXT_DIM")
         self._font_scale = get_ai_assistant_scale()
@@ -422,6 +426,7 @@ class AIPanel(QWidget):
         self._is_ready = False
         self._view_phase = None
         self._view_failures = 0
+        self._page_polls = 0
         self._ready_poll_timer.stop()
         self._ready_poll_attempts = 0
         self._ready_poll_timer.setInterval(100)
@@ -500,6 +505,7 @@ class AIPanel(QWidget):
             if diagnostic and diagnostic not in message:
                 message += "\n\n" + diagnostic
         self._stop_ai()
+        self._restart_when_shown = not self.isVisible()  # Nobody saw it fail: coming back tries once more.
         self._show_page(self._loader_card)
         self._set_badge("stop", "Stopped", "RED")
         self._loader_card.show_error(f"{self._agent.name} stopped", message)
@@ -637,7 +643,9 @@ class AIPanel(QWidget):
         visible = self.isVisible() and not self.window().isMinimized()
         if attach or (self._view_phase is not None and visible and not win32gui.IsWindowVisible(hwnd)):
             size = self._resize_embedded_ai()
-            if not size or min(size) <= 1 or (visible and not win32gui.IsWindowVisible(hwnd)):
+            if size and min(size) <= 1:
+                return  # A pane that is folded away, or between two sizes, has no room yet. That is no failure.
+            if not size or (visible and not win32gui.IsWindowVisible(hwnd)):
                 self._view_failures += 1
                 # Only a start that never appears has failed. A running assistant that is busy as the
                 # panel comes back shows itself late, and ending its session would lose the work.
@@ -657,9 +665,14 @@ class AIPanel(QWidget):
                 return
             self._loader_card.set_reveal_available(True)
 
+        if phase == "page" and visible:
+            self._page_polls += 1
+            if self._page_polls >= _PAGE_POLLS:
+                self._assistant_start_failed("The assistant's terminal did not start in time.")
+                return
         recovered = self._view_failures > 0
         self._view_failures = 0
-        if phase in ("page", "painted", "ready") and (phase != self._view_phase or recovered):
+        if phase in ("page", "started", "painted", "ready") and (phase != self._view_phase or recovered):
             if phase in ("painted", "ready") and not self._is_ready:
                 self._reveal_embedded_view()
             self._view_phase = phase

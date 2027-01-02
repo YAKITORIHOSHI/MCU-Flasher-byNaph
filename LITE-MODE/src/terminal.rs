@@ -213,6 +213,61 @@ fn console_host(root: &Path) {
     });
 }
 
+/// Remove the note about an OpenCode server that no longer runs (`forget_dead_server` in
+/// src/modules/opencode_repair.py): an `opencode` typed here would first wait 5 seconds for it.
+fn forget_dead_server(state: &Path) {
+    let note = state.join("opencode").join("service.json");
+    let server = std::fs::read(&note)
+        .ok()
+        .and_then(|text| serde_json::from_slice::<serde_json::Value>(&text).ok())
+        .and_then(|note| u32::try_from(note.get("pid")?.as_u64()?).ok());
+    if server.is_some_and(|pid| pid > 0 && !opencode_runs(pid)) {
+        let _ = std::fs::remove_file(note);
+    }
+}
+
+/// Where programs keep their state, by the rule that OpenCode follows on every system.
+fn state_folder() -> Option<PathBuf> {
+    std::env::var_os("XDG_STATE_HOME")
+        .filter(|place| !place.is_empty())
+        .map(PathBuf::from)
+        .or_else(|| Some(std::env::home_dir()?.join(".local").join("state")))
+}
+
+#[cfg(not(windows))]
+fn opencode_runs(pid: u32) -> bool {
+    std::fs::read(format!("/proc/{pid}/cmdline")).is_ok_and(|line| {
+        line.split(|byte| *byte == 0)
+            .take(3)
+            .any(|word| String::from_utf8_lossy(word).contains("opencode"))
+    })
+}
+
+#[cfg(windows)]
+fn opencode_runs(pid: u32) -> bool {
+    use windows_sys::Win32::Foundation::{CloseHandle, STILL_ACTIVE};
+    use windows_sys::Win32::System::Threading::{
+        GetExitCodeProcess, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION,
+        QueryFullProcessImageNameW,
+    };
+    let (mut name, mut length, mut state) = ([0_u16; 1024], 1024_u32, 0_u32);
+    // SAFETY: the handle is closed once, and the name's length is that of its buffer.
+    unsafe {
+        let process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+        if process.is_null() {
+            return false; // No such process, or one of the system's.
+        }
+        let known = QueryFullProcessImageNameW(process, 0, name.as_mut_ptr(), &mut length) != 0
+            && GetExitCodeProcess(process, &mut state) != 0;
+        CloseHandle(process);
+        known
+            && state == STILL_ACTIVE as u32
+            && String::from_utf16_lossy(&name[..length as usize])
+                .to_lowercase()
+                .contains("opencode")
+    }
+}
+
 /// What the engine's own thread shares with the window.
 struct Shared {
     ctx: egui::Context,
@@ -352,6 +407,9 @@ impl Session {
                 .collect(),
             ..Default::default()
         };
+        if let Some(state) = state_folder() {
+            forget_dead_server(&state);
+        }
         let pty = tty::new(&options, session.window(), 0)?;
         #[cfg(windows)]
         let pid = pty.child_watcher().pid().map_or(0, |pid| pid.get());
@@ -2208,5 +2266,46 @@ mod tests {
         let places: Vec<_> = std::env::split_paths(&found).collect();
         assert_eq!(places, [starter, tools]);
         std::fs::remove_dir_all(&home).unwrap();
+    }
+
+    /// An `opencode` typed here waits for a server that is gone, so its note goes. One that runs keeps it.
+    #[test]
+    fn a_dead_opencode_server_is_forgotten() {
+        let state = std::env::temp_dir().join(format!("lite-server-{}", std::process::id()));
+        let place = state.join("opencode");
+        std::fs::create_dir_all(&place).unwrap();
+        let note = place.join("service.json");
+        let shell = if cfg!(windows) {
+            PathBuf::from(std::env::var_os("SystemRoot").unwrap()).join("System32\\cmd.exe")
+        } else {
+            "/bin/sh".into()
+        };
+        // A server's own program is called opencode; a shell that got a dead server's number is not.
+        let server = place.join(if cfg!(windows) {
+            "server.exe"
+        } else {
+            "server"
+        });
+        std::fs::copy(&shell, &server).unwrap();
+        for (program, kept) in [(&server, true), (&shell, false)] {
+            let mut child = std::process::Command::new(program)
+                .stdin(std::process::Stdio::piped())
+                .stdout(std::process::Stdio::null())
+                .spawn()
+                .unwrap();
+            let written = format!("{{\"pid\":{},\"url\":\"\"}}", child.id());
+            std::fs::write(&note, &written).unwrap();
+            forget_dead_server(&state);
+            assert_eq!(note.is_file(), kept);
+            drop(child.stdin.take());
+            child.wait().unwrap();
+            std::fs::write(&note, &written).unwrap();
+            forget_dead_server(&state);
+            assert!(!note.exists());
+        }
+        std::fs::write(&note, "no note of OpenCode").unwrap();
+        forget_dead_server(&state);
+        assert!(note.is_file(), "what Lite cannot read is not its to remove");
+        std::fs::remove_dir_all(&state).unwrap();
     }
 }

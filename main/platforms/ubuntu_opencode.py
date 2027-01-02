@@ -101,13 +101,13 @@ def find_opencode_cli() -> str | None:
     return None
 
 
-def opencode_argv(executable, project) -> list[str]:
+def opencode_argv(executable, project, options=()) -> list[str]:
     """Keep the executable and exact project path as literal, separate arguments."""
     executable = os.fspath(executable)
     project = os.fspath(project)
     if not executable or not project:
         raise ValueError("OpenCode requires an executable and project directory.")
-    return [executable, os.path.abspath(project)]
+    return [executable, *options, os.path.abspath(project)]
 
 
 class OpenCodeRestartPolicy:

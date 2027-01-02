@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
-"""OpenCode's unusable session database, its plugin packages, its stop message and the Windows runtime's missing files."""
+"""OpenCode's unusable session database, its plugin packages and background server, its stop message and the Windows runtime's missing files."""
 from __future__ import annotations
 
 import json
 import os
 import sqlite3
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -41,7 +42,7 @@ class PluginPackageChecks(unittest.TestCase):
         self.npm = self.enterContext(patch.object(opencode_npm, "run_npm", side_effect=self.install))
 
     def install(self, command, timeout):
-        self.assertLess(timeout, 60, "the Windows pane gives up on its page after 60 s")
+        self.assertLess(timeout, 60, "the assistant's terminal waits for it")
         folder = Path(command[command.index("--prefix") + 1])
         lock = json.loads((folder / "package-lock.json").read_text(encoding="utf-8"))["packages"]
         self.assertEqual(json.loads((folder / "package.json").read_text(encoding="utf-8"))["dependencies"], lock[""]["dependencies"])
@@ -86,6 +87,69 @@ class PluginPackageChecks(unittest.TestCase):
         self.version.return_value.stdout = "2.5.1\n"
         self.assertFalse(self.prepare())
         self.npm.assert_not_called()
+
+
+class BackgroundServerChecks(unittest.TestCase):
+    """OpenCode 2 waits 5 seconds for a server that its note names and that no longer runs."""
+
+    HELP = "FLAGS\n  --standalone   Run with a private server instead of the background service\n"
+
+    def setUp(self):
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory(prefix="mcu-open-code-server-")))
+        self.said = {"--version": "2.6.7\n", "--help": self.HELP}
+        self.run = self.enterContext(patch.object(opencode_npm.subprocess, "run", side_effect=lambda command, **_options:
+                                                  SimpleNamespace(stdout=self.said[command[1]])))
+
+    def npm_package(self, name, version):
+        program = self.root / name / "bin/opencode"
+        program.parent.mkdir(parents=True)
+        program.write_bytes(b"")
+        (program.parent.parent / "package.json").write_text(json.dumps({"name": name, "version": version}), encoding="utf-8")
+        return program
+
+    def test_opencode_2_gets_a_server_of_its_own_and_opencode_1_nothing_new(self):
+        self.assertEqual(opencode_npm.private_server("/fixture/opencode"), ("--standalone",))
+        self.said["--help"] = "FLAGS\n  --print-logs\n"  # a later version that dropped it
+        self.assertEqual(opencode_npm.private_server("/fixture/opencode"), ())
+        self.said.update({"--version": "1.19.6\n", "--help": self.HELP})
+        self.assertEqual(opencode_npm.private_server("/fixture/opencode"), ())
+        self.run.side_effect = subprocess.TimeoutExpired("opencode", 15)
+        self.assertEqual(opencode_npm.private_server("/fixture/opencode"), (), "it starts as before")
+
+    def test_an_npm_package_says_its_version_without_a_start(self):
+        for name, version, major in (("opencode-ai", "1.19.6", 1), ("@opencode/cli", "2.6.7", 2)):
+            self.assertEqual(opencode_npm.major_version(self.npm_package(name, version)), major)
+        self.run.assert_not_called()
+        self.assertEqual(opencode_npm.major_version(self.npm_package("something-else", "7.0.0")), 2)
+
+    def test_only_the_note_of_a_server_that_is_gone_goes(self):
+        environment = {"XDG_STATE_HOME": str(self.root)}
+        note = self.root / "opencode/service.json"
+        self.assertFalse(repair.forget_dead_server(environment))
+        note.parent.mkdir()
+        for options, kept in (["-Xopencode"], True), ([], False):  # an OpenCode, and a program that got its number
+            with subprocess.Popen([sys.executable, *options, "-c", "import sys; sys.stdin.read()"], stdin=subprocess.PIPE) as server:
+                text = json.dumps({"url": "http://127.0.0.1:1", "pid": server.pid})
+                note.write_text(text, encoding="utf-8")
+                self.assertEqual(repair.forget_dead_server(environment), not kept)
+                self.assertEqual(note.is_file(), kept)
+                server.stdin.close()
+                server.wait(10)
+            note.write_text(text, encoding="utf-8")
+            self.assertTrue(repair.forget_dead_server(environment))
+            self.assertFalse(note.exists())
+        for strange in ("", "[]", '{"pid": "7"}', '{"pid": true}', '{"pid": 0}', "{"):
+            note.write_text(strange, encoding="utf-8")
+            self.assertFalse(repair.forget_dead_server(environment))
+            self.assertTrue(note.is_file())
+
+    def test_the_note_is_found_where_opencode_puts_it(self):
+        home = "USERPROFILE" if os.name == "nt" else "HOME"
+        note = self.root / ".local/state/opencode/service.json"
+        note.parent.mkdir(parents=True)
+        note.write_text('{"pid": 7}', encoding="utf-8")
+        with patch.object(repair, "_opencode_runs", return_value=False):
+            self.assertTrue(repair.forget_dead_server({home: str(self.root)}))
 
 
 class SessionDatabaseChecks(unittest.TestCase):

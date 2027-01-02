@@ -1119,6 +1119,8 @@ class ProjectTerminalServer:
         ready_candidate = None
         started = False
         try:
+            from src.modules.opencode_repair import forget_dead_server
+            forget_dead_server()  # An `opencode` typed here would wait for it.
             shell_env = _build_terminal_env(self.target_dir)
             if session.ai_slot:
                 from src.modules.ai_prompt_context import SLOT_VARIABLE

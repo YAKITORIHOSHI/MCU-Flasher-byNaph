@@ -736,6 +736,8 @@ def _assistant_font_size() -> int:
 
 
 _CODEX_FAILED = "__MCU_FLASHER_CODEX_FAILED__"
+# For what only a frozen computer can miss. A first start from a cold disk passes any shorter limit.
+_STEP_SECONDS = 60
 
 
 class TerminalServer:
@@ -761,14 +763,28 @@ class TerminalServer:
         self._pty_lock = threading.RLock()
         self._restart_count = 0
         os.environ["OPENCODE_DISABLE_AUTOUPDATE"] = "1"
-        if "_ensure_opencode_config" in globals():
-            _ensure_opencode_config()
-        from src.modules.opencode_repair import set_aside_unusable_databases
-        for moved in set_aside_unusable_databases():  # OpenCode would stop on it at once.
-            print(f"[AI] OpenCode's session database could not be opened; it was set aside as {moved}.", flush=True)
-        if agent is None or agent.id == "opencode":
-            from src.modules.opencode_npm import prepare_plugin_packages
-            prepare_plugin_packages(self.command)
+        self._options = ()  # what this session adds to the agent's own arguments
+        self._preparing = None
+
+    def prepare(self):
+        """Make OpenCode's own files ready beside the page, which takes its own time to load. The terminal waits for both."""
+        self._preparing = threading.Thread(target=self._prepare_opencode, name="MCU_PrepareOpenCode", daemon=True)
+        self._preparing.start()
+
+    def _prepare_opencode(self):
+        try:
+            if "_ensure_opencode_config" in globals():
+                _ensure_opencode_config()
+            from src.modules.opencode_repair import forget_dead_server, set_aside_unusable_databases
+            for moved in set_aside_unusable_databases():  # OpenCode would stop on it at once.
+                print(f"[AI] OpenCode's session database could not be opened; it was set aside as {moved}.", flush=True)
+            forget_dead_server()
+            if self.agent is None or self.agent.id == "opencode":
+                from src.modules.opencode_npm import prepare_plugin_packages, private_server
+                self._options = private_server(self.command)
+                prepare_plugin_packages(self.command)
+        except Exception as exc:
+            print(f"[AI] OpenCode starts as it is: {exc}", flush=True)
 
     def _supervised_opencode_command(self):
         """Start the CLI in the CMD supervisor's project directory.
@@ -777,9 +793,8 @@ class TerminalServer:
         assistants again, or starts this one again after it updated itself. Stop after three consecutive failures. The Codex-specific watch
         handles its own retry.
         """
-        invocation = '"%MCU_ASSISTANT_EXE%"'
-        if self.agent is not None and self.agent.arguments:
-            invocation = " ".join((invocation, *self.agent.arguments))
+        arguments = self.agent.arguments if self.agent is not None else ()
+        invocation = " ".join(('"%MCU_ASSISTANT_EXE%"', *arguments, *self._options))
         if self.codex_no_daemon:
             invocation += " --no-daemon"
         invocation += ' & (if exist "%MCU_ASSISTANT_LEFT%" exit 0)'
@@ -856,16 +871,17 @@ class TerminalServer:
                 current = size
 
     async def _start_browser(self, websocket, messages):
-        page = json.loads(await asyncio.wait_for(anext(messages), timeout=10))
+        page = json.loads(await asyncio.wait_for(anext(messages), timeout=_STEP_SECONDS))
         font_size = self._requested_font_size()
         if page.get("type") == "page_ready":
             viewport = [0, 0]
             if self.owner is not None:
                 self._write_view_state("page")
                 embedded = self.owner / "embedded"
-                deadline = time.monotonic() + 20
+                # However long that takes: a pane that is hidden or folded away has no size to give yet.
+                # The workspace gives up on a view that it cannot show, and ends this program.
                 while True:
-                    if not self.is_running or time.monotonic() >= deadline:
+                    if not self.is_running:
                         raise RuntimeError("The workspace did not attach the Assistant's terminal view.")
                     try:
                         viewport = json.loads(embedded.read_text(encoding="utf-8"))
@@ -881,10 +897,7 @@ class TerminalServer:
             if font_size is not None:
                 start["fontSize"] = font_size
             await websocket.send(json.dumps(start))
-            try:
-                page = json.loads(await asyncio.wait_for(anext(messages), timeout=10))
-            except TimeoutError as exc:
-                raise RuntimeError("The Assistant's terminal page did not report its fitted size.") from exc
+            page = json.loads(await anext(messages))  # Once its text fits, which a hidden page can put off.
         elif self.owner is not None:
             raise RuntimeError("The Assistant's terminal page could not prepare its view.")
         if page.get("type") != "client_ready":
@@ -916,6 +929,8 @@ class TerminalServer:
                 self.publish_error(f"{self.agent_name} could not connect its terminal view: {exc}")
                 self.stop()
             return
+        while self._preparing is not None and self._preparing.is_alive():
+            await asyncio.sleep(.02)
         with self._pty_lock:
             if not self.is_running:
                 return
@@ -945,6 +960,7 @@ class TerminalServer:
                 self.pty = PtyProcess.spawn(self.directory.argv, cwd=self.directory.cwd,
                                             env=self.directory.env, dimensions=self._dimensions(page))
                 self.pty.write(self._supervised_opencode_command())
+                self._write_view_state("started")
             except Exception as e:
                 self.publish_error(f"{self.agent_name} could not start its Windows terminal: {e}")
                 self.stop()
@@ -1377,11 +1393,12 @@ class TerminalServer:
             self.httpd.serve_forever(poll_interval=.1)
         except OSError as exc:
             self.publish_error(f"The Assistant could not start its local page: {exc}")
+        finally:
             self.http_ready.set()
 
     async def start_async(self):
         threading.Thread(target=self.run_http_server, daemon=True).start()
-        if not self.http_ready.wait(timeout=4.0) or self.httpd is None:
+        if not self.http_ready.wait(timeout=_STEP_SECONDS) or self.httpd is None:
             raise RuntimeError(self.error or "The Assistant's local page did not start.")
         self.loop = asyncio.get_running_loop()
         if websockets is None:
@@ -1536,6 +1553,14 @@ def apply_window_icon(window_title):
         pass
 
 
+def _load_view_library():
+    """.NET and WebView2's library take as long as all other imports together, so they load beside them."""
+    try:
+        import webview.platforms.winforms  # noqa: F401
+    except Exception:
+        pass  # webview.start() meets the same fault and reports it.
+
+
 def _pre_hide_console_for_conpty():
     """Prepare an existing or standalone console before pywebview starts."""
     if sys.platform != "win32":
@@ -1551,6 +1576,8 @@ def run_standalone_ai(target_directory=None, agent_id="opencode", *, codex_no_da
     """Entry point when executed as an independent AI terminal process."""
     from main.core.ai_agents import agent as agent_spec, find_agent
     from src.modules.windows_tool_session import stop_on_owner_close, take_tool_directory
+    if webview is not None and sys.platform == "win32":
+        threading.Thread(target=_load_view_library, name="MCU_LoadWebView2", daemon=True).start()
     spec = agent_spec(agent_id)
     owner = take_tool_directory()
     # When spawned by the main GUI via --launch-ai, the GUI handles pre-flight
@@ -1604,6 +1631,7 @@ def run_standalone_ai(target_directory=None, agent_id="opencode", *, codex_no_da
         raise RuntimeError("The Assistant could not load WebView2 support. Run Bootstrap repair.")
     server = TerminalServer(port=port, target_dir=target_dir, command=command, agent=spec, owner=owner,
                             codex_no_daemon=codex_no_daemon)
+    server.prepare()
     stop_on_owner_close(owner, server.stop)
 
     def run_server_loop():
@@ -1614,7 +1642,7 @@ def run_standalone_ai(target_directory=None, agent_id="opencode", *, codex_no_da
             server.ready.set()
 
     threading.Thread(target=run_server_loop, daemon=True).start()
-    if not server.ready.wait(timeout=5.0) or server.error:
+    if not server.ready.wait(timeout=_STEP_SECONDS) or server.error:
         server.stop()
         raise RuntimeError(server.error or "The Assistant terminal server could not start.")
 

@@ -1,4 +1,4 @@
-"""OpenCode repairs that need no download: a session database OpenCode refuses to open.
+"""OpenCode repairs that need no download: a session database OpenCode refuses to open, and the note of a server that is gone.
 
 OpenCode keeps its sessions in ``<XDG data>/opencode/opencode*.db`` (``~/.local/share`` on every OS,
 including Windows). It stops with "Database is not empty and has no session table" when that
@@ -8,6 +8,7 @@ database (with its -wal and -shm) aside lets OpenCode start a fresh one; nothing
 """
 from __future__ import annotations
 
+import json
 import os
 import re
 import sqlite3
@@ -18,14 +19,49 @@ from pathlib import Path
 DATABASE_ERROR = "Database is not empty and has no session table"
 
 
-def data_directory(environment=None) -> Path:
+def data_directory(environment=None, *, variable="XDG_DATA_HOME", folder="share") -> Path:
     environment = os.environ if environment is None else environment
-    base = environment.get("XDG_DATA_HOME")
+    base = environment.get(variable)
     if not base:
         # OpenCode (Bun) takes the home folder from USERPROFILE on Windows and HOME elsewhere.
         home = environment.get("USERPROFILE" if os.name == "nt" else "HOME") or str(Path.home())
-        base = str(Path(home) / ".local" / "share")
+        base = str(Path(home) / ".local" / folder)
     return Path(base) / "opencode"
+
+
+def _opencode_runs(pid: int) -> bool:
+    """Whether this process is OpenCode. True where that cannot be told."""
+    try:
+        import psutil
+    except ImportError:
+        return True
+    try:
+        process = psutil.Process(pid)
+        return ("opencode" in process.name().casefold()
+                or any("opencode" in word.casefold() for word in process.cmdline()[:3]))
+    except (psutil.NoSuchProcess, psutil.AccessDenied):  # Its number went to a program of the system.
+        return False
+    except (psutil.Error, OSError):
+        return True
+
+
+def forget_dead_server(environment=None) -> bool:
+    """Remove the note about an OpenCode 2 server that no longer runs. True when there was one.
+
+    OpenCode 2 keeps one server behind all its windows and notes it in ``<XDG state>/opencode/service.json``.
+    A server that ended from outside, with the terminal it was started in or with the computer, leaves that note,
+    and the next OpenCode waits 5 seconds for it. Without a note it starts a server at once.
+    """
+    note = data_directory(environment, variable="XDG_STATE_HOME", folder="state") / "service.json"
+    try:
+        text = note.read_bytes()
+        pid = json.loads(text)["pid"]
+        if type(pid) is not int or pid <= 0 or _opencode_runs(pid) or note.read_bytes() != text:
+            return False
+        note.unlink()
+        return True
+    except (OSError, ValueError, KeyError, TypeError):
+        return False
 
 
 def _tables(database: Path) -> set[str] | None:

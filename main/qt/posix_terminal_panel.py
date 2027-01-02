@@ -146,6 +146,8 @@ class PtySession(TerminalInteractionBridge):
             supervisor = ROOT / "main/platforms/ubuntu_pty_supervisor.py"
             if not supervisor.is_file():
                 raise OSError("The Ubuntu terminal supervisor is missing")
+            from src.modules.opencode_repair import forget_dead_server
+            forget_dead_server()  # An `opencode` typed here would wait for it.
             command = [sys.executable, "-I", "-B", str(supervisor), "--", *self.argv]
             self.process = NativePtyProcess.spawn(command, cwd=self.cwd, env=env, dimensions=self._dimensions)
             # A full PTY input buffer must never block Qt during a large paste.
@@ -370,6 +372,8 @@ class PtySession(TerminalInteractionBridge):
 
             def close_tree():
                 close_pty_tree(process)
+                from src.modules.opencode_repair import forget_dead_server
+                forget_dead_server()  # The server of an `opencode` that was typed here ended with this terminal.
                 if observer is not None and observer.is_alive():
                     observer.join(timeout=2.0)
                     if observer.is_alive():

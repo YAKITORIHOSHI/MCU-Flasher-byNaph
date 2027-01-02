@@ -472,6 +472,24 @@ class WindowsPageChecks(PageFixture):
         self.feed("\x1b[48;2;55;55;55m dark \x1b[0m")
         wait_for(lambda: min([int(value) for value in re.findall(r"\d+", self.drawn("dark"))[:3]] or [0]) > 150, "A dark block stayed dark")
 
+    def test_a_click_elsewhere_keeps_the_look(self):
+        """xterm draws every row again when it loses the keyboard, past the place where the page's look was applied."""
+        from main.core.log_colors import glass_terminal_colors
+        from main.qt.glass import page_surface
+        look = {"mode": "light", "colors": glass_terminal_colors("light"), "backdrop": {"hostWidth": 700, "hostHeight": 480},
+                "surface": page_surface("light")}
+        self.load_page(windows_page(embedded=True, look=look))
+        rows, cols = self.state("return [fixtureTerminal.rows, fixtureTerminal.cols];")
+        # A full-screen assistant with a dark theme of its own: its page color gives way to the glass, its panel is a tint.
+        self.feed("\x1b[?1049h\x1b[48;2;20;20;20m" + "".join(f"\x1b[{row};1H" + f"row{row}".ljust(cols) for row in range(1, rows + 1))
+                  + "\x1b[3;4H\x1b[48;2;55;55;55m panel \x1b[0m\x1b[5;1H")
+        shown = lambda: (self.drawn("row2"), self.drawn("panel"))
+        wait_for(lambda: shown()[0] == "rgba(0, 0, 0, 0)", "The assistant's page color covered the glass")
+        before = shown()
+        for step in ("handleBlur()", "handleFocus()", "handleCursorMove()", "handleSelectionChanged([0, 4], [4, 4], false)"):
+            self.js(f"fixtureTerminal._core._renderService.{step}; true")
+            self.assertEqual(shown(), before, step)
+
     def test_embedded_page_defers_the_reveal_to_the_workspace_loader(self):
         self.load_page(windows_page(inline=True, embedded=True))
         self.assertFalse(self.js("Boolean(document.getElementById('startup-cover'))"))
@@ -678,7 +696,7 @@ class WindowsServerChecks(unittest.TestCase):
         tree = ast.parse((ROOT / "src/modules/dedicated_AI.py").read_text(encoding="utf-8-sig"))
         wanted = [node for node in tree.body if (isinstance(node, ast.ClassDef) and node.name == "TerminalServer")
                   or (isinstance(node, ast.Assign) and any(isinstance(target, ast.Name)
-                      and target.id == "_CODEX_FAILED" for target in node.targets))]
+                      and target.id in ("_CODEX_FAILED", "_STEP_SECONDS") for target in node.targets))]
         self.pty = SimpleNamespace(write=Mock(), close=Mock(), read=Mock(return_value=""))
         self.scope = dict(os=os, sys=sys, json=json, re=re, time=time, asyncio=asyncio, Path=Path, threading=threading,
                           queue=queue, PtyProcess=SimpleNamespace(spawn=Mock(return_value=self.pty)))
@@ -843,7 +861,37 @@ class WindowsServerChecks(unittest.TestCase):
         self.assertEqual(json.loads(socket.sent[0]), {"type": "start", "viewport": [600, 360], "fontSize": 18})
         self.assertEqual(states, ["page", "painted", "ready"])
         self.assertEqual(spawn.call_args.kwargs["dimensions"], (21, 73))
+        self.pty.write.assert_called_once()
         self.assertIn("terminal view disconnected", (root / "error.txt").read_text(encoding="utf-8"))
+
+    def test_opencode_gets_a_server_of_its_own_and_waits_for_its_files(self):
+        from src.modules import opencode_npm, opencode_repair
+        self.server.owner = self.root
+        (self.root / "embedded").write_text("[600, 360]", encoding="utf-8")
+        order, spawn = [], self.scope["PtyProcess"].spawn
+        spawn.side_effect = lambda *_args, **_options: order.append("terminal") or self.pty
+
+        def packages(_command):
+            time.sleep(.3)  # slower than the page
+            order.append("files")
+
+        with patch.object(opencode_repair, "set_aside_unusable_databases", return_value=[]), \
+                patch.object(opencode_repair, "forget_dead_server", side_effect=lambda: order.append("note")), \
+                patch.object(opencode_npm, "private_server", return_value=("--standalone",)), \
+                patch.object(opencode_npm, "prepare_plugin_packages", side_effect=packages):
+            self.server.prepare()
+            self.run_socket(dict(type="page_ready"), dict(type="client_ready", readiness=True))
+        self.assertEqual(order, ["note", "files", "terminal"])
+        self.assertEqual(self.pty.write.call_args.args[0].count('"%MCU_ASSISTANT_EXE%" --standalone'), 3)
+
+    def test_a_failed_preparation_still_starts_the_assistant(self):
+        from src.modules import opencode_repair
+        self.server.owner = self.root
+        (self.root / "embedded").write_text("[600, 360]", encoding="utf-8")
+        with patch.object(opencode_repair, "set_aside_unusable_databases", side_effect=OSError("fixture")):
+            self.server.prepare()
+            self.run_socket(dict(type="page_ready"), dict(type="client_ready", readiness=True))
+        self.scope["PtyProcess"].spawn.assert_called_once()
 
     def test_running_helper_relays_only_changed_font_sizes(self):
         self.server.owner = self.root
@@ -1163,12 +1211,57 @@ class WindowsPanelChecks(unittest.TestCase):
         panel._poll_for_ai_readiness()
         self.assertFalse((self.root / "embedded").is_file())
         self.assertEqual(panel._status_badge.text(), "Loading…")
-        for _ in range(25):
+        for _ in range(self.module._NATIVE_VIEW_RETRIES - 2):
+            panel._poll_for_ai_readiness()
+        self.assertEqual(panel._status_badge.text(), "Loading…", "A busy computer shows the view later")
+        for _ in range(3):
             if panel._ready_poll_timer.isActive():
                 panel._poll_for_ai_readiness()
         self.assertEqual(panel._status_badge.text(), "Stopped")
         self.assertIs(panel._stack.currentWidget(), panel._loader_card)
         self.assertTrue(panel._loader_card.retry_button.isVisibleTo(panel))
+
+    def test_a_pane_without_room_waits_instead_of_failing(self):
+        panel = self.panel
+        native, _ = self.owned_panel()
+        panel._embed_ai_hwnd(99)
+        self.report_phase("page")
+        native.GetClientRect.return_value = (0, 0, 1, 360)
+        for _ in range(self.module._NATIVE_VIEW_RETRIES + 5):
+            panel._poll_for_ai_readiness()
+        self.assertTrue(panel._ready_poll_timer.isActive() and panel._is_active)
+        self.assertFalse((self.root / "embedded").is_file())
+        native.GetClientRect.return_value = (0, 0, 600, 360)
+        native.IsWindowVisible.return_value = True
+        for phase in ("page", "started", "ready"):
+            self.report_phase(phase)
+            panel._poll_for_ai_readiness()
+        self.assertEqual(json.loads((self.root / "embedded").read_text(encoding="utf-8")), [600, 360])
+        self.assertEqual(panel._status_badge.text(), "Active")
+
+    def test_a_page_that_starts_no_terminal_offers_retry(self):
+        panel = self.panel
+        native, _ = self.owned_panel()
+        native.IsWindowVisible.return_value = True
+        panel._embed_ai_hwnd(99)
+        self.report_phase("page")
+        with patch.object(self.module, "_PAGE_POLLS", 5):
+            for _ in range(4):
+                panel._poll_for_ai_readiness()
+            self.assertEqual(panel._status_badge.text(), "Loading…")
+            panel._poll_for_ai_readiness()
+        self.assertEqual(panel._status_badge.text(), "Stopped")
+
+    def test_a_start_that_failed_while_hidden_runs_again_when_shown(self):
+        panel = self.panel
+        self.owned_panel()
+        with patch.object(panel, "_start_ai") as start:
+            panel._assistant_start_failed("fixture")
+            self.assertFalse(panel._restart_when_shown, "The person sees this one, with its Retry")
+            panel.hide()
+            panel._assistant_start_failed("fixture")
+            panel.show()
+            wait_for(lambda: start.called, "The assistant stayed stopped after the workbench came back")
 
     def test_ready_report_waits_for_a_visible_view_and_detachment_stops_it(self):
         panel = self.panel
@@ -1342,11 +1435,11 @@ class WindowsPanelChecks(unittest.TestCase):
                 patch.object(panel, "_read_tool_view", return_value=("ready", "")), \
                 patch.object(panel, "_assistant_start_failed") as failed:
             panel._is_ready = True
-            for _ in range(60):
+            for _ in range(self.module._NATIVE_VIEW_RETRIES + 5):
                 panel._poll_tool_view(self.root)
             failed.assert_not_called()
             panel._is_ready = False
-            for _ in range(60):
+            for _ in range(self.module._NATIVE_VIEW_RETRIES + 5):
                 panel._poll_tool_view(self.root)
             failed.assert_called()
         panel._proc = panel._ai_hwnd = None

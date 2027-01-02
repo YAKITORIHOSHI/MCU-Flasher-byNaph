@@ -43,6 +43,11 @@ them, see the [README](README.md).
   everything it can and asks for administrator rights only when a step needs them.
   Hermes starts faster on Windows after its first start. Codex starts even when a leftover
   of its background server is in the way, also when you type `codex` in a terminal.
+- **OpenCode starts quickly, and its picture holds.** In the AI Assistant of MCU Flasher
+  and MCU Simulator, OpenCode no longer waits 5 seconds for a server that is gone, and a
+  slow computer or a hidden workbench no longer ends its start. An `opencode` typed in a
+  terminal, MCU Lite's too, starts at once as well. A click outside the assistant keeps
+  its look, and frames, lines and logos are drawn without gaps.
 - **Flavour: board options per sketch.** The **Flavour** menu in the title bar
   (it replaces View) lists the selected board's options as Arduino IDE's Tools
   menu has them, such as CPU Frequency, Core Debug Level, Flash Size, Partition

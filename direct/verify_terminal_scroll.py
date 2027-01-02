@@ -341,6 +341,78 @@ class TerminalScrollChecks(unittest.TestCase):
             })(''' + json.dumps(card) + ')')
             self.assertEqual(drawn, int(card), 'WebGL on the processor is slower than the DOM renderer')
 
+    def check_lines_and_blocks_touch(self, variant):
+        '''A frame and a logo have no gaps between their cells, whatever the font and the scale.'''
+        self.load_renderer(variant)
+        if not self.js("!!auditTerm.element.querySelector('.xterm-rows > div')"):
+            self.skipTest('WebGL draws them on whole pixels itself.')
+        picture = ['\u250c\u2500\u2500\u252c\u2500\u2500\u256e ab \u2588\u2588\u2580\u2580', '\u2502ab\u2503\u754c\u2502    \u2588\u2588\u2592\u2584',
+                   '\u2514\u2500\u2500\u2538\u2500\u2500\u256f \u2550\u2551 \u259b\u2598']
+        ink = (250, 90, 20)
+        for zoom in (1, 1.25, 1.5):
+            with self.subTest(renderer=variant, zoom=zoom):
+                self.page.setZoomFactor(zoom)
+                QTest.qWait(250)
+                self.js('window.auditWritten=false; auditTerm.write(' + json.dumps('\x1b[2J\x1b[H\x1b[38;2;%d;%d;%dm' % ink + '\r\n'.join(picture) + '\x1b[0m\x1b[6;1H')
+                        + ',()=>{auditTerm._core._renderService._renderRows(0, auditTerm.rows - 1); window.auditWritten=true}); true')
+                self.wait_for(lambda: self.js('window.auditWritten'), 'The picture did not parse')
+                place = json.loads(self.js(r'''JSON.stringify((() => {
+                  const rows = [...auditTerm.element.querySelectorAll('.xterm-rows > div')].slice(0, 3), ratio = devicePixelRatio;
+                  const first = rows[0].getBoundingClientRect(), cell = auditTerm._core._renderService.dimensions.css.cell;
+                  return {text: rows.map(row => row.textContent.trimEnd()), left: first.left * ratio, top: first.top * ratio,
+                    width: cell.width * ratio, height: cell.height * ratio,
+                    quiet: [...rows[2].querySelectorAll('.mcu-quiet')].map(part => part.textContent).join('')};
+                })())'''))
+                self.assertEqual(place['text'], picture, 'Selecting and reading still find the characters')
+                self.assertEqual(place['quiet'], '\u2514\u2500\u2500\u2538\u2500\u2500\u256f\u259b\u2598', 'Double lines stay with the font')
+                QTest.qWait(150)
+                image = self.view.grab().toImage()
+
+                def drawn(column, row):
+                    color = image.pixelColor(round(place['left'] + column * place['width']), round(place['top'] + row * place['height']))
+                    return (color.red(), color.green(), color.blue()) == ink
+
+                def line(start, end, row=None, column=None):
+                    '''Every screen pixel from one place to another, along the middle of a row or of a column.'''
+                    size = place['width'] if column is None else place['height']
+                    steps = [start + step / size for step in range(int((end - start) * size))]
+                    near = [shift / (place['height'] if column is None else place['width']) for shift in (-1, 0, 1)]
+                    return all(any(drawn(at, row + shift) if column is None else drawn(column + shift, at) for shift in near) for at in steps)
+                self.assertTrue(line(.6, 5.9, row=.5), 'The top of the frame has a gap')
+                self.assertTrue(line(.6, 5.9, row=2.5), 'The bottom of the frame has a gap')
+                self.assertTrue(line(.6, 2.4, column=.5), 'The left side has a gap')
+                self.assertTrue(line(1.1, 2.4, column=3.5), 'The heavy line has a gap')
+                self.assertTrue(line(.9, 2.1, column=6.5), 'The right side moves with a wide character before it')
+                logo = [(11 + (x + .5) / place['width'], (y + .5) / place['height'])
+                        for x in range(1, int(place['width'] * 2) - 1) for y in range(1, int(place['height'] * 2) - 1)]
+                self.assertEqual([pixel for pixel in logo if not drawn(*pixel)], [], 'Four full blocks have seams between them')
+
+    def test_windows_lines_and_blocks_touch(self):
+        self.check_lines_and_blocks_touch('windows')
+
+    def test_ubuntu_lines_and_blocks_touch(self):
+        self.check_lines_and_blocks_touch('ubuntu')
+
+    def test_letters_are_drawn_anew_after_the_computer_slept(self):
+        self.load_renderer('ubuntu')
+        source = (ROOT / 'src/editor/terminal_links.js').read_text(encoding='utf-8')
+        cleared = self.js('''(() => {
+          let tick = null, away = 0, cleared = 0;
+          const clock = Date.now, repeat = window.setInterval;
+          Date.now = () => clock() + away;
+          window.setInterval = callback => { tick = callback; };
+          HTMLCanvasElement.prototype.getContext = () => ({getExtension: () => null});
+          window.WebglAddon = {WebglAddon: class { onContextLoss() {} dispose() {} }};
+          ''' + source + '''
+          window.mcuTerminalEngine({options: {theme: {background: '#10151c'}}, loadAddon() {}, unicode: {},
+                                    clearTextureAtlas() { cleared += 1; }});
+          const counts = [];
+          for (const pause of [0, 60000, 0]) { away += pause; tick(); counts.push(cleared); }
+          Date.now = clock; window.setInterval = repeat;
+          return JSON.stringify(counts);
+        })()''')
+        self.assertEqual(json.loads(cleared), [0, 1, 1])
+
     def test_windows_enter_always_submits(self):
         self.check_enter_always_submits('windows')
 

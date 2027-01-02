@@ -246,6 +246,42 @@ def run_npm(command: Sequence[str], timeout: float) -> subprocess.CompletedProce
     return result
 
 
+def _answer(executable: Path | str, word: str) -> str:
+    """What OpenCode prints for one word, or nothing."""
+    try:
+        return subprocess.run(
+            [str(executable), word], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+            text=True, encoding="utf-8", errors="replace", timeout=15,
+            creationflags=subprocess.CREATE_NO_WINDOW if sys.platform == "win32" else 0).stdout or ""
+    except (OSError, subprocess.SubprocessError):
+        return ""
+
+
+def major_version(executable: Path | str) -> int:
+    """OpenCode's first version number, or 0: from its npm package, or else from the program, which takes a second."""
+    text = ""
+    try:
+        package = json.loads(((shim_target(executable) or Path(executable)).resolve().parent.parent
+                              / "package.json").read_text(encoding="utf-8"))
+        if package["name"] in PACKAGES:
+            text = str(package["version"])
+    except (OSError, RuntimeError, ValueError, KeyError, TypeError):
+        pass
+    found = re.search(r"(\d+)\.\d+\.\d+", text or _answer(executable, "--version"))
+    return int(found.group(1)) if found else 0
+
+
+def private_server(executable: Path | str) -> tuple[str, ...]:
+    """What keeps OpenCode 2 to a server of its own. OpenCode 1 has no other, and no word for it.
+
+    OpenCode 2 leaves one server running behind all its windows. Everything that the app's assistant started
+    ends with it, that server too, and each next start then waited 5 seconds for a server that was gone.
+    """
+    if major_version(executable) == 1:
+        return ()
+    return ("--standalone",) if "--standalone" in _answer(executable, "--help") else ()
+
+
 _PLUGIN = "@opencode-ai/plugin"
 
 
@@ -268,10 +304,7 @@ def prepare_plugin_packages(executable: Path | str) -> bool:
             wanted = json.loads((config / "package.json").read_text(encoding="utf-8"))
             if set(wanted) != {"dependencies"} or set(wanted["dependencies"]) != {_PLUGIN}:
                 return False  # The user's own packages: OpenCode's to install.
-        version = subprocess.run(
-            [str(executable), "--version"], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
-            text=True, timeout=15, creationflags=subprocess.CREATE_NO_WINDOW if sys.platform == "win32" else 0).stdout
-        if not version.strip().startswith("1."):
+        if major_version(executable) != 1:
             return False  # OpenCode 2 installs none.
         from main.core.ai_agents import node_directory
         from src.modules.agent_setup import _npm_command, system_npm
@@ -285,7 +318,7 @@ def prepare_plugin_packages(executable: Path | str) -> bool:
         (staging / "package.json").write_text(
             json.dumps({"dependencies": json.loads(lock)["packages"][""]["dependencies"]}, indent=2), encoding="utf-8")
         if run_npm([*npm, "ci", "--prefix", str(staging), "--ignore-scripts", "--no-audit", "--no-fund",
-                    "--no-update-notifier", "--loglevel=error"], timeout=45).returncode:  # The pane waits 60 s for its page.
+                    "--no-update-notifier", "--loglevel=error"], timeout=45).returncode:  # The assistant waits for it.
             return False
         shutil.rmtree(config / "node_modules", ignore_errors=True)  # An install that was cut short.
         for name in ("node_modules", "package.json", "package-lock.json"):  # The lock says the rest is complete.
